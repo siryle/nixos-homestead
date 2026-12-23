@@ -122,6 +122,7 @@ in
   environment.etc = {
     "nixos/nixos-homestead-template".source = projectSrc;
     "nixos/nixpkgs-offline".source = nixpkgs;
+    "nixos/nixpkgs-offline-path".text = "${nixpkgs}\n";
   };
 
   # Bundle build-time helpers needed for offline nixos-install reconfiguration

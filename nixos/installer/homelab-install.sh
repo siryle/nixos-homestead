@@ -7,6 +7,7 @@ PROTECTED_DATA_UUID="1b56c28a-d39c-4677-847d-6d77b1c22979"
 DATA_DISK_FSTYPE="xfs"
 TEMPLATE_DIR="/etc/nixos/nixos-homestead-template"
 OFFLINE_NIXPKGS_DIR="/etc/nixos/nixpkgs-offline"
+OFFLINE_NIXPKGS_PATH_FILE="/etc/nixos/nixpkgs-offline-path"
 TARGET_REPO="/mnt/etc/nixos/nixos-homestead"
 
 TARGET_DISK=""
@@ -666,21 +667,34 @@ render_settings "$SSD_UUID" > "$TARGET_REPO/nixos/hosts/homeserver/settings.nix"
 
 log "Installing NixOS (flake path:$TARGET_REPO/nixos#homeserver)..."
 install_ok=0
-if [[ -d "$OFFLINE_NIXPKGS_DIR" ]]; then
-  log "Trying offline install from embedded Nix store..."
+offline_nixpkgs_real=""
+if [[ -r "$OFFLINE_NIXPKGS_PATH_FILE" ]]; then
+  IFS= read -r offline_nixpkgs_real < "$OFFLINE_NIXPKGS_PATH_FILE" || offline_nixpkgs_real=""
+fi
+if [[ -z "$offline_nixpkgs_real" && -e "$OFFLINE_NIXPKGS_DIR" ]]; then
+  offline_nixpkgs_real="$(readlink -f "$OFFLINE_NIXPKGS_DIR" || true)"
+fi
+if [[ -n "$offline_nixpkgs_real" && -d "$offline_nixpkgs_real" && ! -L "$offline_nixpkgs_real" ]]; then
+  log "Trying offline install from embedded Nix store ($offline_nixpkgs_real)..."
   if nixos-install --no-root-passwd \
+    --no-channel-copy \
+    --no-write-lock-file \
     --option experimental-features 'nix-command flakes' \
-    --option substitute false \
-    --override-input nixpkgs "path:${OFFLINE_NIXPKGS_DIR}" \
+    --option substituters "auto?trusted=1" \
+    --option flake-registry "" \
+    --override-input nixpkgs "path:${offline_nixpkgs_real}" \
     --flake "path:${TARGET_REPO}/nixos#homeserver"; then
     install_ok=1
   else
     log "Offline install did not complete; retrying online from cache.nixos.org..."
   fi
+elif [[ -e "$OFFLINE_NIXPKGS_DIR" || -e "$OFFLINE_NIXPKGS_PATH_FILE" ]]; then
+  log "WARNING: Could not resolve embedded nixpkgs directory; retrying online..."
 fi
 
 if ((! install_ok)); then
   nixos-install --no-root-passwd \
+    --no-channel-copy \
     --option experimental-features 'nix-command flakes' \
     --flake "path:${TARGET_REPO}/nixos#homeserver"
 fi
