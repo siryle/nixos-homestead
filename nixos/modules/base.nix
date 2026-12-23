@@ -96,7 +96,7 @@ in
   services.openssh = {
     enable = true;
     settings = {
-      PermitRootLogin = "no";
+      PermitRootLogin = if allowPasswordAuth then "yes" else "prohibit-password";
       PasswordAuthentication = allowPasswordAuth;
       KbdInteractiveAuthentication = false;
     };

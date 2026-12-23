@@ -704,7 +704,7 @@ fi
 
 if ((is_interactive)); then
   echo
-  log "Set local recovery password for 'root' (SSH root login remains disabled):"
+  log "Set password for 'root' (SSH root login is enabled when password auth is enabled):"
   nixos-enter --root /mnt -c 'passwd root'
 fi
 

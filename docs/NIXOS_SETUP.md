@@ -71,7 +71,7 @@ nixos-install --option experimental-features 'nix-command flakes' --flake path:.
 
 使用 `path:` 是为了把已复制到目录、尚未提交的硬件文件也纳入构建。
 项目已包含验证过的 `nixos/flake.lock`；新生成的硬件配置需要进入自己的配置仓库。
-`nixos-install` 会交互设置 root 密码，该账号用于本地恢复，SSH root 登录仍然关闭。
+`nixos-install` 会交互设置 `root` 密码；开启 `admin.allowPasswordAuth = true` 时同时允许 `root` 通过 SSH 密码登录。
 
 在卸载安装目标和重启前，为管理员设置 sudo 所需的本地密码：
 
@@ -139,8 +139,9 @@ ssh -N -L 8090:127.0.0.1:8090 <用户名>@服务器IP
 ```
 
 然后访问 `http://127.0.0.1:8090`。手动安装且未提供 `/etc/homelab/harbordesk-bootstrap.env` 时，可通过首次启动向导创建 HarborDesk 管理员账号。
+HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
 HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（内含 `fileshelf/`、`stackpier/`、`linky/` 和默认为空的 `mounts/`）。
-HarborDesk 默认已将 `/srv/storage` 自动注册为 `storage` 挂载（`rw`），并通过附加组 `admin`（随 `admin.name`）读写 Samba 共享目录 `data/`、`media/`、`public/`，且默认启用 `ffmpeg` 视频缩略图支持。
+HarborDesk 默认已将 `/srv/storage` 自动注册为 `storage` 挂载（`rw`），并默认启用 `ffmpeg` 视频缩略图支持。
 HarborDesk 默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces` 上放行 `8090` 与 Linky 反代端口（默认 `7999`；HarborDesk 二进制自带初值为 `8443`，首次进入「网关设置」改为 `7999` 即可与防火墙匹配）。
 如需关闭视频缩略图，可将 `settings.nix` 中的 `harbordesk.enableFFmpeg` 设为 `false`。
 
@@ -148,7 +149,7 @@ HarborDesk 默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces` 上放
 
 ```bash
 curl --fail http://127.0.0.1:8090/healthz
-sudo -u harbordesk harbordesk --healthcheck
+sudo -u <用户名> harbordesk --healthcheck
 ```
 
 更新 HarborDesk 二进制时，将 `D:\Gitea\HarborDesk` 新构建的 `bin/harbordesk-linux-amd64` 复制替换到 `nixos/packages/harbordesk/harbordesk-linux-amd64`，然后重新执行 `nixos-rebuild switch --flake path:./nixos#homeserver`。

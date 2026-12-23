@@ -80,7 +80,7 @@ HarborDesk 直接以原生进程运行在宿主机，Compose 中的绑定挂载�
 
 ## 管理入口
 
-SSH 只接受公钥，root 不允许经 SSH 登录。
+SSH 按 `admin.allowPasswordAuth` 支持密码登录（启用时同时允许 `root` SSH 登录）。
 管理员保留正常登录 shell，sudo 使用目标机器上设置的管理员密码。
 
 Samba 只监听指定局域网接口与回环接口，只开放该接口上的 TCP 445，要求 SMB3 和加密。

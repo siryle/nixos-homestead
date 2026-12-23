@@ -26,12 +26,14 @@ let
   serviceDeps = [ "docker.service" "homelab-storage-ready.service" ]
     ++ lib.optional ssdEnabled "homelab-data-ssd-ready.service";
 
+  adminName = host.admin.name;
+
   # Only create missing directories on mounted data disks; never chown existing trees.
   prepareDirs = pkgs.writeShellScript "harbordesk-prepare-dirs" ''
     set -eu
     for directory in ${lib.concatMapStringsSep " " lib.escapeShellArg dirsToPrepare}; do
       if [ ! -d "$directory" ]; then
-        ${pkgs.coreutils}/bin/install -d -m 0750 -o harbordesk -g harbordesk -- "$directory"
+        ${pkgs.coreutils}/bin/install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- "$directory"
       fi
     done
   '';
@@ -87,14 +89,6 @@ lib.mkIf (host.storage.enable && cfg.enable) {
     }
   ];
 
-  users.groups.harbordesk = { };
-  users.users.harbordesk = {
-    isSystemUser = true;
-    group = "harbordesk";
-    home = dataPath;
-    createHome = false;
-  };
-
   environment.systemPackages = [ harbordeskPkg ];
 
   networking.firewall.interfaces = lib.mkIf openFirewall (
@@ -135,9 +129,9 @@ lib.mkIf (host.storage.enable && cfg.enable) {
 
     serviceConfig = {
       Type = "simple";
-      User = "harbordesk";
-      Group = "harbordesk";
-      SupplementaryGroups = [ "docker" host.admin.name ];
+      User = adminName;
+      Group = adminName;
+      SupplementaryGroups = [ "docker" ];
       EnvironmentFile = [ "-/etc/homelab/harbordesk-bootstrap.env" ];
       ExecStartPre = [ "+${prepareDirs}" ];
       ExecStart = "${startHarborDesk}";
@@ -145,7 +139,7 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       Restart = "on-failure";
       RestartSec = "5s";
       TimeoutStopSec = "45s";
-      UMask = "0027";
+      UMask = "0007";
       NoNewPrivileges = true;
       PrivateTmp = true;
       ProtectSystem = "full";
