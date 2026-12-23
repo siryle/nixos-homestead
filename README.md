@@ -1,0 +1,72 @@
+# NixOS Homestead
+
+`nixos-homestead` 是独立的 NixOS 家庭服务器项目：系统和服务配置放入 Git，应用数据保留在独立数据盘。
+本地项目目录为 `D:\Gitea\nixos-homestead`。
+
+目标硬件为 **x86_64、16GB 内存、UEFI**。目前处于规划阶段，还没有真实分区信息。
+系统盘与数据盘是不同的物理磁盘；数据盘必须保留。
+
+## 当前方案
+
+- NixOS 原生管理用户、SSH、网络、防火墙和 Samba。
+- Docker 运行容器，HarborDesk（Linux 原生单二进制，内嵌 FileShelf + StackPier + Linky）作为自定义 NixOS 项目部署，并通过 StackPier 管理应用 Compose 栈。
+- 支持通过定制**离线版**安装 ISO（`nixos/installer/iso.nix`）直接安装：启动后 `tty1` 自动拉起 `homelab-install` 向导（保留 `YES` 清盘确认与交互设密码），内置项目模板、HarborDesk、预构建 `homeserver` 闭包与 `nixpkgs` 源码，支持 `--offline` 优先离线安装。
+- 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`，仍禁用 root SSH 登录）。
+- 数据盘配置 udev 热插拔与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
+- Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
+- HarborDesk 默认监听 `0.0.0.0:8090` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行 `8090` 与 Linky 反代端口（默认 `7999`，可调）；不部署 Dockge、mdserver-web、1Panel，也不沿用旧仓库的 mergerfs 和磁盘标签。
+
+配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
+`nixos/flake.lock` 已在 VMware 中生成并验证，随项目保留。
+HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（v0.7.0，`CGO_ENABLED=0`，含嵌入式前端）。
+
+## 从哪里开始
+
+先读 [迁移设计](docs/NIXOS_MIGRATION.md)，安装时再按 [NixOS 安装与运维说明](docs/NIXOS_SETUP.md) 操作。
+配置已在 VMware 中完成一次端到端验证，详见 [验证记录](docs/VMWARE_VALIDATION.md)。
+
+主要配置位于：
+
+```text
+nixos/
+  flake.nix
+  hosts/homeserver/
+    default.nix
+    settings.nix               # 管理员、数据盘和服务设置
+    hardware-configuration.nix  # 在目标机器生成，当前尚不存在
+  modules/
+    base.nix
+    net-fallback.nix           # 换主板网卡改名时的单线回退（双网卡安全）
+    storage.nix
+    samba.nix
+    containers.nix             # Docker 服务与 network_mode: host 端口自动放行
+    harbordesk.nix             # HarborDesk 原生 systemd 服务模块
+  packages/
+    harbordesk/
+      default.nix              # HarborDesk 静态 Linux 二进制打包
+      harbordesk-linux-amd64
+  installer/
+    iso.nix                    # 定制 NixOS 安装 ISO 定义
+    homelab-install.sh         # 自动分区、生成配置、安装与密码设置向导
+  tests/storage.nix            # 临时虚拟机中的挂载依赖测试
+```
+
+当前配置会在缺少硬件文件时拒绝构建正式系统；SSH 支持安装期设置密码（`admin.allowPasswordAuth = true`），若关闭密码登录则必须填写 `admin.authorizedKeys`。
+它不包含无确认的清盘命令；`homelab-install` 会显示磁盘清单、硬拦截受保护数据盘 UUID，并要求输入大写 `YES` 后才会分区。
+
+## 验证
+
+在具备 Nix 和虚拟化支持的 x86_64 Linux 上，从仓库根目录运行：
+
+```bash
+nix --extra-experimental-features 'nix-command flakes' flake lock path:./nixos
+nix --extra-experimental-features 'nix-command flakes' build --no-link path:./nixos#checks.x86_64-linux.storage
+```
+
+测试只格式化它创建的临时虚拟机磁盘，不访问宿主机的数据盘。
+它覆盖缺盘、错误 UUID、正确挂载，以及卸载数据盘后停止依赖服务。
+
+## 项目范围
+
+本项目包含 NixOS 主机配置、模块、锁文件、测试及中文运维文档。
+Ansible、Terraform 和旧安装脚本保留在原项目，不属于本项目。

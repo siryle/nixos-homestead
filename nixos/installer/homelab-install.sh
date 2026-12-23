@@ -1,0 +1,725 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+EXPECTED_MODEL="UMISRPEYJ512MML1QWQ"
+EXPECTED_SERIAL="5CDFB805B1C0282D"
+PROTECTED_DATA_UUID="1b56c28a-d39c-4677-847d-6d77b1c22979"
+DATA_DISK_FSTYPE="xfs"
+TEMPLATE_DIR="/etc/nixos/nixos-homestead-template"
+OFFLINE_NIXPKGS_DIR="/etc/nixos/nixpkgs-offline"
+TARGET_REPO="/mnt/etc/nixos/nixos-homestead"
+
+TARGET_DISK=""
+CONFIRM_WIPE=""
+LAN_IFACE=""
+ADMIN_USER=""
+ADMIN_PASS=""
+ADMIN_UID="1000"
+ADMIN_GID="1000"
+WEB_PORT="8090"
+PROXY_PORT="7999"
+NET_MODE=""
+STATIC_IP=""
+NETMASK_INPUT=""
+STATIC_PREFIX=""
+STATIC_GATEWAY=""
+DNS_INPUT=""
+DNS_SERVERS=()
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: sudo homelab-install [options]
+  --disk /dev/XXX          Target system disk to wipe and partition (auto-detects UMISRPEYJ512MML1QWQ)
+  --iface IFACE            LAN interface for network, Samba & HarborDesk firewall (auto-detected if omitted)
+  --user NAME              Username for SSH/sudo, Samba & HarborDesk (prompted interactively if omitted)
+  --net-mode dhcp|static   Network mode (prompted interactively if omitted)
+  --ip ADDRESS             Static IPv4 address (e.g. 192.168.1.50)
+  --netmask MASK|PREFIX    Subnet mask or CIDR prefix (e.g. 255.255.255.0 or 24)
+  --gateway ADDRESS        IPv4 default gateway (e.g. 192.168.1.1)
+  --dns SERVERS            DNS servers, comma/space separated (e.g. 223.5.5.5,119.29.29.29)
+  --uid UID                User UID (default: 1000)
+  --gid GID                User GID (default: 1000)
+  --web-port PORT          HarborDesk Web UI TCP port (default: 8090)
+  --proxy-port PORT        Linky HTTPS reverse proxy TCP port (default: 7999)
+  --confirm-wipe /dev/XXX  Skip interactive YES prompt (must exactly match target disk)
+  --dry-run                Show detection, partition plan, and generated settings.nix without writing
+  --help                   Show this help
+EOF
+}
+
+die() { printf '[homelab-install] ERROR: %s\n' "$*" >&2; exit 1; }
+log() { printf '[homelab-install] %s\n' "$*"; }
+
+is_valid_username() {
+  local name="$1"
+  if ! [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    return 1
+  fi
+  case "$name" in
+    root|harbordesk|nobody|nixos|messagebus|bin|daemon|sshd|nscd|polkituser|systemd-*)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+escape_env_value() {
+  local val="$1"
+  val="${val//\\/\\\\}"
+  val="${val//\"/\\\"}"
+  printf '%s' "$val"
+}
+
+is_valid_ipv4() {
+  local ip="$1"
+  if ! [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    return 1
+  fi
+  local o
+  for o in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+    if ((10#$o > 255)); then
+      return 1
+    fi
+  done
+  return 0
+}
+
+mask_to_prefix() {
+  local raw="${1#/}"
+  if [[ "$raw" =~ ^[0-9]+$ ]]; then
+    if ((10#$raw >= 1 && 10#$raw <= 32)); then
+      printf '%d' "$((10#$raw))"
+      return 0
+    fi
+    return 1
+  fi
+  if ! is_valid_ipv4 "$raw"; then
+    return 1
+  fi
+  local o bits="" val bit
+  IFS='.' read -r -a octets <<<"$raw"
+  for o in "${octets[@]}"; do
+    val=$((10#$o))
+    for ((bit = 7; bit >= 0; bit--)); do
+      if (((val >> bit) & 1)); then
+        bits+="1"
+      else
+        bits+="0"
+      fi
+    done
+  done
+  if ! [[ "$bits" =~ ^1+0*$ ]]; then
+    return 1
+  fi
+  local ones="${bits%%0*}"
+  printf '%d' "${#ones}"
+}
+
+prefix_to_mask() {
+  local prefix="$1"
+  local mask_octets=()
+  local rem="$prefix"
+  local _ val
+  for _ in 1 2 3 4; do
+    if ((rem >= 8)); then
+      val=255
+      rem=$((rem - 8))
+    elif ((rem > 0)); then
+      val=$((256 - (1 << (8 - rem))))
+      rem=0
+    else
+      val=0
+    fi
+    mask_octets+=("$val")
+  done
+  printf '%s.%s.%s.%s' "${mask_octets[0]}" "${mask_octets[1]}" "${mask_octets[2]}" "${mask_octets[3]}"
+}
+
+parse_dns_list() {
+  local raw="$1"
+  local cleaned entry
+  DNS_SERVERS=()
+  cleaned="${raw//,/ }"
+  for entry in $cleaned; do
+    if ! is_valid_ipv4 "$entry"; then
+      return 1
+    fi
+    DNS_SERVERS+=("$entry")
+  done
+  if ((${#DNS_SERVERS[@]} == 0)); then
+    return 1
+  fi
+  return 0
+}
+
+prompt_ipv4() {
+  local label="$1"
+  local default_val="$2"
+  local val=""
+  while true; do
+    if [[ -n "$default_val" ]]; then
+      read -r -p "$label [$default_val]: " val
+      val="${val:-$default_val}"
+    else
+      read -r -p "$label: " val
+    fi
+    if is_valid_ipv4 "$val"; then
+      printf '%s' "$val"
+      return 0
+    fi
+    echo "  Invalid IPv4 address: $val (example: 192.168.1.50)" >&2
+  done
+}
+
+while (($#)); do
+  case "$1" in
+    --disk) (($# >= 2)) || die "Missing value for --disk"; TARGET_DISK="$2"; shift 2 ;;
+    --iface) (($# >= 2)) || die "Missing value for --iface"; LAN_IFACE="$2"; shift 2 ;;
+    --user) (($# >= 2)) || die "Missing value for --user"; ADMIN_USER="$2"; shift 2 ;;
+    --net-mode) (($# >= 2)) || die "Missing value for --net-mode"; NET_MODE="$2"; shift 2 ;;
+    --ip) (($# >= 2)) || die "Missing value for --ip"; STATIC_IP="$2"; shift 2 ;;
+    --netmask) (($# >= 2)) || die "Missing value for --netmask"; NETMASK_INPUT="$2"; shift 2 ;;
+    --gateway) (($# >= 2)) || die "Missing value for --gateway"; STATIC_GATEWAY="$2"; shift 2 ;;
+    --dns) (($# >= 2)) || die "Missing value for --dns"; DNS_INPUT="$2"; shift 2 ;;
+    --uid) (($# >= 2)) || die "Missing value for --uid"; ADMIN_UID="$2"; shift 2 ;;
+    --gid) (($# >= 2)) || die "Missing value for --gid"; ADMIN_GID="$2"; shift 2 ;;
+    --web-port) (($# >= 2)) || die "Missing value for --web-port"; WEB_PORT="$2"; shift 2 ;;
+    --proxy-port) (($# >= 2)) || die "Missing value for --proxy-port"; PROXY_PORT="$2"; shift 2 ;;
+    --confirm-wipe) (($# >= 2)) || die "Missing value for --confirm-wipe"; CONFIRM_WIPE="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+
+if ! [[ "$ADMIN_UID" =~ ^[0-9]+$ ]] || ! [[ "$ADMIN_GID" =~ ^[0-9]+$ ]]; then
+  die "UID and GID must be integers"
+fi
+if ! [[ "$WEB_PORT" =~ ^[0-9]+$ ]] || ((WEB_PORT < 1 || WEB_PORT > 65535)); then
+  die "Invalid --web-port"
+fi
+if ! [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] || ((PROXY_PORT < 1 || PROXY_PORT > 65535)); then
+  die "Invalid --proxy-port"
+fi
+if [[ -n "$NET_MODE" && "$NET_MODE" != "dhcp" && "$NET_MODE" != "static" ]]; then
+  die "Invalid --net-mode: $NET_MODE (must be dhcp or static)"
+fi
+if [[ -n "$ADMIN_USER" ]] && ! is_valid_username "$ADMIN_USER"; then
+  die "Invalid username '$ADMIN_USER' (use lowercase letters, digits, '_', '-'; cannot be reserved)"
+fi
+
+if ((! DRY_RUN)); then
+  [[ $EUID -eq 0 ]] || die "Please run as root: sudo homelab-install"
+fi
+[[ -d "$TEMPLATE_DIR" ]] || die "Missing embedded project template at $TEMPLATE_DIR"
+
+for tool in lsblk jq parted mkfs.fat mkswap mkfs.ext4 mkfs.xfs blkid findmnt udevadm ip; do
+  command -v "$tool" >/dev/null || die "Missing required tool: $tool"
+done
+
+trim_id() {
+  printf '%s' "$1" | sed -E 's/[[:space:].]+$//' | sed -E 's/^[[:space:]]+//'
+}
+
+boot_parent_disk=""
+for mp in /iso /run/archiso /run/media; do
+  src="$(findmnt -no SOURCE "$mp" 2>/dev/null || true)"
+  if [[ -n "$src" && "$src" == /dev/* ]]; then
+    pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1 || true)"
+    if [[ -n "$pk" ]]; then
+      boot_parent_disk="/dev/$pk"
+      break
+    fi
+  fi
+done
+
+echo "=== Detected block devices ==="
+lsblk -o NAME,PATH,SIZE,TYPE,MODEL,SERIAL,FSTYPE,LABEL,UUID,MOUNTPOINTS
+echo
+
+if [[ -z "$TARGET_DISK" ]]; then
+  matched=()
+  candidates=()
+  while IFS= read -r row; do
+    path="$(jq -r '.path' <<<"$row")"
+    model="$(trim_id "$(jq -r '.model // ""' <<<"$row")")"
+    serial="$(trim_id "$(jq -r '.serial // ""' <<<"$row")")"
+    size="$(jq -r '.size // 0' <<<"$row")"
+    if [[ -n "$boot_parent_disk" && "$path" == "$boot_parent_disk" ]]; then
+      continue
+    fi
+    if [[ "$path" == /dev/loop* || "$path" == /dev/ram* || "$path" == /dev/sr* || "$path" == /dev/zram* ]]; then
+      continue
+    fi
+    candidates+=("$path|$size|$model|$serial")
+    if [[ "$model" == *"$EXPECTED_MODEL"* || "$serial" == "$EXPECTED_SERIAL" ]]; then
+      matched+=("$path")
+    fi
+  done < <(lsblk -J -b -d -o PATH,SIZE,TYPE,MODEL,SERIAL | jq -c '.blockdevices[] | select(.type=="disk")')
+
+  if ((${#matched[@]} == 1)); then
+    TARGET_DISK="${matched[0]}"
+    log "Auto-selected target system disk: $TARGET_DISK (matched $EXPECTED_MODEL / $EXPECTED_SERIAL)"
+  else
+    ((${#candidates[@]} > 0)) || die "No candidate physical disks found"
+    if ((DRY_RUN)); then
+      TARGET_DISK="${candidates[0]%%|*}"
+      log "[dry-run] No unique match for $EXPECTED_MODEL / $EXPECTED_SERIAL; previewing with first candidate $TARGET_DISK"
+    else
+      echo "Could not uniquely auto-match $EXPECTED_MODEL ($EXPECTED_SERIAL). Please choose target system disk:"
+      idx=1
+      for c in "${candidates[@]}"; do
+        IFS='|' read -r cpath csize cmodel cserial <<<"$c"
+        printf '  [%d] %s  (%s GiB, model=%s, serial=%s)\n' "$idx" "$cpath" "$(awk -v b="$csize" 'BEGIN{printf "%.1f", b/1073741824}')" "${cmodel:-unknown}" "${cserial:-unknown}"
+        idx=$((idx + 1))
+      done
+      read -r -p "Enter disk number (or q to abort): " choice
+      if ! [[ "$choice" =~ ^[0-9]+$ ]] || ((choice < 1 || choice > ${#candidates[@]})); then
+        die "Aborted"
+      fi
+      TARGET_DISK="${candidates[$((choice - 1))]%%|*}"
+    fi
+  fi
+fi
+
+[[ -b "$TARGET_DISK" ]] || die "Target disk is not a block device: $TARGET_DISK"
+[[ "$(lsblk -dnro TYPE "$TARGET_DISK")" == "disk" ]] || die "Target must be a whole disk, not a partition: $TARGET_DISK"
+if [[ -n "$boot_parent_disk" && "$TARGET_DISK" == "$boot_parent_disk" ]]; then
+  die "Refusing to wipe the live boot device: $TARGET_DISK"
+fi
+
+# Hard safety barrier: never touch the existing 1.8T XFS data disk.
+if lsblk -rno UUID "$TARGET_DISK" 2>/dev/null | grep -iq "^${PROTECTED_DATA_UUID}$"; then
+  die "SAFETY ABORT: $TARGET_DISK contains protected data partition UUID $PROTECTED_DATA_UUID!"
+fi
+
+disk_bytes="$(lsblk -dnbo SIZE "$TARGET_DISK")"
+disk_mib=$((disk_bytes / 1048576))
+((disk_mib >= 12288)) || die "Target disk $TARGET_DISK is too small (${disk_mib} MiB; need >= 12288 MiB)"
+
+if lsblk -rno MOUNTPOINT "$TARGET_DISK" | grep -q '[^[:space:]]'; then
+  if ((! DRY_RUN)); then
+    die "Target disk $TARGET_DISK has mounted partitions; unmount them first."
+  fi
+fi
+
+if [[ "$TARGET_DISK" =~ [0-9]$ ]]; then
+  part_prefix="${TARGET_DISK}p"
+else
+  part_prefix="${TARGET_DISK}"
+fi
+part1="${part_prefix}1"
+part2="${part_prefix}2"
+part3="${part_prefix}3"
+part4="${part_prefix}4"
+
+if ((disk_mib >= 153600)); then
+  efi_mib=1024
+  swap_mib=8192
+  root_mib=98304
+else
+  efi_mib=1024
+  swap_mib=2048
+  root_mib=$((disk_mib / 2))
+  ((root_mib < 8192)) && root_mib=8192
+  ((root_mib > 65536)) && root_mib=65536
+fi
+
+efi_start=1
+efi_end=$((efi_start + efi_mib))
+swap_end=$((efi_end + swap_mib))
+root_end=$((swap_end + root_mib))
+ssd_mib=$((disk_mib - root_end))
+((ssd_mib >= 1024)) || die "Insufficient remaining space for p4 data partition (${ssd_mib} MiB)"
+
+is_interactive=0
+if ((! DRY_RUN)) && [[ -z "$CONFIRM_WIPE" ]]; then
+  is_interactive=1
+fi
+
+# Interactive account setup (shared by Linux/SSH/sudo, Samba, and HarborDesk).
+if [[ -z "$ADMIN_USER" ]]; then
+  if ((is_interactive)); then
+    echo "=== Account Setup (shared by Linux/SSH, Samba & HarborDesk) ==="
+    while true; do
+      read -r -p "Username (lowercase, e.g. sean): " input_user
+      if is_valid_username "$input_user"; then
+        ADMIN_USER="$input_user"
+        break
+      fi
+      echo "  Invalid username: '$input_user' (must match ^[a-z_][a-z0-9_-]{0,31}$ and not be reserved)" >&2
+    done
+  else
+    ADMIN_USER="admin"
+    if ((DRY_RUN)); then
+      log "[dry-run] No --user supplied; previewing with placeholder '$ADMIN_USER'"
+    fi
+  fi
+fi
+
+if ((is_interactive)); then
+  while true; do
+    read -r -s -p "Password for '$ADMIN_USER' (min 6 chars): " ADMIN_PASS
+    echo
+    if ((${#ADMIN_PASS} < 6)); then
+      echo "  Password must be at least 6 characters (required by HarborDesk)." >&2
+      continue
+    fi
+    read -r -s -p "Confirm password for '$ADMIN_USER': " pass_confirm
+    echo
+    if [[ "$ADMIN_PASS" != "$pass_confirm" ]]; then
+      echo "  Passwords do not match, please retry." >&2
+      continue
+    fi
+    unset pass_confirm
+    break
+  done
+  echo
+fi
+
+if [[ -z "$LAN_IFACE" ]]; then
+  LAN_IFACE="$(ip -o route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)"
+  if [[ -z "$LAN_IFACE" ]]; then
+    LAN_IFACE="$(ip -o link show up | awk -F': ' '{print $2}' | grep -vE '^(lo|docker|veth|br-|virbr|tun|tap)' | head -n1 || true)"
+  fi
+fi
+
+if ((is_interactive)); then
+  echo "=== Network Interface ==="
+  ip -br link | grep -v '^lo ' || true
+  read -r -p "LAN interface for network, Samba & HarborDesk [${LAN_IFACE:-enp3s0}]: " input_iface
+  LAN_IFACE="${input_iface:-${LAN_IFACE:-enp3s0}}"
+fi
+[[ -n "$LAN_IFACE" ]] || die "Could not determine LAN interface; pass --iface"
+
+# Detect current network values as convenient interactive defaults.
+detected_cidr="$(ip -4 -o addr show dev "$LAN_IFACE" scope global 2>/dev/null | awk '{print $4; exit}' || true)"
+detected_ip="${detected_cidr%%/*}"
+detected_prefix=""
+if [[ "$detected_cidr" == */* ]]; then
+  detected_prefix="${detected_cidr#*/}"
+fi
+detected_gw="$(ip -4 route show default dev "$LAN_IFACE" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}' || true)"
+detected_dns=""
+if [[ -r /etc/resolv.conf ]]; then
+  detected_dns="$(awk '/^nameserver[[:space:]]+/{if(n) printf ","; printf "%s", $2; n=1}' /etc/resolv.conf || true)"
+fi
+
+if [[ -z "$NET_MODE" ]]; then
+  if ((is_interactive)); then
+    echo
+    echo "=== Network Configuration ($LAN_IFACE) ==="
+    echo "  [1] Static IP (IP / Subnet Mask / Gateway / DNS)"
+    echo "  [2] DHCP (automatic)"
+    read -r -p "Choose [1/2] (default: 1): " net_choice
+    net_choice="${net_choice:-1}"
+    if [[ "$net_choice" == "1" ]]; then
+      NET_MODE="static"
+    elif [[ "$net_choice" == "2" ]]; then
+      NET_MODE="dhcp"
+    else
+      die "Invalid network choice: $net_choice"
+    fi
+  else
+    NET_MODE="dhcp"
+  fi
+fi
+
+if [[ "$NET_MODE" == "static" ]]; then
+  if ((is_interactive)); then
+    if [[ -z "$STATIC_IP" ]]; then
+      STATIC_IP="$(prompt_ipv4 "Static IPv4 address" "$detected_ip")"
+    fi
+    if [[ -z "$NETMASK_INPUT" ]]; then
+      default_mask="255.255.255.0"
+      if [[ -n "$detected_prefix" && "$detected_prefix" =~ ^[0-9]+$ ]]; then
+        default_mask="$(prefix_to_mask "$detected_prefix")"
+      fi
+      while true; do
+        read -r -p "Subnet mask or CIDR prefix [$default_mask]: " input_mask
+        input_mask="${input_mask:-$default_mask}"
+        if STATIC_PREFIX="$(mask_to_prefix "$input_mask")"; then
+          NETMASK_INPUT="$input_mask"
+          break
+        fi
+        echo "  Invalid subnet mask/prefix: $input_mask (example: 255.255.255.0 or 24)" >&2
+      done
+    fi
+    if [[ -z "$STATIC_GATEWAY" ]]; then
+      STATIC_GATEWAY="$(prompt_ipv4 "Default gateway" "$detected_gw")"
+    fi
+    if [[ -z "$DNS_INPUT" ]]; then
+      default_dns="${detected_dns:-${STATIC_GATEWAY}}"
+      while true; do
+        read -r -p "DNS servers (comma/space separated) [$default_dns]: " input_dns
+        input_dns="${input_dns:-$default_dns}"
+        if parse_dns_list "$input_dns"; then
+          DNS_INPUT="$input_dns"
+          break
+        fi
+        echo "  Invalid DNS server list: $input_dns (example: 223.5.5.5,119.29.29.29)" >&2
+      done
+    fi
+  fi
+
+  if [[ -z "$STATIC_IP" ]] || ! is_valid_ipv4 "$STATIC_IP"; then
+    die "Invalid or missing --ip for static mode: $STATIC_IP"
+  fi
+  if [[ -z "$NETMASK_INPUT" ]]; then
+    die "Missing --netmask for static mode (example: 255.255.255.0 or 24)"
+  fi
+  if ! STATIC_PREFIX="$(mask_to_prefix "$NETMASK_INPUT")"; then
+    die "Invalid --netmask: $NETMASK_INPUT (example: 255.255.255.0 or 24)"
+  fi
+  if [[ -z "$STATIC_GATEWAY" ]] || ! is_valid_ipv4 "$STATIC_GATEWAY"; then
+    die "Invalid or missing --gateway for static mode: $STATIC_GATEWAY"
+  fi
+  if [[ -z "$DNS_INPUT" ]]; then
+    DNS_INPUT="$STATIC_GATEWAY"
+  fi
+  if ! parse_dns_list "$DNS_INPUT"; then
+    die "Invalid --dns list: $DNS_INPUT (example: 223.5.5.5,119.29.29.29)"
+  fi
+fi
+
+offline_mode="online (cache.nixos.org)"
+if [[ -d "$OFFLINE_NIXPKGS_DIR" ]]; then
+  offline_mode="offline-capable (embedded store + nixpkgs)"
+fi
+
+render_dns_nix() {
+  local items="" d
+  for d in "${DNS_SERVERS[@]}"; do
+    if [[ -n "$items" ]]; then
+      items+=" "
+    fi
+    items+="\"$d\""
+  done
+  printf '[ %s ]' "$items"
+}
+
+render_settings() {
+  local ssd_uuid="$1"
+  cat <<NIX
+{
+  hostName = "homeserver";
+  timeZone = "Asia/Shanghai";
+
+  admin = {
+    name = "${ADMIN_USER}";
+    uid = ${ADMIN_UID};
+    gid = ${ADMIN_GID};
+    # Password login over SSH is enabled as configured during installation.
+    allowPasswordAuth = true;
+    authorizedKeys = [ ];
+  };
+
+NIX
+  if [[ "$NET_MODE" == "static" ]]; then
+    local dns_nix
+    dns_nix="$(render_dns_nix)"
+    cat <<NIX
+  network = {
+    mode = "static";
+    interface = "${LAN_IFACE}";
+    address = "${STATIC_IP}";
+    prefixLength = ${STATIC_PREFIX};
+    gateway = "${STATIC_GATEWAY}";
+    dns = ${dns_nix};
+  };
+
+NIX
+  else
+    cat <<NIX
+  network = {
+    mode = "dhcp";
+    interface = null;
+    address = null;
+    prefixLength = null;
+    gateway = null;
+    dns = [ ];
+  };
+
+NIX
+  fi
+  cat <<NIX
+  storage = {
+    # Existing 1.8T XFS data disk: auto-mounts on boot or hotplug via udev.
+    enable = true;
+    uuid = "${PROTECTED_DATA_UUID}";
+    fsType = "${DATA_DISK_FSTYPE}";
+    mountPoint = "/srv/storage";
+  };
+
+  ssdData = {
+    # Remainder partition (${part4}) on the system disk: Docker data-root + HarborDesk-only files.
+    enable = true;
+    uuid = "${ssd_uuid}";
+    fsType = "xfs";
+    mountPoint = "/srv/data-ssd";
+  };
+
+  samba = {
+    enable = true;
+    trustedInterfaces = [ "${LAN_IFACE}" ];
+    shares = {
+      data = "data";
+      media = "media";
+      public = "public";
+    };
+  };
+
+  harbordesk = {
+    enable = true;
+    host = "0.0.0.0";
+    port = ${WEB_PORT};
+    openFirewall = true;
+    enableProxy = true;
+    proxyPort = ${PROXY_PORT};
+    enableFFmpeg = true;
+  };
+}
+NIX
+}
+
+echo
+echo "=== Installation Plan ==="
+echo "  Install mode:                $offline_mode"
+echo "  Target disk (WILL BE WIPED): $TARGET_DISK (${disk_mib} MiB)"
+echo "    $part1: ${efi_mib} MiB  FAT32  NIXOS_EFI  -> /boot"
+echo "    $part2: ${swap_mib} MiB  swap   NIXOS_SWAP -> [SWAP]"
+echo "    $part3: ${root_mib} MiB  ext4   NIXOS_ROOT -> /"
+echo "    $part4: ~${ssd_mib} MiB  xfs    SSD_DATA   -> /srv/data-ssd (Docker data-root + HarborDesk files)"
+echo "  Protected data disk UUID:    $PROTECTED_DATA_UUID ($DATA_DISK_FSTYPE -> /srv/storage)"
+echo "  Account (SSH/Samba/Web):     ${ADMIN_USER} (${ADMIN_UID}:${ADMIN_GID}, password set interactively)"
+if [[ "$NET_MODE" == "static" ]]; then
+  echo "  Network ($LAN_IFACE):        STATIC ${STATIC_IP}/${STATIC_PREFIX} (mask $(prefix_to_mask "$STATIC_PREFIX"))"
+  echo "    Gateway / DNS:             ${STATIC_GATEWAY} / ${DNS_SERVERS[*]}"
+else
+  echo "  Network ($LAN_IFACE):        DHCP (automatic)"
+fi
+echo "  Samba shares:                data, media, public (valid user: ${ADMIN_USER}, $LAN_IFACE)"
+echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
+echo "  Linky HTTPS proxy firewall:  TCP ${PROXY_PORT} (open on $LAN_IFACE for router port forwarding)"
+echo "  HarborDesk FFmpeg & mount:   enabled, default mount storage:/srv/storage:rw"
+echo
+
+if ((DRY_RUN)); then
+  echo "=== [dry-run] Generated settings.nix preview ==="
+  render_settings "00000000-0000-4000-8000-000000000000"
+  log "[dry-run] Completed with no disk changes."
+  exit 0
+fi
+
+if [[ -n "$CONFIRM_WIPE" ]]; then
+  [[ "$CONFIRM_WIPE" == "$TARGET_DISK" ]] || die "--confirm-wipe ($CONFIRM_WIPE) does not match target disk ($TARGET_DISK)"
+else
+  read -r -p "ALL DATA ON $TARGET_DISK WILL BE ERASED. Type YES to continue: " confirm
+  [[ "$confirm" == "YES" ]] || die "Aborted by user."
+fi
+
+log "Partitioning $TARGET_DISK..."
+wipefs -af "$TARGET_DISK"
+parted -s "$TARGET_DISK" mklabel gpt
+parted -s "$TARGET_DISK" mkpart ESP fat32 "${efi_start}MiB" "${efi_end}MiB"
+parted -s "$TARGET_DISK" set 1 esp on
+parted -s "$TARGET_DISK" mkpart swap linux-swap "${efi_end}MiB" "${swap_end}MiB"
+parted -s "$TARGET_DISK" mkpart root ext4 "${swap_end}MiB" "${root_end}MiB"
+parted -s "$TARGET_DISK" mkpart ssddata xfs "${root_end}MiB" "100%"
+partprobe "$TARGET_DISK" || true
+udevadm settle
+
+log "Formatting partitions..."
+mkfs.fat -F 32 -n NIXOS_EFI "$part1"
+mkswap -L NIXOS_SWAP "$part2"
+mkfs.ext4 -F -L NIXOS_ROOT "$part3"
+mkfs.xfs -f -L SSD_DATA "$part4"
+udevadm settle
+
+SSD_UUID="$(blkid -s UUID -o value "$part4")"
+[[ -n "$SSD_UUID" ]] || die "Failed to read UUID of $part4"
+log "Formatted $part4 with XFS UUID $SSD_UUID"
+
+log "Mounting target root and EFI partitions..."
+mount "$part3" /mnt
+mkdir -p /mnt/boot
+mount "$part1" /mnt/boot
+swapon "$part2"
+
+log "Copying NixOS Homestead project template to $TARGET_REPO..."
+rm -rf "$TARGET_REPO"
+mkdir -p "$TARGET_REPO/nixos"
+cp -a "$TEMPLATE_DIR/." "$TARGET_REPO/nixos/"
+chmod -R u+w "$TARGET_REPO/nixos"
+
+log "Generating hardware-configuration.nix (only /, /boot, swap)..."
+nixos-generate-config --root /mnt
+cp /mnt/etc/nixos/hardware-configuration.nix "$TARGET_REPO/nixos/hosts/homeserver/hardware-configuration.nix"
+
+if grep -iqE "$PROTECTED_DATA_UUID|$SSD_UUID" "$TARGET_REPO/nixos/hosts/homeserver/hardware-configuration.nix"; then
+  die "hardware-configuration.nix unexpectedly references a data partition; inspect before continuing."
+fi
+
+log "Writing settings.nix..."
+render_settings "$SSD_UUID" > "$TARGET_REPO/nixos/hosts/homeserver/settings.nix"
+
+log "Installing NixOS (flake path:$TARGET_REPO/nixos#homeserver)..."
+install_ok=0
+if [[ -d "$OFFLINE_NIXPKGS_DIR" ]]; then
+  log "Trying offline install from embedded Nix store..."
+  if nixos-install --no-root-passwd \
+    --option experimental-features 'nix-command flakes' \
+    --option substitute false \
+    --override-input nixpkgs "path:${OFFLINE_NIXPKGS_DIR}" \
+    --flake "path:${TARGET_REPO}/nixos#homeserver"; then
+    install_ok=1
+  else
+    log "Offline install did not complete; retrying online from cache.nixos.org..."
+  fi
+fi
+
+if ((! install_ok)); then
+  nixos-install --no-root-passwd \
+    --option experimental-features 'nix-command flakes' \
+    --flake "path:${TARGET_REPO}/nixos#homeserver"
+fi
+
+if [[ -n "$ADMIN_PASS" ]]; then
+  log "Configuring password for '$ADMIN_USER' (Linux/SSH/sudo)..."
+  printf '%s:%s\n' "$ADMIN_USER" "$ADMIN_PASS" | nixos-enter --root /mnt -c chpasswd
+
+  log "Writing one-time bootstrap credentials for Samba & HarborDesk (0600 root:root, auto-deleted after first start)..."
+  install -d -m 0700 -o root -g root /mnt/etc/homelab
+  (
+    umask 077
+    printf '%s\n' "$ADMIN_PASS" > /mnt/etc/homelab/samba-bootstrap.pass
+    escaped_user="$(escape_env_value "$ADMIN_USER")"
+    escaped_pass="$(escape_env_value "$ADMIN_PASS")"
+    printf 'HARBORDESK_ADMIN_USER="%s"\nHARBORDESK_ADMIN_PASS="%s"\n' "$escaped_user" "$escaped_pass" > /mnt/etc/homelab/harbordesk-bootstrap.env
+  )
+  chmod 0600 /mnt/etc/homelab/samba-bootstrap.pass /mnt/etc/homelab/harbordesk-bootstrap.env
+  unset ADMIN_PASS
+fi
+
+if ((is_interactive)); then
+  echo
+  log "Set local recovery password for 'root' (SSH root login remains disabled):"
+  nixos-enter --root /mnt -c 'passwd root'
+fi
+
+display_ip="<server-ip>"
+if [[ "$NET_MODE" == "static" ]]; then
+  display_ip="$STATIC_IP"
+fi
+
+echo
+log "=== Installation Complete ==="
+log "1. Reboot and remove the installer USB/ISO."
+log "2. Log in via SSH: ssh ${ADMIN_USER}@${display_ip}"
+log "3. Insert the 1.8T XFS data disk (UUID $PROTECTED_DATA_UUID) at any time:"
+log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk with user '${ADMIN_USER}' and your password."
+log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
+log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
+log "   (Linky HTTPS reverse proxy firewall port: TCP ${PROXY_PORT})"
+log "5. Reminder: on existing Unraid data, adjust 99:100 ownership to ${ADMIN_UID}:${ADMIN_GID} when ready."

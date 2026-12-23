@@ -1,0 +1,26 @@
+# Nix build output links
+/result
+/result-*
+/nixos/result
+/nixos/result-*
+
+# Local editor files
+.vscode/
+.idea/
+
+# Private runtime configuration and credentials
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+id_ed25519
+id_rsa
+
+# Virtual machine artifacts stay outside the source repository
+*.iso
+*.vmdk
+*.vmem
+*.vmss
+*.nvram

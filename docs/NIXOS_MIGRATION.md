@@ -1,0 +1,115 @@
+# NixOS Homestead 架构与实施方案
+
+## 已确定的范围
+
+- 主系统为 NixOS，CPU 为 x86_64，内存为 16GB，使用 UEFI 启动。
+- 目前还是规划阶段，目标机器暂时无法开机，没有可用的真实硬件扫描结果。
+- 系统盘与数据盘属于不同物理磁盘。系统分区允许重装，数据分区必须保留。
+- 保留 SSH、Samba、Docker，并使用 HarborDesk Linux 原生实现替代 Dockge；不保留 mdserver-web，不需要为面板部署 Debian 虚拟机。
+- 数据盘 UUID 和布局待实机确认；暂不启用 mergerfs。
+
+主机配置骨架已位于 `nixos/`，安装步骤见 [NIXOS_SETUP.md](NIXOS_SETUP.md)。
+真实硬件信息未知的部分保持为空，不推测磁盘 UUID、网卡名和分区布局。
+
+## 管理边界
+
+| 对象 | 管理方式 |
+| --- | --- |
+| 启动、网络、SSH、用户、防火墙 | NixOS 原生模块 |
+| 数据盘 | 主盘 `/srv/storage`（1.8T XFS）与可选副盘 `/srv/data-ssd`（512G 盘剩余 `p4`）均按真实分区 UUID 挂载，保留已有文件系统 |
+| Samba | NixOS 原生服务，按 `samba.shares` 共享主盘 `data/`、`media/`、`public/`（需 `admin` 登录，不共享 `ssdData`） |
+| Docker 引擎 | NixOS 模块（`modules/containers.nix`） |
+| HarborDesk 原生服务 | 自定义包与 NixOS systemd 模块（`packages/harbordesk`、`modules/harbordesk.nix`） |
+| 应用 Compose 栈 | 由 HarborDesk 内嵌的 StackPier 管理，每个栈保持唯一配置来源 |
+| 凭据 | 在目标机器交互设置，不以明文写入 Nix 配置 |
+| 备份 | 后续按实际应用配置独立备份目标与恢复流程 |
+
+由 NixOS 管理的 HarborDesk 本身不通过 Docker 或 StackPier 再次创建。
+需要 Git 管理应用栈时，将 StackPier 内的修改同步回对应 Compose 文件，避免两份独立配置。
+本项目不部署 Dockge、1Panel 或第三方系统管理面板。
+
+## 两阶段启用
+
+第一阶段只安装基础系统。数据盘保持 `storage.enable = false`，Samba、Docker 和 HarborDesk 均不启动。
+硬件文件必须在目标机器生成，管理员 SSH 公钥必须填写，才能构建正式系统。
+
+第二阶段盘点真实数据分区，填写 UUID、文件系统类型、现有文件的 UID/GID，以及 Samba 的局域网接口。
+确认无误后启用数据盘，相关服务才一并启用。还未准备好的服务可分别关闭。
+
+不提供清空整盘的自动化分区模板。未来若增加自动分区，只能针对已经核实、允许清空的系统盘设计。
+当前存储模块支持 ext4、XFS 和 Btrfs；遇到其他已有文件系统时，先评估兼容性，不格式化转换。
+仅在确认需要合并多个数据分区后再增加 mergerfs。
+
+## 防止缺盘时误写系统盘
+
+数据盘使用 UUID 挂载到 `/srv/storage`（主盘）和可选的 `/srv/data-ssd`（副盘 `ssdData`），不使用设备名顺序或通配符。
+`nofail` 允许缺盘时进入系统修复，但依赖数据的服务仍须等待真实挂载。
+
+`homelab-storage-ready.service` 检查主盘挂载点与实际 UUID；启用 `ssdData` 时，新增 `homelab-data-ssd-ready.service` 检查副盘挂载点与实际 UUID。
+Samba 只依赖 `homelab-storage-ready.service`（副盘异常不影响主盘共享）。
+Docker 同时依赖 `homelab-storage-ready.service` 和（启用 `ssdData` 时的）`homelab-data-ssd-ready.service`，避免副盘缺盘时向系统盘写入。
+Docker 关闭 live restore，因此停止引擎时不会有意保留其运行中的容器。
+Docker 自己恢复历史容器的路径也受此依赖约束；HarborDesk 同时绑定 `docker.service` 与所需存储校验服务。
+
+这些依赖处理挂载单元失效和设备移除时的停止顺序；它们不能消除硬盘 I/O 故障或损坏导致的数据丢失。
+实际硬件上的拔盘、重启和恢复测试需在启用正式应用前执行。
+
+## 数据目录
+
+```text
+/srv/storage/               # 1.8T XFS 主盘（Unraid 已有目录，保留原样）
+  data/                     # Samba 共享 data
+  media/                    # Samba 共享 media
+  public/                   # Samba 共享 public（仍需 admin 登录）
+  appdata/harbordesk/       # HarborDesk 配置、harbordesk.db、证书、任务与备份
+    mounts/                 # FileShelf 自动扫描目录（默认为空，避免扫描 /mnt）
+  stacks/                   # HarborDesk (StackPier) 管理的应用 Compose 栈
+  backups/ domains/ isos/ lxc/ system/   # 保持不动，不经 Samba 共享
+
+/srv/data-ssd/              # 可选副盘（512G 系统盘剩余 p4，不开 Samba）
+  docker/                   # Docker data-root（启用 ssdData 时）
+  files/                    # 仅挂载给 HarborDesk FileShelf 使用（0750 harbordesk:harbordesk）
+```
+
+在 HarborDesk 中应仅挂载 `/srv/data-ssd/files`（以及按需挂载 `data/`、`media/`、`public/`），不要直接挂载 `/srv/storage` 或 `/srv/data-ssd` 根目录，避免索引到 `docker/`、`appdata/` 或 `system/`。
+
+不递归改写整个数据盘的所有者和权限。
+服务首次启动时只创建缺失的必要目录；已有目录的内容与权限不由这些脚本批量调整。
+现有数据需要按实际位置映射或迁移，不能假定已经位于以上目录。
+HarborDesk 直接以原生进程运行在宿主机，Compose 中的绑定挂载使用真实宿主机路径。
+
+## 管理入口
+
+SSH 只接受公钥，root 不允许经 SSH 登录。
+管理员保留正常登录 shell，sudo 使用目标机器上设置的管理员密码。
+
+Samba 只监听指定局域网接口与回环接口，只开放该接口上的 TCP 445，要求 SMB3 和加密。
+使用明确的管理员账号登录，无匿名共享；Samba 密码在目标机上交互创建。
+
+HarborDesk 工作台默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces`（实际局域网网卡）上放行 TCP `8090` 与 Linky 反代端口 `7999`（供局域网访问与路由器端口映射；HarborDesk 自身初值为 `8443`，首次在「网关设置」改为 `7999` 即可匹配）。
+HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容器，因此只向可信管理员提供账号。
+
+## 版本与回退
+
+初始 Nixpkgs 固定为 NixOS 26.11 稳定分支的具体提交。
+`nixos/flake.lock` 已在 VMware 的 NixOS 环境生成并验证，随本项目保留。
+升级时显式修改输入提交、更新锁文件、构建并验证，再切换运行配置。
+`system.stateVersion` 保持首次安装时的值，不随普通升级修改。
+
+HarborDesk 当前以静态 Linux 二进制打包于 `nixos/packages/harbordesk/harbordesk-linux-amd64`（源自 `D:\Gitea\HarborDesk`）。
+Nix 锁文件不会固定 HarborDesk 内管理的各应用容器镜像版本。
+NixOS 系统回退不会恢复应用数据库或撤销数据迁移，仍需独立的数据备份。
+
+## 验证状态
+
+- 已提供针对存储挂载依赖的 NixOS 虚拟机测试。
+- 已在 VMware 中完成 Nix 求值、系统构建、安装、启动、服务启用及挂载停止/恢复测试，见 [验证记录](VMWARE_VALIDATION.md)。
+- `checks.x86_64-linux.storage` 已通过求值，尚未执行其中的自动化 QEMU 测试。
+- 尚未在真实服务器硬件上执行安装及故障恢复测试。
+
+参考：
+
+- [NixOS 官方下载](https://nixos.org/download/)
+- [NixOS 官方手册](https://nixos.org/manual/nixos/stable/)
+- [NixOS 26.11 Samba 模块](https://github.com/NixOS/nixpkgs/blob/nixos-26.11/nixos/modules/services/network-filesystems/samba.nix)
+- HarborDesk 源码项目：`D:\Gitea\HarborDesk`（部署文档见其 `docs/linux-native.md`）
