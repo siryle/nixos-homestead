@@ -5,7 +5,7 @@ let
 
   lecooEcHwmon = pkgs.stdenv.mkDerivation {
     pname = "lecoo-ec-hwmon";
-    version = "0.1.0";
+    version = "0.2.0";
 
     dontUnpack = true;
     nativeBuildInputs = kernel.moduleBuildDependencies;

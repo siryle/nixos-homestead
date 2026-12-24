@@ -3,8 +3,8 @@
  * Read-only hwmon driver for Lecoo MINI PRO-AHP fan RPM telemetry.
  *
  * Verified against the board's ACPI DSDT (OperationRegion ERAX at
- * 0xFE0B0400, EC0_.FN1L at 0x35 and EC0_.FN1H at 0x36). The firmware
- * exposes fan1 RPM as big-endian: (ec[0x35] << 8) | ec[0x36].
+ * 0xFE0B0400, EC0_.FN1L/FN1H at 0x35/0x36 and EC0_.FN2L/FN2H at 0x37/0x38).
+ * The firmware exposes each fan RPM as big-endian: (msb << 8) | lsb.
  * Uses the kernel's locked ec_read() API only; never writes to the EC.
  */
 #include <linux/acpi.h>
@@ -19,6 +19,8 @@
 #define LECOO_EC_SVER     0x01
 #define LECOO_EC_FAN1_MSB 0x35
 #define LECOO_EC_FAN1_LSB 0x36
+#define LECOO_EC_FAN2_MSB 0x37
+#define LECOO_EC_FAN2_LSB 0x38
 
 static const struct dmi_system_id lecoo_ec_dmi_table[] = {
 	{
@@ -38,32 +40,28 @@ static umode_t lecoo_ec_is_visible(const void *data,
 				   enum hwmon_sensor_types type,
 				   u32 attr, int channel)
 {
-	if (type == hwmon_fan && channel == 0 &&
+	if (type == hwmon_fan && (channel == 0 || channel == 1) &&
 	    (attr == hwmon_fan_input || attr == hwmon_fan_label))
 		return 0444;
 	return 0;
 }
 
-static int lecoo_ec_read(struct device *dev, enum hwmon_sensor_types type,
-			 u32 attr, int channel, long *val)
+static int lecoo_ec_read_fan(u8 msb_reg, u8 lsb_reg, long *val)
 {
 	u8 hi1 = 0, lo = 0, hi2 = 0;
 	int ret;
 
-	if (type != hwmon_fan || attr != hwmon_fan_input || channel != 0)
-		return -EOPNOTSUPP;
-
-	ret = ec_read(LECOO_EC_FAN1_MSB, &hi1);
+	ret = ec_read(msb_reg, &hi1);
 	if (ret)
 		return ret;
-	ret = ec_read(LECOO_EC_FAN1_LSB, &lo);
+	ret = ec_read(lsb_reg, &lo);
 	if (ret)
 		return ret;
-	ret = ec_read(LECOO_EC_FAN1_MSB, &hi2);
+	ret = ec_read(msb_reg, &hi2);
 	if (ret)
 		return ret;
 	if (hi1 != hi2) {
-		ret = ec_read(LECOO_EC_FAN1_LSB, &lo);
+		ret = ec_read(lsb_reg, &lo);
 		if (ret)
 			return ret;
 		hi1 = hi2;
@@ -73,19 +71,45 @@ static int lecoo_ec_read(struct device *dev, enum hwmon_sensor_types type,
 	return 0;
 }
 
+static int lecoo_ec_read(struct device *dev, enum hwmon_sensor_types type,
+			 u32 attr, int channel, long *val)
+{
+	if (type != hwmon_fan || attr != hwmon_fan_input)
+		return -EOPNOTSUPP;
+
+	switch (channel) {
+	case 0:
+		return lecoo_ec_read_fan(LECOO_EC_FAN1_MSB, LECOO_EC_FAN1_LSB, val);
+	case 1:
+		return lecoo_ec_read_fan(LECOO_EC_FAN2_MSB, LECOO_EC_FAN2_LSB, val);
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static int lecoo_ec_read_string(struct device *dev,
 				enum hwmon_sensor_types type,
 				u32 attr, int channel, const char **str)
 {
-	if (type == hwmon_fan && attr == hwmon_fan_label && channel == 0) {
+	if (type != hwmon_fan || attr != hwmon_fan_label)
+		return -EOPNOTSUPP;
+
+	switch (channel) {
+	case 0:
 		*str = "CPU Fan";
 		return 0;
+	case 1:
+		*str = "System Fan";
+		return 0;
+	default:
+		return -EOPNOTSUPP;
 	}
-	return -EOPNOTSUPP;
 }
 
 static const struct hwmon_channel_info * const lecoo_ec_info[] = {
-	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT | HWMON_F_LABEL),
+	HWMON_CHANNEL_INFO(fan,
+			   HWMON_F_INPUT | HWMON_F_LABEL,
+			   HWMON_F_INPUT | HWMON_F_LABEL),
 	NULL
 };
 
@@ -106,7 +130,7 @@ static int lecoo_ec_probe(struct platform_device *pdev)
 	u8 maj = 0, min = 0;
 
 	if (!ec_read(LECOO_EC_MVER, &maj) && !ec_read(LECOO_EC_SVER, &min))
-		dev_info(&pdev->dev, "monitoring Lecoo EC %u.%u fan1\n", maj, min);
+		dev_info(&pdev->dev, "monitoring Lecoo EC %u.%u fan1/fan2\n", maj, min);
 
 	hwmon_dev = devm_hwmon_device_register_with_info(&pdev->dev,
 							 "lecoo_ec",
