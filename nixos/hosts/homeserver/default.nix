@@ -11,6 +11,7 @@ in
     ../../modules/samba.nix
     ../../modules/containers.nix
     ../../modules/harbordesk.nix
+    ../../modules/lecoo-ec-hwmon.nix
   ] ++ lib.optional (builtins.pathExists hardwareFile) hardwareFile;
 
   assertions = [
