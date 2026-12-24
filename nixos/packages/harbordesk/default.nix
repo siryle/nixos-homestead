@@ -2,11 +2,11 @@
 
 stdenvNoCC.mkDerivation {
   pname = "harbordesk";
-  version = "0.7.6";
+  version = "0.9.1";
 
   # Static Linux x86_64 binary copied from D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64
   # (CGO_ENABLED=0, embedded web UI). Current SHA-256:
-  # 4ec8635d78bcdfe7522483b94343b2a3714a43b991b37a403274c61ec61c9106
+  # bd5238ca919e4428eaf696b10dc931454d531f117cc1c6460e261d98ab6ff06a
   src = ./harbordesk-linux-amd64;
 
   dontUnpack = true;
