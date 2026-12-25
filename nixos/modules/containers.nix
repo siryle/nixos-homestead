@@ -185,7 +185,10 @@ let
     '';
   };
 in
-lib.mkIf host.storage.enable {
+{
+  imports = [ ./docker-published-firewall.nix ];
+
+  config = lib.mkIf host.storage.enable {
   virtualisation.docker = {
     enable = true;
     daemon.settings = {
@@ -243,5 +246,6 @@ lib.mkIf host.storage.enable {
       Restart = "on-failure";
       RestartSec = "5s";
     };
+  };
   };
 }

@@ -155,6 +155,11 @@ sudo -u <用户名> harbordesk --healthcheck
 更新 HarborDesk 二进制时，将 `D:\Gitea\HarborDesk` 新构建的 `bin/harbordesk-linux-amd64` 复制替换到 `nixos/packages/harbordesk/harbordesk-linux-amd64`，然后重新执行 `nixos-rebuild switch --flake path:./nixos#homeserver`。
 
 每个应用需要持久化的目录都应在 Compose 中明确绑定到数据盘。
+Docker 网桥内的容器可以通过宿主机 IP 和已发布的 TCP/UDP 端口访问容器服务。
+`homelab-docker-published-fw.service` 每 5 秒同步运行中容器的端口映射，并在防火墙重载后恢复规则；
+只放行 Docker 网桥进入的已发布端口，保留显式绑定的宿主机地址限制，不放行仅绑定回环地址的端口。
+同一 Docker 网络内也可直接使用 Compose 服务名与容器端口访问。
+
 Docker 的镜像、容器状态，以及未另行设置的命名卷/匿名卷默认仍位于系统盘的 `/var/lib/docker`。
 仅保留数据盘不能恢复这些卷；已有卷需先迁移或独立备份，再重装系统。
 

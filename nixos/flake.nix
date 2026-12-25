@@ -28,6 +28,14 @@
         installerIso = self.nixosConfigurations.installer.config.system.build.isoImage;
       };
 
-      checks.${system}.storage = import ./tests/storage.nix { inherit pkgs; };
+      checks.${system} = {
+        storage = import ./tests/storage.nix { inherit pkgs; };
+        dockerPublishedFirewall = pkgs.runCommand "docker-published-firewall-tests" {
+          nativeBuildInputs = [ pkgs.python3 ];
+        } ''
+          python3 ${./.}/tests/docker-published-firewall.py
+          touch "$out"
+        '';
+      };
     };
 }
