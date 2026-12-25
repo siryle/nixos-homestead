@@ -3,6 +3,7 @@ data/
 node_modules/
 web/node_modules/
 web/dist/
+internal/webui/dist/
 coverage/
 *.exe
 *.tar.gz

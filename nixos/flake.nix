@@ -9,6 +9,7 @@
       system = "x86_64-linux";
       host = import ./hosts/homeserver/settings.nix;
       pkgs = import nixpkgs { inherit system; };
+      harbordesk = pkgs.callPackage ./packages/harbordesk { };
     in
     {
       nixosConfigurations.homeserver = nixpkgs.lib.nixosSystem {
@@ -24,12 +25,12 @@
       };
 
       packages.${system} = {
-        harbordesk = pkgs.callPackage ./packages/harbordesk { };
+        inherit harbordesk;
         installerIso = self.nixosConfigurations.installer.config.system.build.isoImage;
       };
 
       checks.${system} = {
-        harbordesk = pkgs.callPackage ./packages/harbordesk { };
+        inherit harbordesk;
         storage = import ./tests/storage.nix { inherit pkgs; };
         dockerPublishedFirewall = pkgs.runCommand "docker-published-firewall-tests" {
           nativeBuildInputs = [ pkgs.python3 ];

@@ -452,6 +452,9 @@ func (s *Service) recoverPendingRollback(ctx context.Context) {
 		log.Printf("[syshelper] recovering expired network rollback for %s", st.Connection)
 		s.netMu.Lock()
 		defer s.netMu.Unlock()
+		s.rbMu.Lock()
+		s.rollbackState = st
+		s.rbMu.Unlock()
 		if _, err := s.netRollback(ctx); err != nil {
 			log.Printf("[syshelper] expired network rollback failed for %s: %v", st.Connection, err)
 		}

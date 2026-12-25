@@ -53,18 +53,20 @@ func (s *Service) saveStorageState(st StorageState) error {
 	return atomicWriteFile(s.storageStatePath(), append(b, '\n'), 0o640)
 }
 
-func (s *Service) activeMounts() []MountEntry {
+func (s *Service) activeMounts() ([]MountEntry, error) {
+	out, err := runTool(context.Background(), 5*time.Second, "findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE")
+	if err != nil {
+		return nil, fmt.Errorf("findmnt 执行失败: %w", err)
+	}
 	var entries []MountEntry
-	if out, err := runTool(context.Background(), 5*time.Second, "findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE"); err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
-			fields := strings.Fields(strings.TrimSpace(line))
-			if len(fields) >= 3 {
-				entries = append(entries, MountEntry{
-					Source: fields[0],
-					Target: fields[1],
-					FSType: fields[2],
-				})
-			}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) >= 3 {
+			entries = append(entries, MountEntry{
+				Source: fields[0],
+				Target: fields[1],
+				FSType: fields[2],
+			})
 		}
 	}
 	if raw, err := os.ReadFile("/proc/swaps"); err == nil {
@@ -76,7 +78,7 @@ func (s *Service) activeMounts() []MountEntry {
 			}
 		}
 	}
-	return entries
+	return entries, nil
 }
 
 type lsblkOutput struct {
@@ -125,7 +127,10 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 	if err != nil {
 		return ov, err
 	}
-	mounts := s.activeMounts()
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return ov, err
+	}
 	protected := ProtectedDisksFromMounts(mounts, s.cfg.ExtraProtect)
 	st, err := s.loadStorageState()
 	if err != nil {
@@ -298,7 +303,11 @@ func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) 
 	if target == nil {
 		return lsblkNode{}, fmt.Errorf("未找到物理磁盘 %s", device)
 	}
-	protected := ProtectedDisksFromMounts(s.activeMounts(), s.cfg.ExtraProtect)
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return lsblkNode{}, fmt.Errorf("无法读取当前挂载信息，拒绝初始化磁盘: %w", err)
+	}
+	protected := ProtectedDisksFromMounts(mounts, s.cfg.ExtraProtect)
 	if reason, ok := protected[target.Name]; ok {
 		return lsblkNode{}, fmt.Errorf("硬保护拦截：%s 属于受保护磁盘（%s），禁止分区或格式化", device, reason)
 	}
@@ -375,7 +384,11 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 			return nil, fmt.Errorf("挂载点 %s 已被 mergerfs 联合池 %s 占用", mp, pool.Name)
 		}
 	}
-	for _, m := range s.activeMounts() {
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return nil, fmt.Errorf("无法检查挂载点占用: %w", err)
+	}
+	for _, m := range mounts {
 		if m.Target == mp {
 			return nil, fmt.Errorf("挂载点 %s 当前已被活跃挂载（%s）占用", mp, m.Source)
 		}
@@ -553,8 +566,12 @@ func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[
 		return nil, fmt.Errorf("未找到托管挂载记录 %q", req.ID)
 	}
 	mm := st.Mounts[idx]
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return nil, fmt.Errorf("无法检查当前挂载状态: %w", err)
+	}
 	mountedTargets := map[string]bool{}
-	for _, m := range s.activeMounts() {
+	for _, m := range mounts {
 		mountedTargets[m.Target] = true
 	}
 	for _, pool := range st.MergerFSPools {
@@ -585,8 +602,12 @@ func (s *Service) MountAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return fmt.Errorf("无法读取当前挂载信息: %w", err)
+	}
 	mounted := map[string]bool{}
-	for _, m := range s.activeMounts() {
+	for _, m := range mounts {
 		mounted[m.Target] = true
 	}
 	var errs []string
@@ -635,7 +656,11 @@ func mergerfsUnitName(poolName string) string {
 }
 
 func (s *Service) isTargetMounted(mp string) bool {
-	for _, m := range s.activeMounts() {
+	mounts, err := s.activeMounts()
+	if err != nil {
+		return false
+	}
+	for _, m := range mounts {
 		if m.Target == mp {
 			return true
 		}

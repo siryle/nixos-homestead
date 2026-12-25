@@ -34,9 +34,10 @@ lib.mkIf (host.storage.enable && cfg.enable) {
 
   systemd.services.harbordesk-syshelper = {
     description = "HarborDesk restricted privileged host helper";
-    wantedBy = [ "multi-user.target" ];
+    wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
     requires = [ "homelab-storage-ready.service" ];
     after = [ "local-fs.target" "NetworkManager.service" "homelab-storage-ready.service" ];
+    bindsTo = [ "homelab-storage-ready.service" ];
 
     path = with pkgs; [
       config.services.samba.package
@@ -72,6 +73,12 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       UMask = "0027";
       PrivateTmp = true;
       ProtectHome = true;
+      ProtectHostname = true;
+      ProtectClock = true;
+      ProtectKernelLogs = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
       ProtectSystem = "strict";
       ReadWritePaths = [
         stateDir
@@ -89,10 +96,11 @@ lib.mkIf (host.storage.enable && cfg.enable) {
   # Re-mount managed UUID ext4/xfs data disks recorded in storage.json (nofail).
   systemd.services.harbordesk-storage-mount = {
     description = "Mount HarborDesk managed UUID data disks";
-    wantedBy = [ "multi-user.target" ];
+    wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
     requires = [ "homelab-storage-ready.service" ];
     after = [ "local-fs.target" "systemd-udev-settle.service" "homelab-storage-ready.service" ];
     before = [ "samba-smbd.service" "harbordesk.service" ];
+    bindsTo = [ "homelab-storage-ready.service" ];
 
     path = with pkgs; [
       util-linux
@@ -112,6 +120,11 @@ lib.mkIf (host.storage.enable && cfg.enable) {
         "-state-dir" stateDir
         "-mount-all"
       ];
+      # Baseline hardening; mount/mergerfs requires root and CAP_SYS_ADMIN so
+      # ProtectSystem/PrivateDevices/CapabilityBoundingSet are intentionally omitted.
+      ProtectHome = true;
+      PrivateTmp = true;
+      NoNewPrivileges = true;
     };
   };
 

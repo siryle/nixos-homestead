@@ -32,18 +32,18 @@ let
 
       ensure_chain() {
         local cmd="$1"
-        if "$cmd" -nL nixos-fw >/dev/null 2>&1; then
-          "$cmd" -N "$CHAIN" 2>/dev/null || true
-          if ! "$cmd" -C nixos-fw -j "$CHAIN" 2>/dev/null; then
-            "$cmd" -I nixos-fw 1 -j "$CHAIN"
+        if "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
+          "$cmd" -w -N "$CHAIN" 2>/dev/null || true
+          if ! "$cmd" -w -C nixos-fw -j "$CHAIN" 2>/dev/null; then
+            "$cmd" -w -I nixos-fw 1 -j "$CHAIN"
           fi
         fi
       }
 
       flush_chain() {
         local cmd="$1"
-        if "$cmd" -nL "$CHAIN" >/dev/null 2>&1; then
-          "$cmd" -F "$CHAIN"
+        if "$cmd" -w -nL "$CHAIN" >/dev/null 2>&1; then
+          "$cmd" -w -F "$CHAIN"
         fi
       }
 
@@ -150,8 +150,8 @@ let
             [ -n "$entry" ] || continue
             proto="''${entry%%:*}"
             port="''${entry#*:}"
-            iptables -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
-            ip6tables -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
+            iptables -w -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
+            ip6tables -w -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
           done <<< "$ports_text"
         done <<< "$ifaces_text"
       }
@@ -163,7 +163,7 @@ let
         ports_text="$(collect_host_ports)"
         sig="ifaces=[$ifaces_text]|ports=[$ports_text]"
 
-        if ! iptables -C nixos-fw -j "$CHAIN" >/dev/null 2>&1 || ! ip6tables -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+        if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1 || ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
         fi
 
@@ -215,18 +215,18 @@ in
 
   networking.firewall = lib.mkIf hostFwEnabled {
     extraCommands = ''
-      iptables -N homelab-docker-host 2>/dev/null || true
-      iptables -C nixos-fw -j homelab-docker-host 2>/dev/null || iptables -A nixos-fw -j homelab-docker-host
-      ip6tables -N homelab-docker-host 2>/dev/null || true
-      ip6tables -C nixos-fw -j homelab-docker-host 2>/dev/null || ip6tables -A nixos-fw -j homelab-docker-host
+      iptables -w -N homelab-docker-host 2>/dev/null || true
+      iptables -w -C nixos-fw -j homelab-docker-host 2>/dev/null || iptables -w -A nixos-fw -j homelab-docker-host
+      ip6tables -w -N homelab-docker-host 2>/dev/null || true
+      ip6tables -w -C nixos-fw -j homelab-docker-host 2>/dev/null || ip6tables -w -A nixos-fw -j homelab-docker-host
     '';
     extraStopCommands = ''
-      iptables -D nixos-fw -j homelab-docker-host 2>/dev/null || true
-      iptables -F homelab-docker-host 2>/dev/null || true
-      iptables -X homelab-docker-host 2>/dev/null || true
-      ip6tables -D nixos-fw -j homelab-docker-host 2>/dev/null || true
-      ip6tables -F homelab-docker-host 2>/dev/null || true
-      ip6tables -X homelab-docker-host 2>/dev/null || true
+      iptables -w -D nixos-fw -j homelab-docker-host 2>/dev/null || true
+      iptables -w -F homelab-docker-host 2>/dev/null || true
+      iptables -w -X homelab-docker-host 2>/dev/null || true
+      ip6tables -w -D nixos-fw -j homelab-docker-host 2>/dev/null || true
+      ip6tables -w -F homelab-docker-host 2>/dev/null || true
+      ip6tables -w -X homelab-docker-host 2>/dev/null || true
     '';
   };
 

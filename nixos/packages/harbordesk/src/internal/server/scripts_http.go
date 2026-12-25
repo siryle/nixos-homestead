@@ -416,8 +416,8 @@ func (s *Server) handleScriptRunStream(w http.ResponseWriter, r *http.Request, i
 	item.LastDurationMs = 0
 	m.active[id] = &activeScriptRun{cancel: cancel, done: done}
 	m.wg.Add(1)
-	if err := m.saveLocked(); err != nil {
-		log.Printf("[scripts] saveLocked failed starting foreground script %s: %v", id, err)
+	if err := m.saveScriptLocked(item); err != nil {
+		log.Printf("[scripts] saveScriptLocked failed starting foreground script %s: %v", id, err)
 	}
 	m.mu.Unlock()
 

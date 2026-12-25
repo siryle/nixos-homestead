@@ -16,7 +16,8 @@ let
     filter = path: type:
       let name = baseNameOf path; in
       !(builtins.elem name [ ".git" "node_modules" "bin" "data" "coverage" "result" ])
-      && !(lib.hasSuffix ".tsbuildinfo" name);
+      && !(lib.hasSuffix ".tsbuildinfo" name)
+      && !(lib.hasSuffix "/docs/validation" path || lib.hasInfix "/docs/validation/" path);
   };
   frontend = buildNpmPackage {
     pname = "harbordesk-web";
@@ -25,8 +26,8 @@ let
     sourceRoot = "source/web";
     npmDepsHash = "sha256-7rLOHGo/mvowlJEZItR+iL7ZVIr8R04LskTwc6NFJKc=";
     preBuild = ''
-      mkdir -p ../internal/webui/dist
       chmod -R u+w ../internal/webui
+      mkdir -p ../internal/webui/dist
     '';
     doCheck = true;
     checkPhase = ''
@@ -55,8 +56,20 @@ in
     mkdir -p internal/webui/dist
     cp -r ${frontend}/. internal/webui/dist/
   '';
-  # Integration tests need live Docker, SMB and host services; run them explicitly.
-  doCheck = false;
+  # Run offline unit tests; integration tests needing live Docker, SMB and host services run separately.
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    go test -count=1 \
+      ./internal/syshelper \
+      ./internal/cron \
+      ./internal/httpx \
+      ./internal/webui \
+      ./internal/workspace \
+      ./cmd/harbordesk-syshelper \
+      ./cmd/harbordesk
+    runHook postCheck
+  '';
   passthru = { inherit frontend; };
   meta = {
     description = "HarborDesk NAS workbench (FileShelf + StackPier + syshelper)";

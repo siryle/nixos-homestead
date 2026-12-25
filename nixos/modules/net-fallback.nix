@@ -34,8 +34,8 @@ let
         ""|*[!A-Za-z0-9_.:-]*) ;;
         *)
           for port in ${lib.concatMapStringsSep " " toString fallbackPorts}; do
-            iptables -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
-            ip6tables -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
+            iptables -w -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
+            ip6tables -w -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
           done
           ;;
       esac
@@ -195,14 +195,14 @@ let
       fi
 
       for port in "''${FALLBACK_PORTS[@]}"; do
-        if iptables -nL nixos-fw >/dev/null 2>&1; then
-          if ! iptables -C nixos-fw -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null; then
-            iptables -I nixos-fw 1 -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
+        if iptables -w -nL nixos-fw >/dev/null 2>&1; then
+          if ! iptables -w -C nixos-fw -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null; then
+            iptables -w -I nixos-fw 1 -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
           fi
         fi
-        if ip6tables -nL nixos-fw >/dev/null 2>&1; then
-          if ! ip6tables -C nixos-fw -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null; then
-            ip6tables -I nixos-fw 1 -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
+        if ip6tables -w -nL nixos-fw >/dev/null 2>&1; then
+          if ! ip6tables -w -C nixos-fw -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null; then
+            ip6tables -w -I nixos-fw 1 -i "$fallback_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
           fi
         fi
       done

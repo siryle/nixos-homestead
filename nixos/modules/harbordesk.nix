@@ -45,6 +45,8 @@ let
   '';
 
   # Remove one-time bootstrap credentials created by homelab-install once an admin user exists.
+  # Probes both the declarative port and any TCP listener owned by MAINPID (in case the port
+  # was later changed through the HarborDesk UI), and warns if the file still remains on timeout.
   cleanupBootstrap = pkgs.writeShellScript "harbordesk-cleanup-bootstrap" ''
     set -eu
     env_file="/etc/homelab/harbordesk-bootstrap.env"
@@ -52,15 +54,31 @@ let
       exit 0
     fi
     i=0
-    while [ "$i" -lt 40 ]; do
-      if ${pkgs.curl}/bin/curl -fsS --max-time 2 http://${probeHost}:${toString cfg.port}/api/system/info 2>/dev/null \
-        | ${pkgs.gnugrep}/bin/grep -qE '"needsSetup"[[:space:]]*:[[:space:]]*false'; then
-        ${pkgs.coreutils}/bin/rm -f "$env_file"
-        exit 0
+    while [ "$i" -lt 120 ]; do
+      ports="${toString cfg.port}"
+      if [ -n "''${MAINPID:-}" ]; then
+        detected="$(${pkgs.iproute2}/bin/ss -H -t -l -n -p 2>/dev/null \
+          | ${pkgs.gawk}/bin/awk -v target="pid=$MAINPID," -v target_end="pid=$MAINPID)" '
+            index($0, target) || index($0, target_end) {
+              if (match($4, /:[0-9]+$/)) {
+                print substr($4, RSTART + 1, RLENGTH - 1)
+              }
+            }' || true)"
+        if [ -n "$detected" ]; then
+          ports="$detected $ports"
+        fi
       fi
+      for port in $ports; do
+        if ${pkgs.curl}/bin/curl -fsS --max-time 2 "http://${probeHost}:''${port}/api/system/info" 2>/dev/null \
+          | ${pkgs.gnugrep}/bin/grep -qE '"needsSetup"[[:space:]]*:[[:space:]]*false'; then
+          ${pkgs.coreutils}/bin/rm -f "$env_file"
+          exit 0
+        fi
+      done
       i=$((i + 1))
-      ${pkgs.coreutils}/bin/sleep 0.5
+      ${pkgs.coreutils}/bin/sleep 1
     done
+    echo "WARNING: $env_file was not removed within 120s; HarborDesk may still need setup or listen on an unexpected address." >&2
     exit 0
   '';
 in

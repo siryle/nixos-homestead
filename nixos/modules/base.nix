@@ -14,9 +14,10 @@ let
   isStaticNet = netMode == "static";
   dnsList = net.dns or [ ];
   dnsValue = lib.concatStringsSep ";" dnsList + ";";
+  ipv4Octet = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
   validIpv4 = ip:
     builtins.isString ip
-    && builtins.match "([0-9]{1,3}\\.){3}[0-9]{1,3}" ip != null;
+    && builtins.match "${ipv4Octet}\\.${ipv4Octet}\\.${ipv4Octet}\\.${ipv4Octet}" ip != null;
 in
 {
   assertions = [

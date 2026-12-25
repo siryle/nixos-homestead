@@ -58,8 +58,8 @@ func (s *Server) startUserScript(id string, userID int64) (string, error) {
 	run := &activeScriptRun{cancel: cancel, done: done}
 	m.active[id] = run
 	m.wg.Add(1)
-	if err := m.saveLocked(); err != nil {
-		log.Printf("[scripts] saveLocked failed starting script %s: %v", id, err)
+	if err := m.saveScriptLocked(item); err != nil {
+		log.Printf("[scripts] saveScriptLocked failed starting script %s: %v", id, err)
 	}
 	m.mu.Unlock()
 
@@ -92,8 +92,8 @@ func (s *Server) startUserScript(id string, userID int64) (string, error) {
 		run.taskID = taskID
 		if cur, exists := m.scripts[id]; exists {
 			cur.LastTaskID = taskID
-			if err := m.saveLocked(); err != nil {
-				log.Printf("[scripts] saveLocked failed storing taskID for script %s: %v", id, err)
+			if err := m.saveScriptLocked(cur); err != nil {
+				log.Printf("[scripts] saveScriptLocked failed storing taskID for script %s: %v", id, err)
 			}
 		}
 		m.mu.Unlock()
@@ -183,8 +183,8 @@ func (m *scriptManager) finishRun(id, status string, exitCode *int, dur time.Dur
 		item.LastStatus = status
 		item.LastExitCode = exitCode
 		item.LastDurationMs = dur.Milliseconds()
-		if err := m.saveLocked(); err != nil {
-			log.Printf("[scripts] saveLocked failed finishing script %s: %v", id, err)
+		if err := m.saveScriptLocked(item); err != nil {
+			log.Printf("[scripts] saveScriptLocked failed finishing script %s: %v", id, err)
 		}
 	}
 }
@@ -225,9 +225,9 @@ func (s *Server) runDueScripts(now time.Time) {
 			due = append(due, id)
 		}
 	}
-	if len(due) > 0 {
-		if err := m.saveLocked(); err != nil {
-			log.Printf("[scripts] saveLocked failed recording scheduled run: %v", err)
+	for _, id := range due {
+		if err := m.saveScriptLocked(m.scripts[id]); err != nil {
+			log.Printf("[scripts] saveScriptLocked failed recording scheduled run for %s: %v", id, err)
 		}
 	}
 	m.mu.Unlock()

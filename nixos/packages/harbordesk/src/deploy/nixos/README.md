@@ -4,7 +4,7 @@
 
 ## 1. 引入 `harbordesk-syshelper.nix`
 
-将 [harbordesk-syshelper.nix](harbordesk-syshelper.nix) 复制到 `nixos-homestead/nixos/modules/`，并确保主机配置提供以下 `host.*` 选项：
+将正式模块 [nixos/modules/harbordesk-syshelper.nix](../../../../modules/harbordesk-syshelper.nix) 引入主机配置（原参考副本已移除以避免与正式模块漂移），并确保主机配置提供以下 `host.*` 选项：
 
 | 选项 | 必需 | 说明 |
 | --- | --- | --- |

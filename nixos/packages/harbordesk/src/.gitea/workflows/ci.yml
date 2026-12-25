@@ -77,13 +77,3 @@ jobs:
       - name: Build frontend
         working-directory: web
         run: npm run build
-
-      - name: Check embedded webui dist freshness
-        run: |
-          git diff --exit-code internal/webui/dist
-          untracked="$(git status --porcelain internal/webui/dist)"
-          if [ -n "$untracked" ]; then
-            echo "internal/webui/dist is out of sync with web/src:"
-            echo "$untracked"
-            exit 1
-          fi

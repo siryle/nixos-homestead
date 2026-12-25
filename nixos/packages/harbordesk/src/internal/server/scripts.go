@@ -273,6 +273,52 @@ func (m *scriptManager) logPath(id string) string {
 	return filepath.Join(m.logDir(), id+".log")
 }
 
+const upsertUserScriptSQL = `INSERT INTO user_scripts(
+	id, name, description, script, created_at, updated_at,
+	last_run, last_status, last_exit_code, last_duration_ms, last_task_id,
+	schedule, last_scheduled_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = excluded.name,
+	description = excluded.description,
+	script = excluded.script,
+	created_at = excluded.created_at,
+	updated_at = excluded.updated_at,
+	last_run = excluded.last_run,
+	last_status = excluded.last_status,
+	last_exit_code = excluded.last_exit_code,
+	last_duration_ms = excluded.last_duration_ms,
+	last_task_id = excluded.last_task_id,
+	schedule = excluded.schedule,
+	last_scheduled_at = excluded.last_scheduled_at`
+
+func (m *scriptManager) saveScriptLocked(s *UserScript) error {
+	if s == nil {
+		return nil
+	}
+	if m.db != nil {
+		var exitCode any
+		if s.LastExitCode != nil {
+			exitCode = *s.LastExitCode
+		}
+		_, err := m.db.Exec(upsertUserScriptSQL,
+			s.ID, s.Name, s.Description, s.Script, s.CreatedAt, s.UpdatedAt,
+			s.LastRun, s.LastStatus, exitCode, s.LastDurationMs, s.LastTaskID,
+			s.Schedule, s.LastScheduledAt,
+		)
+		return err
+	}
+	return m.saveLocked()
+}
+
+func (m *scriptManager) deleteScriptLocked(id string) error {
+	if m.db != nil {
+		_, err := m.db.Exec(`DELETE FROM user_scripts WHERE id = ?`, id)
+		return err
+	}
+	return m.saveLocked()
+}
+
 func (m *scriptManager) saveLocked() error {
 	if m.db != nil {
 		tx, err := m.db.Begin()
@@ -280,14 +326,7 @@ func (m *scriptManager) saveLocked() error {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(`DELETE FROM user_scripts`); err != nil {
-			return err
-		}
-		stmt, err := tx.Prepare(`INSERT INTO user_scripts(
-			id, name, description, script, created_at, updated_at,
-			last_run, last_status, last_exit_code, last_duration_ms, last_task_id,
-			schedule, last_scheduled_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		stmt, err := tx.Prepare(upsertUserScriptSQL)
 		if err != nil {
 			return err
 		}
@@ -444,7 +483,7 @@ func (m *scriptManager) create(name, desc, content, schedule string) (UserScript
 		return UserScriptView{}, err
 	}
 	m.scripts[s.ID] = s
-	if err := m.saveLocked(); err != nil {
+	if err := m.saveScriptLocked(s); err != nil {
 		delete(m.scripts, s.ID)
 		_ = os.Remove(m.scriptPath(s.ID))
 		return UserScriptView{}, err
@@ -488,7 +527,7 @@ func (m *scriptManager) update(id, name, desc, content, schedule string, hasSche
 		*s = old
 		return UserScriptView{}, err
 	}
-	if err := m.saveLocked(); err != nil {
+	if err := m.saveScriptLocked(s); err != nil {
 		*s = old
 		return UserScriptView{}, err
 	}
@@ -513,7 +552,7 @@ func (m *scriptManager) setSchedule(id, schedule string) (UserScriptView, error)
 	}
 	s.Schedule = cleanSchedule
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	if err := m.saveLocked(); err != nil {
+	if err := m.saveScriptLocked(s); err != nil {
 		s.Schedule = oldSchedule
 		s.LastScheduledAt = oldLast
 		return UserScriptView{}, err
@@ -532,7 +571,7 @@ func (m *scriptManager) remove(id string) error {
 	}
 	prev := m.scripts[id]
 	delete(m.scripts, id)
-	if err := m.saveLocked(); err != nil {
+	if err := m.deleteScriptLocked(id); err != nil {
 		m.scripts[id] = prev
 		return err
 	}
@@ -565,6 +604,20 @@ func (m *scriptManager) Close() {
 	m.wg.Wait()
 }
 
+func lookupInterpreter(name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return "", false
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p, true
+	}
+	nixPath := "/run/current-system/sw/bin/" + name
+	if info, err := os.Stat(nixPath); err == nil && !info.IsDir() {
+		return nixPath, true
+	}
+	return "", false
+}
+
 func (m *scriptManager) resolveShell(script string) (string, []string, error) {
 	firstLine := ""
 	if idx := strings.IndexByte(script, '\n'); idx >= 0 {
@@ -576,13 +629,25 @@ func (m *scriptManager) resolveShell(script string) (string, []string, error) {
 		shebang := strings.TrimSpace(strings.TrimPrefix(firstLine, "#!"))
 		parts := strings.Fields(shebang)
 		if len(parts) > 0 && runtime.GOOS != "windows" {
-			return parts[0], parts[1:], nil
+			interp := parts[0]
+			args := parts[1:]
+			if _, err := os.Stat(interp); err != nil {
+				base := filepath.Base(interp)
+				if base == "env" && len(args) > 0 {
+					if resolved, ok := lookupInterpreter(args[0]); ok {
+						return resolved, args[1:], nil
+					}
+				} else if resolved, ok := lookupInterpreter(base); ok {
+					return resolved, args, nil
+				}
+			}
+			return interp, args, nil
 		}
 	}
-	if bash, err := exec.LookPath("bash"); err == nil {
+	if bash, ok := lookupInterpreter("bash"); ok {
 		return bash, nil, nil
 	}
-	if sh, err := exec.LookPath("sh"); err == nil {
+	if sh, ok := lookupInterpreter("sh"); ok {
 		return sh, nil, nil
 	}
 	return "", nil, errors.New("未在系统中找到 bash 或 sh 解释器")

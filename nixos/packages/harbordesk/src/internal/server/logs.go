@@ -112,11 +112,12 @@ type workspaceLogEntry struct {
 }
 
 type workspaceLogs struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	auditPath string
-	auditSeq  uint64
-	audits    []workspaceAuditEvent
+	mu         sync.Mutex
+	db         *sql.DB
+	auditPath  string
+	auditSeq   uint64
+	flushedSeq uint64
+	audits     []workspaceAuditEvent
 	logSeq    uint64
 	logs      []workspaceLogEntry
 	dirty     bool
@@ -213,6 +214,7 @@ func (wl *workspaceLogs) loadAuditFromSQL() {
 	wl.mu.Lock()
 	wl.audits = rev
 	wl.auditSeq = maxSeq
+	wl.flushedSeq = maxSeq
 	wl.mu.Unlock()
 }
 
@@ -306,12 +308,17 @@ func (wl *workspaceLogs) flushAudit() {
 	snap := make([]workspaceAuditEvent, len(wl.audits))
 	copy(snap, wl.audits)
 	snapLen := wl.auditSeq
+	prevFlushed := wl.flushedSeq
 	wl.mu.Unlock()
 
 	persisted := false
+	maxFlushed := prevFlushed
 	defer func() {
 		if persisted {
 			wl.mu.Lock()
+			if maxFlushed > wl.flushedSeq {
+				wl.flushedSeq = maxFlushed
+			}
 			if wl.auditSeq == snapLen {
 				wl.dirty = false
 			}
@@ -325,18 +332,33 @@ func (wl *workspaceLogs) flushAudit() {
 			return
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(`DELETE FROM workspace_audit_events`); err != nil {
-			return
-		}
 		stmt, err := tx.Prepare(`INSERT INTO workspace_audit_events(
 			id, seq, time, client, user_name, component, component_label,
 			resource, resource_label, action, action_label, target,
 			method, path, status, ok, duration_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			seq = excluded.seq,
+			time = excluded.time,
+			client = excluded.client,
+			user_name = excluded.user_name,
+			component = excluded.component,
+			component_label = excluded.component_label,
+			resource = excluded.resource,
+			resource_label = excluded.resource_label,
+			action = excluded.action,
+			action_label = excluded.action_label,
+			target = excluded.target,
+			method = excluded.method,
+			path = excluded.path,
+			status = excluded.status,
+			ok = excluded.ok,
+			duration_ms = excluded.duration_ms`)
 		if err != nil {
 			return
 		}
 		defer stmt.Close()
+		inserted := 0
 		for i, ev := range snap {
 			seq := uint64(i + 1)
 			if idx := strings.LastIndexByte(ev.ID, '-'); idx >= 0 && idx+1 < len(ev.ID) {
@@ -344,11 +366,23 @@ func (wl *workspaceLogs) flushAudit() {
 					seq = parsed
 				}
 			}
+			if prevFlushed > 0 && seq <= prevFlushed {
+				continue
+			}
 			okInt := 0
 			if ev.OK {
 				okInt = 1
 			}
 			if _, err := stmt.Exec(ev.ID, seq, ev.Time, ev.Client, ev.User, ev.Component, ev.ComponentName, ev.Resource, ev.ResourceLabel, ev.Action, ev.ActionLabel, ev.Target, ev.Method, ev.Path, ev.Status, okInt, ev.DurationMS); err != nil {
+				return
+			}
+			if seq > maxFlushed {
+				maxFlushed = seq
+			}
+			inserted++
+		}
+		if inserted > 0 {
+			if _, err := tx.Exec(`DELETE FROM workspace_audit_events WHERE id NOT IN (SELECT id FROM workspace_audit_events ORDER BY seq DESC LIMIT ?)`, workspaceAuditCapacity); err != nil {
 				return
 			}
 		}

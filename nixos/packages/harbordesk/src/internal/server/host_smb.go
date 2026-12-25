@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -310,17 +311,25 @@ func readOnlySMBStatus() syshelper.SMBStatus {
 		Sessions:    []syshelper.SMBSession{},
 		Notice:      "未连接 harbordesk-syshelper，当前仅展示只读 smb.conf 内容。",
 	}
+	var permDeniedPath string
 	for _, p := range []string{
 		stateDir + "/" + syshelper.ManagedSMBConfRel,
 		syshelper.FallbackSMBConf,
 		syshelper.StaticSMBConf,
 	} {
-		if raw, err := os.ReadFile(p); err == nil {
+		raw, err := os.ReadFile(p)
+		if err == nil {
 			st.ConfigPath = p
 			st.Config = syshelper.ParseSMBConf(string(raw))
 			st.Managed = strings.HasPrefix(p, stateDir)
 			break
 		}
+		if errors.Is(err, os.ErrPermission) && strings.HasPrefix(p, stateDir) {
+			permDeniedPath = p
+		}
+	}
+	if permDeniedPath != "" && !st.Managed {
+		st.Notice = fmt.Sprintf("未连接 harbordesk-syshelper，且无权读取托管配置 %s，当前展示回退配置 %s。", permDeniedPath, st.ConfigPath)
 	}
 	return st
 }

@@ -505,13 +505,12 @@ func (hm *hostRuntime) sampleTraffic(ifaces []syshelper.NetInterface) []syshelpe
 						continue
 					}
 					if prev, ok := hm.lastCounters[primary]; ok {
-						rxDiff := float64(iface.Counters.RxBytes - prev.RxBytes)
-						txDiff := float64(iface.Counters.TxBytes - prev.TxBytes)
-						if rxDiff < 0 {
-							rxDiff = 0
+						var rxDiff, txDiff float64
+						if iface.Counters.RxBytes >= prev.RxBytes {
+							rxDiff = float64(iface.Counters.RxBytes - prev.RxBytes)
 						}
-						if txDiff < 0 {
-							txDiff = 0
+						if iface.Counters.TxBytes >= prev.TxBytes {
+							txDiff = float64(iface.Counters.TxBytes - prev.TxBytes)
 						}
 						hm.traffic = append(hm.traffic, syshelper.NetTrafficPoint{
 							Timestamp: now.Format("15:04:05"),

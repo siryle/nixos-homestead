@@ -125,7 +125,7 @@ ssh -N -L 8090:127.0.0.1:8090 用户@NAS地址
 
 访问电脑上的 `http://127.0.0.1:8090` 创建管理员。也可在 `/etc/harbordesk/harbordesk.env` 中取消注释 `HARBORDESK_ADMIN_USER` / `HARBORDESK_ADMIN_PASS` 预设首次管理员账号。局域网直接访问时，用 `sudoedit /etc/harbordesk/harbordesk.env` 将 `HOST` 设置为 NAS 的具体局域网 IP，再执行 `sudo systemctl restart harbordesk`。
 
-如需接入特权宿主机管理（SMB / NetworkManager / 磁盘），可部署 `harbordesk-syshelper` 并在环境文件中配置 `HARBORDESK_SYSHELPER_SOCKET=/run/harbordesk-syshelper/helper.sock`。NixOS 主机可直接使用 [deploy/nixos/harbordesk-syshelper.nix](../deploy/nixos/harbordesk-syshelper.nix)。
+如需接入特权宿主机管理（SMB / NetworkManager / 磁盘），可部署 `harbordesk-syshelper` 并在环境文件中配置 `HARBORDESK_SYSHELPER_SOCKET=/run/harbordesk-syshelper/helper.sock`。NixOS 主机可直接使用正式模块 [nixos/modules/harbordesk-syshelper.nix](../../../modules/harbordesk-syshelper.nix)。
 
 主要路径：
 

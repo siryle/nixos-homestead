@@ -59,7 +59,7 @@ sudo bash deploy/linux/install.sh --install-docker
 
 脚本配置专用用户、Docker socket 访问、systemd 安全加固与开机启动，并验证服务用户的 Docker 与目录权限。重复运行会升级二进制与服务文件，采用同文件系统原子暂存并在健康检查通过后才更新 `.previous`；失败时自动回滚且保留已有 `.previous`、配置与数据。
 
-完整说明见 [Linux 原生部署指南](docs/linux-native.md)，也可查看 [安装脚本](deploy/linux/install.sh)、[systemd 服务文件](deploy/linux/harbordesk.service)、[环境配置示例](deploy/linux/harbordesk.env.example) 与 [NixOS 模块](deploy/nixos/harbordesk-syshelper.nix)。
+完整说明见 [Linux 原生部署指南](docs/linux-native.md)，也可查看 [安装脚本](deploy/linux/install.sh)、[systemd 服务文件](deploy/linux/harbordesk.service)、[环境配置示例](deploy/linux/harbordesk.env.example) 与 [NixOS 模块](../../modules/harbordesk-syshelper.nix)。
 
 ## 常用环境变量
 
