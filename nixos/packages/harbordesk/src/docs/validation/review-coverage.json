@@ -1,0 +1,1211 @@
+{
+  "kind": "manual-source-review",
+  "updatedAt": "2026-12-24T08:24:46.077Z",
+  "files": [
+    {
+      "path": "internal/fileshelf/pan115/client.go",
+      "lines": 851,
+      "sha256": "a303289b07c24319acc65edaf240075bb5dc6c125410f00081a35c18ba9f5b5c",
+      "reviewedRanges": [
+        "1-580",
+        "581-851"
+      ],
+      "notes": [
+        "Read HTTP auth, bounds, account fallback, list pagination/cache and download singleflight; actual account authorization pending.",
+        "Completed download URL, Cookie/OAuth write operations, expiry/cookie merge and URL parsing review; genuine account roundtrip pending authorized credentials."
+      ],
+      "reviewedLines": 851,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/pan115/crypto.go",
+      "lines": 114,
+      "sha256": "6e99349611ec6addb62234a811451a36ad2758f1689998a5696bc2babaa84ae9",
+      "reviewedRanges": [
+        "1-114"
+      ],
+      "notes": [
+        "Read existing protocol encoding/decoding solely for functional correctness and interoperability; no cryptanalytic assessment or algorithm changes."
+      ],
+      "reviewedLines": 114,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/pan115/qr.go",
+      "lines": 282,
+      "sha256": "20af4c9bae806a30dd3e57d8f6869e74ccee6e4dd86594c1192ddfc2624a6f4e",
+      "reviewedRanges": [
+        "1-282"
+      ],
+      "notes": [],
+      "reviewedLines": 282,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/smbclient/client.go",
+      "lines": 449,
+      "sha256": "322fd51c950fbfb52a1b4d8326cedfd573fc5f61790827b7db6b4052cf988b63",
+      "reviewedRanges": [
+        "1-235",
+        "236-449"
+      ],
+      "notes": [
+        "Read real SMB3 session/context setup, directory/stat/streams and beginning of atomic write; live CRUD has passed.",
+        "Completed atomic remote write, recursive copy, archive streaming and index traversal review; real SMB3 CRUD and upload already passed."
+      ],
+      "reviewedLines": 449,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/storage/headers.go",
+      "lines": 31,
+      "sha256": "9fcee82ae7a0f50138d3a4b4291d3d7ede460ee3611ea78644aa1ccb442715cd",
+      "reviewedRanges": [
+        "1-31"
+      ],
+      "notes": [],
+      "reviewedLines": 31,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/storage/manager.go",
+      "lines": 1118,
+      "sha256": "e4fc4cc949ac2fa9beb89101cbd6f1b284d7425b3dcee8a659b84b209c2f8384",
+      "reviewedRanges": [
+        "1-1118"
+      ],
+      "notes": [],
+      "reviewedLines": 1118,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/fileshelf/webdav/handler.go",
+      "lines": 515,
+      "sha256": "04ccb3482c5185e60d3088b6e8de16e2c44474e06530f7679a215ccf8078f428",
+      "reviewedRanges": [
+        "1-515"
+      ],
+      "notes": [],
+      "reviewedLines": 515,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/cert/acme.go",
+      "lines": 408,
+      "sha256": "d8d2f0f473010f1028b1b9e9d189764db0a13245ab06a096b6f29bd558c75f0a",
+      "reviewedRanges": [
+        "1-170",
+        "171-408"
+      ],
+      "notes": [
+        "Read account registration and DNS challenge wrapper; production-only directory and provider selection require call-site review.",
+        "Read DNS providers, renew loop, per-account locking and atomic account persistence. Duplicate ticker.Stop is harmless; production-only CA and unknown providers require UI contract review."
+      ],
+      "reviewedLines": 408,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/cert/cert.go",
+      "lines": 415,
+      "sha256": "3683f567bf2087d175ecad14469a22fa48567ec66c3350f7e18d78002298bb35",
+      "reviewedRanges": [
+        "1-415"
+      ],
+      "notes": [
+        "Read certificate selection/cache/inspection, issue status and loading; no cryptanalytic assessment."
+      ],
+      "reviewedLines": 415,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/cert/storage.go",
+      "lines": 402,
+      "sha256": "68b4211e9cdb55bfd9fbf1086d506ea09e3bf3358092fc3b72f64fdf0719c804",
+      "reviewedRanges": [
+        "1-402"
+      ],
+      "notes": [
+        "Read certificate path confinement, complete-file publication, deletion safety, issue lifecycle and stale-result guards."
+      ],
+      "reviewedLines": 402,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/ddns/ddns.go",
+      "lines": 329,
+      "sha256": "bb9617285e7bcaf45cca6b12b4dd8b530c8914a109e6cf1e19ffcdacce738269",
+      "reviewedRanges": [
+        "1-329"
+      ],
+      "notes": [
+        "Completed scheduler, bounded sync workers, settings-change guards, writeback, family sources and DNS update loop review."
+      ],
+      "reviewedLines": 329,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/ddns/detector.go",
+      "lines": 212,
+      "sha256": "24fe887e28f913e6075109ea9683e2a178848a93f0bd905abf4c0b40350b0fb2",
+      "reviewedRanges": [
+        "1-212"
+      ],
+      "notes": [
+        "Read interface/public HTTP detection, IP family filtering, cancellation/bounds and redirect refusal."
+      ],
+      "reviewedLines": 212,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/ddns/openwrt.go",
+      "lines": 182,
+      "sha256": "60097135cbcb37021148bf7e7d968cf98b1a38f2f0a36f307fc825a38ff699ac",
+      "reviewedRanges": [
+        "1-182"
+      ],
+      "notes": [
+        "Read ubus login/status/dump/session cleanup and payload bounds; external router credentials pending."
+      ],
+      "reviewedLines": 182,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/ddns/provider.go",
+      "lines": 587,
+      "sha256": "6fcb5e16d073401f99be831a3dd62d0581522fecf62b0e0221833079ecb95260",
+      "reviewedRanges": [
+        "1-587"
+      ],
+      "notes": [
+        "Completed Cloudflare/Aliyun/DNSPod/webhook API implementation review; provider limits are explicit shortcuts; external DNS zone credentials pending."
+      ],
+      "reviewedLines": 587,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/ddns/public_ip.go",
+      "lines": 92,
+      "sha256": "83896633d3887811a5b07f385c777d508da73c9b8084b3a7a2ad2edb0c06352b",
+      "reviewedRanges": [
+        "1-92"
+      ],
+      "notes": [
+        "Read source-keyed probe cache and shared background probes; real OpenWrt authorization still pending."
+      ],
+      "reviewedLines": 92,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/conn_audit.go",
+      "lines": 349,
+      "sha256": "c4b76d1c62189b9bfd791d15fc11b2d92d50ef703664dffce42224591dc83af8",
+      "reviewedRanges": [
+        "1-349"
+      ],
+      "notes": [
+        "Reviewed audit wrappers and sampling"
+      ],
+      "reviewedLines": 349,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/forwarded.go",
+      "lines": 108,
+      "sha256": "bf272de0dd96198ab0cc64542eeb122c12d070c90b31333c3cf8cc88b4374ebc",
+      "reviewedRanges": [
+        "1-108"
+      ],
+      "notes": [
+        "Read trusted upstream chain validation and forwarded-header sanitization."
+      ],
+      "reviewedLines": 108,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/handler.go",
+      "lines": 527,
+      "sha256": "77b26c64bbb12c31d315de6ea4218b296b99ee80468d0234c6db40ef32dc6a8c",
+      "reviewedRanges": [
+        "1-526",
+        "1-527"
+      ],
+      "notes": [
+        "Read compiled routing, auth, limits, proxy transport and metrics. Confirmed workspace-cookie leak via real TLS HTTP/1 and HTTP/2 regression; fixed reserved upstream Set-Cookie isolation too."
+      ],
+      "reviewedLines": 527,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/listener.go",
+      "lines": 109,
+      "sha256": "bde3e5d86c34b3cc1a6098191deadd3eb247af69fbe350e1ac7c283058ad437e",
+      "reviewedRanges": [
+        "1-109"
+      ],
+      "notes": [
+        "Read TLS/plaintext connection detection, close/cancellation and prefixed connection reader."
+      ],
+      "reviewedLines": 109,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/probe.go",
+      "lines": 167,
+      "sha256": "9e92da508e2e10263cebdde230ab221b74d427b3dd041cbaa0fd9bad40e41628",
+      "reviewedRanges": [
+        "1-167"
+      ],
+      "notes": [
+        "Reviewed bounded health checks"
+      ],
+      "reviewedLines": 167,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/proxy.go",
+      "lines": 265,
+      "sha256": "34fda2addf707257958d5e1d908f36fe7532e328b594e3fdca3a20b9715d3ed1",
+      "reviewedRanges": [
+        "1-265"
+      ],
+      "notes": [
+        "Read listener lifecycle, transactional prepare/apply, SNI/certificate selection and bounded stop."
+      ],
+      "reviewedLines": 265,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/rewrite.go",
+      "lines": 156,
+      "sha256": "d2a011e53b2eec5725866b02f996ea063e6f87577d983110b3ec608f11a279c5",
+      "reviewedRanges": [
+        "1-148",
+        "1-156"
+      ],
+      "notes": [
+        "Reviewed path/forwarded rewrites and reserved cookie isolation; original code only stripped legacy Linky cookie, confirmed and fixed."
+      ],
+      "reviewedLines": 156,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/server.go",
+      "lines": 99,
+      "sha256": "ef6a74b25ef213fdd6a840a0367fb979e7c3a6333cdb54f01ec26386c058a78f",
+      "reviewedRanges": [
+        "1-99"
+      ],
+      "notes": [
+        "Read HTTP server timeouts, tracked raw connections and bounded drain."
+      ],
+      "reviewedLines": 99,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/stream.go",
+      "lines": 60,
+      "sha256": "248e7e77edbb81f7c0d8da37c17e604d76b59fba2611a7b15cf79794e45b5da4",
+      "reviewedRanges": [
+        "1-60"
+      ],
+      "notes": [
+        "Read idle per-I/O deadlines and full-duplex body forwarding."
+      ],
+      "reviewedLines": 60,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/transport.go",
+      "lines": 55,
+      "sha256": "53e81072034aae0d79c713c963ace69ffc6f59a09c4449f7c734796699960d34",
+      "reviewedRanges": [
+        "1-55"
+      ],
+      "notes": [
+        "Reviewed TLS verification and timeouts"
+      ],
+      "reviewedLines": 55,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/proxy/validate.go",
+      "lines": 246,
+      "sha256": "2a78d8b48bfee3cca90e3bd2f4abb5e934b65ef8a32caed127ac9556135f5884",
+      "reviewedRanges": [
+        "1-246"
+      ],
+      "notes": [
+        "Reviewed route, headers, authority validation"
+      ],
+      "reviewedLines": 246,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/server/audit.go",
+      "lines": 441,
+      "sha256": "5bc20d0b3effc0740dd75d7d7b495dce9887cb1fd246bb1477874146aeddce31",
+      "reviewedRanges": [
+        "1-441"
+      ],
+      "notes": [],
+      "reviewedLines": 441,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/server/ip_detect.go",
+      "lines": 88,
+      "sha256": "182190380391f550cf305d76c39f69f22ecbd3d58711f2ae38c5aec231b65053",
+      "reviewedRanges": [
+        "1-88"
+      ],
+      "notes": [],
+      "reviewedLines": 88,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/server/security.go",
+      "lines": 79,
+      "sha256": "01724376ff72930f646c2319ddf98f72dc6dc41517e4ade02d52d27fd493df78",
+      "reviewedRanges": [
+        "1-79"
+      ],
+      "notes": [],
+      "reviewedLines": 79,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/linky/server/server.go",
+      "lines": 1014,
+      "sha256": "e91f4b991640f926cd43c4c8e44be2d1875266e4a923fa6c8e3c20d6b12e3212",
+      "reviewedRanges": [
+        "1-1014"
+      ],
+      "notes": [],
+      "reviewedLines": 1014,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/app.go",
+      "lines": 2036,
+      "sha256": "a53fd075179a7cbbc3a2b589e09c7b31c163972fdbca2cc57455fdea0f6b4a0f",
+      "reviewedRanges": [
+        "358-536",
+        "1-2036"
+      ],
+      "notes": [
+        "Read REST decoding, security middleware, bootstrap and snapshot freshness/ETags."
+      ],
+      "reviewedLines": 2036,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/auth.go",
+      "lines": 42,
+      "sha256": "1ca5982ae68b6fbac809da83a12d7de6e3a1a428b3c46005ab5647d91c5e3b2f",
+      "reviewedRanges": [
+        "1-42"
+      ],
+      "notes": [],
+      "reviewedLines": 42,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/backups.go",
+      "lines": 774,
+      "sha256": "826e32297d17878ca24fc2b69628dd15ed07e85a807b63a58362b8d3cf028cd4",
+      "reviewedRanges": [
+        "1-188",
+        "1-774"
+      ],
+      "notes": [
+        "Read config backup manifest, required targets, downloads and confirmed deletion routes."
+      ],
+      "reviewedLines": 774,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/console.go",
+      "lines": 403,
+      "sha256": "878e395d856efb219b65a0de345fa34de5d1e999be40d7b61c445d12af6c9e30",
+      "reviewedRanges": [
+        "1-302",
+        "303-403"
+      ],
+      "notes": [
+        "Read unified auth/origin, session heartbeat, terminal options and Docker context setup; real console test under execution.",
+        "Read real Docker ExecAttach binary output, resize and input stream; frontend correctly accepts binary and JSON frames."
+      ],
+      "reviewedLines": 403,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/cron.go",
+      "lines": 217,
+      "sha256": "100ef448dd832f67ffc9ffb86d8a2f2adc3c1f035f8cad20b9177d3f3b8a45af",
+      "reviewedRanges": [
+        "1-217"
+      ],
+      "notes": [],
+      "reviewedLines": 217,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/demo.go",
+      "lines": 77,
+      "sha256": "c3a935478f20e1421485234f6ff822f629d5c3b2e67a6d32802bdf321e8903a2",
+      "reviewedRanges": [
+        "1-77"
+      ],
+      "notes": [],
+      "reviewedLines": 77,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/docker.go",
+      "lines": 308,
+      "sha256": "cc57ceea7d7832dc387b7f030aa7038fae38b5a7240f2bbd82fc369503fa7502",
+      "reviewedRanges": [
+        "1-308"
+      ],
+      "notes": [],
+      "reviewedLines": 308,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/docker_api.go",
+      "lines": 944,
+      "sha256": "d033c81411c99604b46fad75d8204e0bc7f12a054ed5b463d9b62745777af6de",
+      "reviewedRanges": [
+        "1-944"
+      ],
+      "notes": [],
+      "reviewedLines": 944,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/engine.go",
+      "lines": 1196,
+      "sha256": "360ca6ac36cd7894cc56f0e3688a44961d87e0c54de272d958f6cca34e9afe09",
+      "reviewedRanges": [
+        "1-1196"
+      ],
+      "notes": [],
+      "reviewedLines": 1196,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/files.go",
+      "lines": 210,
+      "sha256": "c067fe597dcd08bcf0d32596f5d50f113ff5dcc48ca56d3c51cb95e49e4c4911",
+      "reviewedRanges": [
+        "1-210"
+      ],
+      "notes": [],
+      "reviewedLines": 210,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/image_updates.go",
+      "lines": 298,
+      "sha256": "2be6df55d624a5e536744995728276c0ed73a23448256bdb917ad917fc381f4e",
+      "reviewedRanges": [
+        "1-298"
+      ],
+      "notes": [],
+      "reviewedLines": 298,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/models.go",
+      "lines": 248,
+      "sha256": "644e0cbd4457fc3585af4e6fc035c50e84ae295d04627fa297e79c29a25e58a5",
+      "reviewedRanges": [
+        "1-248"
+      ],
+      "notes": [],
+      "reviewedLines": 248,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/platform_unix.go",
+      "lines": 25,
+      "sha256": "fdcb9b936b5369018c8b65856df2a42c899f75786044735794b833a348a78395",
+      "reviewedRanges": [
+        "1-25"
+      ],
+      "notes": [],
+      "reviewedLines": 25,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/platform_windows.go",
+      "lines": 21,
+      "sha256": "86a5c30d2cb9a720fd7e1a299213d61cd6dc05c96627d5c17051cce7c909b61c",
+      "reviewedRanges": [
+        "1-21"
+      ],
+      "notes": [],
+      "reviewedLines": 21,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/ports.go",
+      "lines": 69,
+      "sha256": "ec724b4898ee5374cae667ea3c902a9b6eb8886ed06c4ebc61cdf5de1d27c67d",
+      "reviewedRanges": [
+        "1-69"
+      ],
+      "notes": [],
+      "reviewedLines": 69,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/registry.go",
+      "lines": 396,
+      "sha256": "8531ea441af526957f641f8cd555404083bc948ad142348dedad461e1f80151a",
+      "reviewedRanges": [
+        "1-396"
+      ],
+      "notes": [],
+      "reviewedLines": 396,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/registry_check.go",
+      "lines": 471,
+      "sha256": "deeaf01854da2c6747b4ab1d5a66efc72c5212e30bc7accb06b4fe6bbc12ae6f",
+      "reviewedRanges": [
+        "1-471"
+      ],
+      "notes": [],
+      "reviewedLines": 471,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/resources.go",
+      "lines": 712,
+      "sha256": "54ac59e25f1ca47d1fa653d2666e3f4dbf3075a0bd85aeccb489bb4339b95f76",
+      "reviewedRanges": [
+        "1-712"
+      ],
+      "notes": [],
+      "reviewedLines": 712,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/stacks.go",
+      "lines": 611,
+      "sha256": "1c0858d47fd2ed0fd4523f6db7b9f0d6dc02246027a033076e10a0313f973908",
+      "reviewedRanges": [
+        "1-335",
+        "336-519",
+        "1-611"
+      ],
+      "notes": [
+        "Read managed stack validation, create/edit, multi-file persistence rollback and backup before edits.",
+        "Read lifecycle confirmation and update orchestration; end-to-end Compose validation/start/stop/backup under execution."
+      ],
+      "reviewedLines": 611,
+      "fullyReviewed": true
+    },
+    {
+      "path": "internal/stackpier/workspace.go",
+      "lines": 57,
+      "sha256": "0dee5bfbfbb1e5e2b0424cb24a5c965b3c59e94f340909528a1004d7b0a5c752",
+      "reviewedRanges": [
+        "1-57"
+      ],
+      "notes": [],
+      "reviewedLines": 57,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/App.tsx",
+      "lines": 965,
+      "sha256": "6b18b6d14f2b20004185fd29727fd2a16ca9f7f6c4d9657d9b8367231f8191a2",
+      "reviewedRanges": [
+        "1-965"
+      ],
+      "notes": [],
+      "reviewedLines": 965,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/api.ts",
+      "lines": 107,
+      "sha256": "758bb45e3852eb61e68c04246e5a13e66904526c651e3e520830c71f8e6c7b49",
+      "reviewedRanges": [
+        "1-107"
+      ],
+      "notes": [
+        "Read request/auth helpers; custom headers precedence to inspect at call sites."
+      ],
+      "reviewedLines": 107,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/AppErrorBoundary.tsx",
+      "lines": 23,
+      "sha256": "80dd9c77662aa83bc170367efdef17f6577ea5b5e400ad0c0887c21b9f261d67",
+      "reviewedRanges": [
+        "1-23"
+      ],
+      "notes": [],
+      "reviewedLines": 23,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/AuthGate.tsx",
+      "lines": 122,
+      "sha256": "1b064234750a75c08ea66c135f8ed4849bbdaa6ae68128c80fb59898992cfd66",
+      "reviewedRanges": [
+        "1-122"
+      ],
+      "notes": [
+        "Read authentication form and client validation; backend errors retained."
+      ],
+      "reviewedLines": 122,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/BrandLogo.tsx",
+      "lines": 37,
+      "sha256": "94b759614b97f280f4e359176afd4c4d077f5cb82734a7bf81bf0d36f2abae9d",
+      "reviewedRanges": [
+        "1-37"
+      ],
+      "notes": [
+        "Read static decorative SVG; no external resources or user-controlled markup."
+      ],
+      "reviewedLines": 37,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/CodeEditor.tsx",
+      "lines": 180,
+      "sha256": "75046d611a17069741b55b2cc5c8c69449ec7523788f04308b404c4ff1eb5567",
+      "reviewedRanges": [
+        "1-180"
+      ],
+      "notes": [
+        "Read CodeMirror setup/reconfiguration/value sync and newline preservation; initial.current remains stale on name change, investigate actual caller remounts."
+      ],
+      "reviewedLines": 180,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ComposeConverterPanel.tsx",
+      "lines": 92,
+      "sha256": "b23228c2fa4ecfc0c14f1f8ca2baab11bc119f5d115c89cb499b089fb7795287",
+      "reviewedRanges": [
+        "1-92"
+      ],
+      "notes": [
+        "Read local command conversion and copy/download/create flows; no confirmed issue."
+      ],
+      "reviewedLines": 92,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ContainerConsole.tsx",
+      "lines": 123,
+      "sha256": "10d3e372896ec9605230c1c18643e4d5e2036b83ce4b050c73e24e13cfa48692",
+      "reviewedRanges": [
+        "1-123"
+      ],
+      "notes": [
+        "Read xterm lifecycle, binary output decoding, reconnect, session resize and input disposal; real protocol client adjusted to match binary output."
+      ],
+      "reviewedLines": 123,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/DxfPreview.tsx",
+      "lines": 432,
+      "sha256": "659c34a232aaf2b7aae91d8e4e4cf63f101b7af279ed4f92cd0910a4bd142971",
+      "reviewedRanges": [
+        "1-432"
+      ],
+      "notes": [],
+      "reviewedLines": 432,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/FileActionModal.tsx",
+      "lines": 606,
+      "sha256": "8fce2a362b7086a8b6a09d958a54e9923404ef78321ca9121a1cbf08c1dab51f",
+      "reviewedRanges": [
+        "1-606"
+      ],
+      "notes": [
+        "Reviewed upload sessions, cancellation, multi-file partial success, transfer and sharing"
+      ],
+      "reviewedLines": 606,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/FileContextModal.tsx",
+      "lines": 131,
+      "sha256": "f5a9b639a8e12728379454e195cb4d3651fa1937a6fa0f5c1e05aefd05317e72",
+      "reviewedRanges": [
+        "1-131"
+      ],
+      "notes": [],
+      "reviewedLines": 131,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/FileIcons.tsx",
+      "lines": 299,
+      "sha256": "a3ec2c8aa337d375018de07c69ecdfb227fba196ac90c011d950e79157156dc0",
+      "reviewedRanges": [
+        "1-299"
+      ],
+      "notes": [
+        "Read decorative SVG, file type badges and thumbnail fallback; no unsafe markup or external fetch beyond file thumbnail URLs."
+      ],
+      "reviewedLines": 299,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/FileSearchModal.tsx",
+      "lines": 196,
+      "sha256": "0195646d81f13eef05e2a4f27941dfa82e1e59016e8727af21411c2960e1d3b8",
+      "reviewedRanges": [
+        "1-196"
+      ],
+      "notes": [
+        "Read debounced abortable search, mount mapping, directory navigation and QuickLook keyed by file id."
+      ],
+      "reviewedLines": 196,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/FilesView.tsx",
+      "lines": 1976,
+      "sha256": "313b1cce27f12d0ac2ece07aacf0e005eae06a9df38a74ee29996a1737c076fc",
+      "reviewedRanges": [
+        "1-1976"
+      ],
+      "notes": [],
+      "reviewedLines": 1976,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/GatewaySettingsPanel.tsx",
+      "lines": 173,
+      "sha256": "22c7c92b04f6b2baf99fb3757075f35cb9e48845bdf28fe349f785e1602ce5d8",
+      "reviewedRanges": [
+        "1-173"
+      ],
+      "notes": [
+        "Read live settings save registration and loading/error states; numeric constraints validated by backend."
+      ],
+      "reviewedLines": 173,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/GatewayView.tsx",
+      "lines": 1080,
+      "sha256": "b26b96c1e40e88f597b25af1cbe5835ab8a882b71c3ebd4027a792a240745ee7",
+      "reviewedRanges": [
+        "1-1080"
+      ],
+      "notes": [],
+      "reviewedLines": 1080,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ImagesPanel.tsx",
+      "lines": 594,
+      "sha256": "c709bf204376397aa34ac932f37c24e4f8a3e31fe12d5015a77636995b4cf445",
+      "reviewedRanges": [
+        "1-594"
+      ],
+      "notes": [],
+      "reviewedLines": 594,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/LiveAuditPanel.tsx",
+      "lines": 278,
+      "sha256": "2be0c74b8488aae65cb88b3b61810d9e74fe278b2c52a80967b418f8a8ca1949",
+      "reviewedRanges": [
+        "1-278"
+      ],
+      "notes": [],
+      "reviewedLines": 278,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/LiveContainersPanel.tsx",
+      "lines": 338,
+      "sha256": "fb7ae250195dcc15749f57a0d755c3a3fdb3ccae77cfb0c9cae26e4ff44ccd97",
+      "reviewedRanges": [
+        "1-338"
+      ],
+      "notes": [],
+      "reviewedLines": 338,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/LocalTerminalView.tsx",
+      "lines": 396,
+      "sha256": "bf440153cd917ee62af2455ffa243a1d1531b168e96521e5ba7077cdf33a6831",
+      "reviewedRanges": [
+        "1-396"
+      ],
+      "notes": [],
+      "reviewedLines": 396,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/LogsView.tsx",
+      "lines": 521,
+      "sha256": "0818133184f865366ca4686bf63c5a5c3f5cf72ebb0fb843023280b6cec83c18",
+      "reviewedRanges": [
+        "1-521"
+      ],
+      "notes": [],
+      "reviewedLines": 521,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/MaintenancePanels.tsx",
+      "lines": 607,
+      "sha256": "e1f2f0c6a00f39ac6d3fd6be246da1e0cef153941af512a009117205280882ef",
+      "reviewedRanges": [
+        "1-607"
+      ],
+      "notes": [],
+      "reviewedLines": 607,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ManagementUI.tsx",
+      "lines": 75,
+      "sha256": "e69e740ce5f4a800f05f2450f1d812431c38082a3759ab5a333a8acbe0e4dac6",
+      "reviewedRanges": [
+        "1-75"
+      ],
+      "notes": [
+        "Read confirmation form busy/error behavior and prevention of accidental close during mutation."
+      ],
+      "reviewedLines": 75,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/Modal.tsx",
+      "lines": 116,
+      "sha256": "4fdc7be0d2e2b2d0bb9e2725f5100aeab77c5b4c50e9b4943de8963c5133910b",
+      "reviewedRanges": [
+        "1-116"
+      ],
+      "notes": [
+        "Read modal stacking, Escape handling and focus trap; no confirmed functional issue."
+      ],
+      "reviewedLines": 116,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/MountEditorModal.tsx",
+      "lines": 385,
+      "sha256": "62eb1225ed71d9b1f75eb0e7718f6986ac640c70075b306c06200669147ebb96",
+      "reviewedRanges": [
+        "1-385"
+      ],
+      "notes": [
+        "Reviewed mount editing and SMB/115 credential flow"
+      ],
+      "reviewedLines": 385,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ProxyAdvancedFields.tsx",
+      "lines": 186,
+      "sha256": "b4fc57df623b821b9ebe1e7a25bb7c3a2ec393ac0f1c633b1286d4c2e99f7ecb",
+      "reviewedRanges": [
+        "1-186"
+      ],
+      "notes": [
+        "Read advanced headers validation, TLS/timeout/health settings; editor is keyed by rule id at caller."
+      ],
+      "reviewedLines": 186,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/PublicShareView.tsx",
+      "lines": 275,
+      "sha256": "fc63fd79026f42b135b4dee8460a4074f063a354c6155bc73f9a79d01e87566e",
+      "reviewedRanges": [
+        "1-275"
+      ],
+      "notes": [
+        "Read share loading, unlock, directory navigation, bounded text reader and sanitized Markdown/media previews; directory response ordering and token reuse noted for regression review."
+      ],
+      "reviewedLines": 275,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/QuickLookModal.tsx",
+      "lines": 742,
+      "sha256": "e31617b9fe4e46688e791e858b2f074b33e963cd3a22bbad49cf99b84869fc11",
+      "reviewedRanges": [
+        "1-742"
+      ],
+      "notes": [],
+      "reviewedLines": 742,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ResourcesPanels.tsx",
+      "lines": 481,
+      "sha256": "df512f4b84f50fefd7258fc0d6ed1b4537335df69c89e7cf0ef20330520c0f54",
+      "reviewedRanges": [
+        "1-481"
+      ],
+      "notes": [],
+      "reviewedLines": 481,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ScheduleField.tsx",
+      "lines": 165,
+      "sha256": "76fc071f10df5d03cb5f17f39bc0dd3633f7aaf6ee12e84d2bb9c33fbe33f385",
+      "reviewedRanges": [
+        "1-165"
+      ],
+      "notes": [
+        "Read cron preview and editing; no enclosing forms at inspected call sites."
+      ],
+      "reviewedLines": 165,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/ScriptsView.tsx",
+      "lines": 1095,
+      "sha256": "ec81eb70c6f45269c8e112ad4d1e8063fbe962adaea2fec85cb200d515692c63",
+      "reviewedRanges": [
+        "1-1095"
+      ],
+      "notes": [],
+      "reviewedLines": 1095,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/SettingsView.tsx",
+      "lines": 1158,
+      "sha256": "e63d7d2883732d7a143f3d6adf1720ff7fba101c01e9b70eda33ca8a31230962",
+      "reviewedRanges": [
+        "1-1158"
+      ],
+      "notes": [],
+      "reviewedLines": 1158,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/StackEditorModal.tsx",
+      "lines": 547,
+      "sha256": "e554ed086b72d37b9ef3d60ad778e00f9aee1f0e2f3e977e068f4f096e2ffd69",
+      "reviewedRanges": [
+        "1-547"
+      ],
+      "notes": [],
+      "reviewedLines": 547,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/StacksView.tsx",
+      "lines": 1366,
+      "sha256": "35ba6e42ab37e816ccec6f39a258d8493ea92e02d319a0f9d864e8967a67817e",
+      "reviewedRanges": [
+        "1-1366"
+      ],
+      "notes": [],
+      "reviewedLines": 1366,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/TaskCenter.tsx",
+      "lines": 524,
+      "sha256": "10756562d74513d99280a60997662b7b5840f9754419720bffa39a83f9ca8f0d",
+      "reviewedRanges": [
+        "1-524"
+      ],
+      "notes": [],
+      "reviewedLines": 524,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/UsersPanel.tsx",
+      "lines": 545,
+      "sha256": "b4607a56d4e4b67913900e052b8bafac175d07fef832dc82ee9c076bedd2bdca",
+      "reviewedRanges": [
+        "1-545"
+      ],
+      "notes": [],
+      "reviewedLines": 545,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/VsdxPreview.tsx",
+      "lines": 316,
+      "sha256": "a64bb62ce389acd9b13cdaa87c708dcbf3bbf1fb73a03b71d89b2012815097be",
+      "reviewedRanges": [
+        "1-316"
+      ],
+      "notes": [],
+      "reviewedLines": 316,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/components/WorkspaceBackupsPanel.tsx",
+      "lines": 27,
+      "sha256": "c169240dcaa4579df368390047d432107b6f5878494e159cc4b0f40ab60faf7f",
+      "reviewedRanges": [
+        "1-27"
+      ],
+      "notes": [
+        "Read backup creation, polling, deletion and offline-restore instructions; five-second polling can overlap slow requests."
+      ],
+      "reviewedLines": 27,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/composerize.d.ts",
+      "lines": 4,
+      "sha256": "bbaaf669d1f8a87ebb0bda058f370182f1f51c3234d558d97c6c0f3590b800bf",
+      "reviewedRanges": [
+        "1-4"
+      ],
+      "notes": [],
+      "reviewedLines": 4,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/cron.ts",
+      "lines": 242,
+      "sha256": "0c2532475537b753abf8845eb01459fc4dffd121a7e3d68cf14032f23d3b3d7b",
+      "reviewedRanges": [
+        "1-242"
+      ],
+      "notes": [],
+      "reviewedLines": 242,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/dockerRun.ts",
+      "lines": 138,
+      "sha256": "04cab1d822e9ad509945b4727219fa64eca6ba762304c5eb0aa94860704e89ef",
+      "reviewedRanges": [
+        "1-138"
+      ],
+      "notes": [],
+      "reviewedLines": 138,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/index.css",
+      "lines": 390,
+      "sha256": "b871e371f8ac67ab63d42e234d5743a187f97a2cfce49df6bc9fc30cd957a98f",
+      "reviewedRanges": [
+        "1-390"
+      ],
+      "notes": [],
+      "reviewedLines": 390,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/lib/codeHighlight.ts",
+      "lines": 460,
+      "sha256": "49f67475220234b2083ba20a4c6d075ddeb47e85bfcd34049dc4c3e177044523",
+      "reviewedRanges": [
+        "1-460"
+      ],
+      "notes": [],
+      "reviewedLines": 460,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/lib/dxf.ts",
+      "lines": 945,
+      "sha256": "f046814ced26a0972f56f17d254ea57ac7edf94d3c543fabeeb4ac00c64cdc4c",
+      "reviewedRanges": [
+        "1-945"
+      ],
+      "notes": [],
+      "reviewedLines": 945,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/lib/fileMeta.ts",
+      "lines": 41,
+      "sha256": "452c5da0a35c76f3fc7637777257d62e2ba09fb7e41c12e556d5162a858cf0b4",
+      "reviewedRanges": [
+        "1-41"
+      ],
+      "notes": [
+        "Reviewed display metadata"
+      ],
+      "reviewedLines": 41,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/lib/fileViewPreferences.ts",
+      "lines": 44,
+      "sha256": "83c8092495dd79c6725d41dabf2102961ee78563b663687f875348690c2693d1",
+      "reviewedRanges": [
+        "1-44"
+      ],
+      "notes": [
+        "Reviewed storage validation and unavailable storage"
+      ],
+      "reviewedLines": 44,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/liveAdapter.ts",
+      "lines": 1177,
+      "sha256": "980b1c5e5b3056aea5cde7d667b55e9896cde009867ec861741ba02d162a4a44",
+      "reviewedRanges": [
+        "1-1177"
+      ],
+      "notes": [],
+      "reviewedLines": 1177,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/main.tsx",
+      "lines": 34,
+      "sha256": "c6b5c23a3247e7eac264c39b1315a1d57ffbd7f161391689b00a1957f4e7ade4",
+      "reviewedRanges": [
+        "1-34"
+      ],
+      "notes": [],
+      "reviewedLines": 34,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/shellHighlight.ts",
+      "lines": 543,
+      "sha256": "cf0084ccb825d5236454f4d90af6b6403f585864eb0ff88336cab2234637057c",
+      "reviewedRanges": [
+        "1-543"
+      ],
+      "notes": [],
+      "reviewedLines": 543,
+      "fullyReviewed": true
+    },
+    {
+      "path": "web/src/types.ts",
+      "lines": 358,
+      "sha256": "5617a7c0a099ae0d2dbd82470c90a6bbb236ae89b33458842d58558ef551b443",
+      "reviewedRanges": [
+        "1-358"
+      ],
+      "notes": [],
+      "reviewedLines": 358,
+      "fullyReviewed": true
+    }
+  ]
+}

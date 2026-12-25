@@ -1,0 +1,711 @@
+package stackpier
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/distribution/reference"
+)
+
+func (a *App) resourceRoutes() {
+	a.handle("GET /api/containers/{id}/{view}", a.containerView)
+	a.handle("POST /api/containers/{id}/{action}", a.containerAction)
+	a.handle("POST /api/images/pull", a.pullImage)
+	a.handle("POST /api/images/push", a.pushImage)
+	a.handle("POST /api/images/prune", a.pruneImages)
+	a.handle("POST /api/images/remove", a.removeImage)
+	a.handle("POST /api/resources/{kind}", a.createResource)
+	a.handle("POST /api/resources/{kind}/remove", a.removeResource)
+	a.handle("GET /api/volumes/prune", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		names, err := a.unusedVolumeNames(r.Context())
+		return map[string]any{"names": names}, err
+	})
+	a.handle("POST /api/volumes/prune", a.pruneVolumes)
+}
+func (a *App) containerView(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, view := r.PathValue("id"), r.PathValue("view")
+	if err := assertResource(id); err != nil {
+		return nil, err
+	}
+	if view != "logs" && view != "inspect" {
+		return nil, bad("不支持的查看方式")
+	}
+	var output string
+	if a.opts.Demo {
+		a.mu.Lock()
+		idx := slices.IndexFunc(a.db.Demo.Containers, func(c Container) bool { return c.ID == id })
+		if idx < 0 {
+			a.mu.Unlock()
+			return nil, fail("容器不存在", 404)
+		}
+		c := a.db.Demo.Containers[idx]
+		a.mu.Unlock()
+		if view == "inspect" {
+			b, err := json.MarshalIndent(c, "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			output = string(b)
+		} else {
+			output = fmt.Sprintf("%s [info] Container %s\n%s [info] Loading application configuration\n%s [info] Connected to database\n%s [info] Server started successfully\n%s [info] Health check passed\n\n演示日志 · 真实部署后显示 Docker 日志。", now(), c.Name, now(), now(), now(), now())
+		}
+	} else if a.engine.api != nil {
+		var err error
+		if view == "logs" {
+			output, err = a.engine.api.containerLogs(r.Context(), id, 300)
+		} else {
+			output, err = a.engine.api.containerInspectPretty(r.Context(), id)
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		args := []string{"inspect", id}
+		if view == "logs" {
+			args = []string{"logs", "--tail", "300", "--timestamps", id}
+		}
+		var combined strings.Builder
+		var err error
+		output, err = a.engine.exec(r.Context(), args, RunOptions{FullOutput: view == "inspect", OnOutput: func(chunk string) {
+			combined.WriteString(chunk)
+			if combined.Len() > 4000000 {
+				tail := trimTail(combined.String(), 4000000)
+				combined.Reset()
+				combined.WriteString(tail)
+			}
+		}})
+		if err != nil {
+			return nil, err
+		}
+		if view == "logs" {
+			output = combined.String()
+		}
+	}
+	return map[string]string{"output": output}, nil
+}
+func (a *App) containerAction(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id, action := r.PathValue("id"), r.PathValue("action")
+	if err := assertResource(id); err != nil {
+		return nil, err
+	}
+	if !slices.Contains([]string{"start", "stop", "restart", "pause", "unpause", "remove", "exec", "update"}, action) {
+		return nil, bad("不支持的容器操作")
+	}
+	var input struct {
+		Confirm string `json:"confirm"`
+		Command string `json:"command"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if action == "update" {
+		state, err := a.snapshot(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		index := slices.IndexFunc(state.Containers, func(c Container) bool { return c.ID == id })
+		if index < 0 {
+			return nil, fail("容器不存在", 404)
+		}
+		container := state.Containers[index]
+		stackIndex := slices.IndexFunc(state.Stacks, func(s Stack) bool { return s.Name == container.Stack })
+		if stackIndex < 0 || (!state.Stacks[stackIndex].Managed && !state.Stacks[stackIndex].CanUpdate) || state.Stacks[stackIndex].UpdateError != "" {
+			return nil, bad("此容器需要可访问原始 Compose 配置的应用栈，独立容器无法重新部署整个应用栈")
+		}
+		if container.Service == "" {
+			return nil, bad("容器缺少 Compose 服务标签，无法单独更新镜像")
+		}
+		stack := state.Stacks[stackIndex]
+		task, err := a.submitKeyedTask("stack:"+stack.Name, "更新容器镜像 · "+container.Name, func(ctx context.Context, out func(string)) error {
+			return a.upgradeStackImages(ctx, out, stack, container.ID, nil, nil, nil)
+		}, true)
+		return result(202, task), err
+	}
+	if (action == "remove" || action == "stop") && input.Confirm != id {
+		return nil, bad("请确认容器操作")
+	}
+	cmd := action
+	if action == "remove" {
+		cmd = "rm"
+	}
+	args := []string{cmd, id}
+	if action == "exec" {
+		parsed, err := parseExecArgs(input.Command)
+		if err != nil {
+			return nil, err
+		}
+		args = append([]string{"exec", id}, parsed...)
+	}
+	t, err := a.submitKeyedTask("container:"+id, "容器 "+action+" · "+id[:min(24, len(id))], func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			if a.engine.api != nil && action != "exec" {
+				return a.engine.api.containerLifecycle(ctx, id, action)
+			}
+			_, err := a.engine.exec(ctx, args, RunOptions{OnOutput: out})
+			return err
+		}
+		if action == "exec" {
+			out("演示输出：命令已模拟执行。\n")
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		idx := slices.IndexFunc(a.db.Demo.Containers, func(c Container) bool { return c.ID == id })
+		if idx < 0 {
+			return errors.New("容器不存在")
+		}
+		c := &a.db.Demo.Containers[idx]
+		name := c.Stack
+		if action == "remove" {
+			if c.State == "running" {
+				return errors.New("请先停止容器再移除")
+			}
+			a.db.Demo.Containers = slices.Delete(a.db.Demo.Containers, idx, idx+1)
+		} else if action != "exec" {
+			c.State = "running"
+			if action == "stop" {
+				c.State = "exited"
+			}
+			if action == "pause" {
+				c.State = "paused"
+			}
+			c.Status = c.State
+		}
+		a.syncDemoStackLocked(name)
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func normalizeImageRef(ref string) string {
+	trimmed := strings.TrimSpace(ref)
+	if named, err := reference.ParseNormalizedNamed(trimmed); err == nil {
+		return reference.TagNameOnly(named).String()
+	}
+	return trimmed
+}
+
+func imageTaskKey(ref string) string {
+	return "image:" + normalizeImageRef(ref)
+}
+
+func (a *App) pullImage(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Image string `json:"image"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if err := assertResource(input.Image); err != nil {
+		return nil, err
+	}
+	t, err := a.submitKeyedTask(imageTaskKey(input.Image), "拉取镜像 · "+input.Image, func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			_, err := a.engine.exec(ctx, []string{"pull", input.Image}, RunOptions{OnOutput: out, Timeout: 15 * time.Minute})
+			return err
+		}
+		image := input.Image
+		index := strings.LastIndex(image, ":")
+		repository, tag := image, "latest"
+		if index > strings.LastIndex(image, "/") {
+			repository, tag = image[:index], image[index+1:]
+		}
+		a.mu.Lock()
+		a.db.Demo.Images = append(a.db.Demo.Images, Image{"sha256:" + randomID(16), repository, tag, 32 * 1024 * 1024, now(), false})
+		a.mu.Unlock()
+		out("演示镜像已添加。\n")
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func isImageNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such image") || strings.Contains(msg, "no such object") || strings.Contains(msg, "not found") || strings.Contains(msg, "status 404")
+}
+func imageIDMatches(actual, expected string) bool {
+	a := strings.TrimSpace(actual)
+	e := strings.TrimSpace(expected)
+	if a == "" || e == "" {
+		return false
+	}
+	if a == e {
+		return true
+	}
+	return strings.TrimPrefix(a, "sha256:") == strings.TrimPrefix(e, "sha256:")
+}
+func hasNamedRepoTag(tags []string) bool {
+	for _, tag := range tags {
+		trimmed := strings.TrimSpace(tag)
+		if trimmed != "" && trimmed != "<none>:<none>" {
+			return true
+		}
+	}
+	return false
+}
+func hasOtherNamedRepoTag(tags []string, exclude string) bool {
+	ex := normalizeImageRef(exclude)
+	for _, tag := range tags {
+		trimmed := strings.TrimSpace(tag)
+		if trimmed == "" || trimmed == "<none>:<none>" {
+			continue
+		}
+		if normalizeImageRef(trimmed) != ex {
+			return true
+		}
+	}
+	return false
+}
+func (a *App) inspectLocalImage(ctx context.Context, ref string) (localImageInfo, bool, error) {
+	if a.engine.api != nil {
+		info, err := a.engine.api.inspectImage(ctx, ref)
+		if err != nil {
+			if isImageNotFoundErr(err) {
+				return localImageInfo{}, false, nil
+			}
+			return localImageInfo{}, false, err
+		}
+		return info, true, nil
+	}
+	text, err := a.engine.exec(ctx, []string{"image", "inspect", ref}, RunOptions{FullOutput: true, Timeout: 10 * time.Second})
+	if err != nil {
+		if isImageNotFoundErr(err) {
+			return localImageInfo{}, false, nil
+		}
+		return localImageInfo{}, false, err
+	}
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "[") {
+		var items []localImageInfo
+		if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+			return localImageInfo{}, false, err
+		}
+		if len(items) == 0 {
+			return localImageInfo{}, false, nil
+		}
+		return items[0], true, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var item localImageInfo
+		if err := json.Unmarshal([]byte(trimmed), &item); err != nil {
+			return localImageInfo{}, false, err
+		}
+		return item, true, nil
+	}
+	return localImageInfo{}, false, nil
+}
+func (a *App) pushImage(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		SourceID         string `json:"sourceId"`
+		SourceRepository string `json:"sourceRepository"`
+		SourceTag        string `json:"sourceTag"`
+		Server           string `json:"server"`
+		Namespace        string `json:"namespace"`
+		Repository       string `json:"repository"`
+		Tag              string `json:"tag"`
+		CleanupTempTag   bool   `json:"cleanupTempTag"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	sourceDisplayRef, err := imageRef(input.SourceID, input.SourceRepository, input.SourceTag)
+	if err != nil {
+		return nil, err
+	}
+	sourceID := strings.TrimSpace(input.SourceID)
+	untaggedInput := input.SourceRepository == "<none>" || input.SourceTag == "<none>"
+	cleanupTempTag := input.CleanupTempTag
+	targetRef, err := buildPushTargetRef(input.Server, input.Namespace, input.Repository, input.Tag)
+	if err != nil {
+		return nil, err
+	}
+	t, err := a.submitKeyedTask(imageTaskKey(targetRef), "推送镜像 · "+targetRef, func(ctx context.Context, out func(string)) (taskErr error) {
+		if a.opts.Demo {
+			if targetRef != sourceDisplayRef {
+				out("$ docker tag " + sourceID + " " + targetRef + "\n")
+			}
+			out("$ docker push " + targetRef + "\n")
+			out("演示模式：已模拟镜像打标与推送流程，未向真实镜像仓库上传数据。\n")
+			if cleanupTempTag && targetRef != sourceDisplayRef {
+				if untaggedInput {
+					out("提示：源镜像无本地标签，为避免删除原镜像已跳过自动清理，保留本地标签：" + targetRef + "\n")
+				} else {
+					out("演示模式：已跳过临时本地标签清理模拟。\n")
+				}
+			}
+			return nil
+		}
+		sourceInfo, sourceExists, inspectErr := a.inspectLocalImage(ctx, sourceID)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		if !sourceExists {
+			return fmt.Errorf("源镜像 %s 不存在，请刷新镜像列表后重试", sourceID)
+		}
+		expectedSourceID := sourceInfo.ID
+		if expectedSourceID == "" {
+			expectedSourceID = sourceID
+		}
+		isUntaggedSource := untaggedInput || (sourceInfo.RepoTags != nil && !hasNamedRepoTag(sourceInfo.RepoTags))
+		prevTargetInfo, targetExisted, targetInspectErr := a.inspectLocalImage(ctx, targetRef)
+		if targetInspectErr != nil {
+			return targetInspectErr
+		}
+		createdTempTag := false
+		overwroteTargetID := ""
+		defer func() {
+			restore := overwroteTargetID != "" && taskErr != nil
+			cleanup := createdTempTag && cleanupTempTag
+			if !restore && !cleanup {
+				return
+			}
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if cleanup {
+				info, ok, err := a.inspectLocalImage(cleanCtx, sourceID)
+				if isUntaggedSource || err != nil || !ok || !hasOtherNamedRepoTag(info.RepoTags, targetRef) {
+					out("提示：无法确认源镜像有其他本地标签，为避免删除原镜像已跳过自动清理，保留本地标签：" + targetRef + "\n")
+					return
+				}
+			}
+			info, exists, err := a.inspectLocalImage(cleanCtx, targetRef)
+			if err != nil || !exists || !imageIDMatches(info.ID, expectedSourceID) {
+				out("提示：目标标签已变化或无法确认，已跳过自动清理与恢复：" + targetRef + "\n")
+				return
+			}
+			if restore {
+				if _, restoreErr := a.engine.exec(cleanCtx, []string{"tag", overwroteTargetID, targetRef}, RunOptions{Timeout: 30 * time.Second}); restoreErr != nil {
+					out("提示：推送失败后恢复原有本地标签指向失败（" + restoreErr.Error() + "），当前标签为：" + targetRef + "\n")
+				} else {
+					out("推送失败，已恢复原有本地标签指向：" + targetRef + "\n")
+				}
+				return
+			}
+			if _, rmErr := a.engine.exec(cleanCtx, []string{"image", "rm", targetRef}, RunOptions{Timeout: 30 * time.Second}); rmErr != nil {
+				out("提示：临时本地标签未能自动清理（" + rmErr.Error() + "），可稍后手动移除。\n")
+			} else {
+				out("已清理临时本地标签：" + targetRef + "\n")
+			}
+		}()
+		if !targetExisted || !imageIDMatches(prevTargetInfo.ID, expectedSourceID) {
+			out("$ docker tag " + sourceID + " " + targetRef + "\n")
+			if _, tagErr := a.engine.exec(ctx, []string{"tag", sourceID, targetRef}, RunOptions{OnOutput: out, Timeout: 30 * time.Second}); tagErr != nil {
+				return tagErr
+			}
+			if !targetExisted {
+				createdTempTag = true
+			} else if prevTargetInfo.ID != "" {
+				overwroteTargetID = prevTargetInfo.ID
+			}
+		}
+		out("$ docker push " + targetRef + "\n")
+		_, taskErr = a.engine.exec(ctx, []string{"push", targetRef}, RunOptions{OnOutput: out, Timeout: 15 * time.Minute})
+		return taskErr
+	}, true)
+	return result(202, t), err
+}
+func (a *App) pruneImages(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Confirm string `json:"confirm"`
+		All     bool   `json:"all"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if input.Confirm != "PRUNE" {
+		return nil, bad("请确认清理未使用镜像")
+	}
+	t, err := a.submitKeyedTask("image-prune", "清理未使用镜像", func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			if a.engine.api != nil {
+				summary, err := a.engine.api.pruneImages(ctx, input.All)
+				if summary != "" {
+					out(summary)
+				}
+				return err
+			}
+			args := []string{"image", "prune", "-f"}
+			if input.All {
+				args = append(args, "-a")
+			}
+			_, err := a.engine.exec(ctx, args, RunOptions{OnOutput: out})
+			return err
+		}
+		a.mu.Lock()
+		before := len(a.db.Demo.Images)
+		a.db.Demo.Images = slices.DeleteFunc(a.db.Demo.Images, func(i Image) bool { return !i.InUse && (input.All || i.Repository == "<none>") })
+		removed := before - len(a.db.Demo.Images)
+		a.mu.Unlock()
+		out(fmt.Sprintf("已清理 %d 个演示镜像。\n", removed))
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func imageRef(id, repository, tag string) (string, error) {
+	if err := assertResource(id); err != nil {
+		return "", err
+	}
+	if repository == "<none>" || tag == "<none>" {
+		return id, nil
+	}
+	ref := repository + ":" + tag
+	if err := assertResource(ref); err != nil {
+		return "", err
+	}
+	return ref, nil
+}
+func (a *App) removeImage(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		ID         string `json:"id"`
+		Repository string `json:"repository"`
+		Tag        string `json:"tag"`
+		Confirm    string `json:"confirm"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	ref, err := imageRef(input.ID, input.Repository, input.Tag)
+	if err != nil {
+		return nil, err
+	}
+	if input.Confirm != input.ID {
+		return nil, bad("请确认要删除的镜像")
+	}
+	t, err := a.submitKeyedTask(imageTaskKey(ref), "删除镜像 · "+ref, func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			if ref != input.ID {
+				info, exists, inspectErr := a.inspectLocalImage(ctx, ref)
+				if inspectErr != nil {
+					return inspectErr
+				}
+				if !exists {
+					return fmt.Errorf("镜像标签 %s 已不存在，请刷新列表后重试", ref)
+				}
+				if !imageIDMatches(info.ID, input.ID) {
+					return fmt.Errorf("镜像标签 %s 已指向其他版本（当前 %s，确认 %s），请刷新镜像列表后重新确认", ref, info.ID, input.ID)
+				}
+			}
+			if a.engine.api != nil {
+				summary, err := a.engine.api.removeImage(ctx, ref)
+				if summary != "" {
+					out(summary + "\n")
+				}
+				return err
+			}
+			_, err := a.engine.exec(ctx, []string{"image", "rm", ref}, RunOptions{OnOutput: out})
+			return err
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		match := func(i Image) bool {
+			return i.ID == input.ID && i.Repository == input.Repository && i.Tag == input.Tag
+		}
+		if slices.ContainsFunc(a.db.Demo.Images, func(i Image) bool { return match(i) && i.InUse }) {
+			return errors.New("镜像正在使用，无法删除")
+		}
+		a.db.Demo.Images = slices.DeleteFunc(a.db.Demo.Images, match)
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error) {
+	kind := r.PathValue("kind")
+	if kind != "network" && kind != "volume" {
+		return nil, bad("不支持的资源类型")
+	}
+	var input struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if err := assertName(input.Name); err != nil {
+		return nil, err
+	}
+	label := "网络"
+	if kind == "volume" {
+		label = "数据卷"
+	}
+	t, err := a.submitKeyedTask("resource:"+kind+":"+input.Name, "创建"+label+" · "+input.Name, func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			if a.engine.api != nil {
+				return a.engine.api.createResource(ctx, kind, input.Name)
+			}
+			_, err := a.engine.exec(ctx, []string{kind, "create", input.Name}, RunOptions{OnOutput: out})
+			return err
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if kind == "network" {
+			if slices.ContainsFunc(a.db.Demo.Networks, func(n Network) bool { return n.Name == input.Name }) {
+				return errors.New("资源名称已存在")
+			}
+			a.db.Demo.Networks = append(a.db.Demo.Networks, Network{input.Name, input.Name, "bridge", "local", "172.30.0.0/16", 0})
+		} else {
+			if slices.ContainsFunc(a.db.Demo.Volumes, func(v Volume) bool { return v.Name == input.Name }) {
+				return errors.New("资源名称已存在")
+			}
+			a.db.Demo.Volumes = append(a.db.Demo.Volumes, Volume{input.Name, "local", "/var/lib/docker/volumes/" + input.Name + "/_data", false})
+		}
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func (a *App) removeResource(_ http.ResponseWriter, r *http.Request) (any, error) {
+	kind := r.PathValue("kind")
+	if kind != "network" && kind != "volume" {
+		return nil, bad("不支持的资源类型")
+	}
+	var input struct {
+		Name    string `json:"name"`
+		Confirm string `json:"confirm"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if err := assertResource(input.Name); err != nil {
+		return nil, err
+	}
+	if input.Confirm != input.Name {
+		return nil, bad("请确认资源名称")
+	}
+	label := "网络"
+	if kind == "volume" {
+		label = "数据卷"
+	}
+	t, err := a.submitKeyedTask("resource:"+kind+":"+input.Name, "移除"+label+" · "+input.Name, func(ctx context.Context, out func(string)) error {
+		if !a.opts.Demo {
+			if a.engine.api != nil {
+				return a.engine.api.removeResource(ctx, kind, input.Name)
+			}
+			_, err := a.engine.exec(ctx, []string{kind, "rm", input.Name}, RunOptions{OnOutput: out})
+			return err
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if kind == "network" {
+			idx := slices.IndexFunc(a.db.Demo.Networks, func(n Network) bool { return n.Name == input.Name })
+			if idx < 0 {
+				return errors.New("资源不存在")
+			}
+			if a.db.Demo.Networks[idx].Containers > 0 || slices.Contains([]string{"bridge", "host", "none"}, input.Name) {
+				return errors.New("此资源正在使用或是系统资源，无法移除")
+			}
+			a.db.Demo.Networks = slices.Delete(a.db.Demo.Networks, idx, idx+1)
+		} else {
+			idx := slices.IndexFunc(a.db.Demo.Volumes, func(v Volume) bool { return v.Name == input.Name })
+			if idx < 0 {
+				return errors.New("资源不存在")
+			}
+			if a.db.Demo.Volumes[idx].InUse {
+				return errors.New("此资源正在使用或是系统资源，无法移除")
+			}
+			a.db.Demo.Volumes = slices.Delete(a.db.Demo.Volumes, idx, idx+1)
+		}
+		return nil
+	}, true)
+	return result(202, t), err
+}
+func (a *App) unusedVolumeNames(ctx context.Context) ([]string, error) {
+	names := []string{}
+	if a.opts.Demo {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, v := range a.db.Demo.Volumes {
+			if !v.InUse {
+				names = append(names, v.Name)
+			}
+		}
+		return names, nil
+	}
+	if a.engine.api != nil {
+		vols, err := a.engine.api.volumes(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range vols {
+			if err := assertResource(v.Name); err != nil {
+				return nil, err
+			}
+			names = append(names, v.Name)
+		}
+		return names, nil
+	}
+	text, err := a.engine.exec(ctx, []string{"volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}"}, RunOptions{FullOutput: true})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range strings.Fields(text) {
+		if err := assertResource(name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+func (a *App) pruneVolumes(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Confirm string   `json:"confirm"`
+		Names   []string `json:"names"`
+	}
+	if err := decodeBody(r, &input); err != nil {
+		return nil, err
+	}
+	if input.Confirm != "PRUNE_VOLUMES" {
+		return nil, bad("请确认永久清理未使用数据卷")
+	}
+	if len(input.Names) == 0 || len(input.Names) > 1000 {
+		return nil, bad("请选择 1–1000 个已预览的数据卷")
+	}
+	selected := []string{}
+	for _, name := range input.Names {
+		if err := assertResource(name); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(selected, name) {
+			selected = append(selected, name)
+		}
+	}
+	t, err := a.submitKeyedTask("volume-prune", "清理未使用数据卷", func(ctx context.Context, out func(string)) error {
+		unused, err := a.unusedVolumeNames(ctx)
+		if err != nil {
+			return err
+		}
+		removed, failed := 0, 0
+		for _, name := range selected {
+			if !slices.Contains(unused, name) {
+				out("跳过 " + name + "：已被容器引用或已不存在。\n")
+				continue
+			}
+			var err error
+			if a.opts.Demo {
+				a.mu.Lock()
+				a.db.Demo.Volumes = slices.DeleteFunc(a.db.Demo.Volumes, func(v Volume) bool { return v.Name == name })
+				a.mu.Unlock()
+			} else if a.engine.api != nil {
+				err = a.engine.api.removeResource(ctx, "volume", name)
+			} else {
+				_, err = a.engine.exec(ctx, []string{"volume", "rm", name}, RunOptions{OnOutput: out})
+			}
+			if err != nil {
+				failed++
+				out("保留 " + name + "：" + err.Error() + "\n")
+			} else {
+				removed++
+				out("已删除 " + name + "\n")
+			}
+		}
+		out(fmt.Sprintf("已删除 %d 个数据卷，跳过 %d 个。\n", removed, len(selected)-removed-failed))
+		if failed > 0 {
+			return fmt.Errorf("%d 个数据卷未能删除，请查看上方输出", failed)
+		}
+		return nil
+	}, true)
+	return result(202, t), err
+}

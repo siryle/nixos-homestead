@@ -1,0 +1,77 @@
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestUnifiedLogsAndAudit(t *testing.T) {
+	_, host, cookies := liveTestServer(t)
+
+	// Unauthenticated must be 401.
+	for _, path := range []string{"/api/harbordesk/logs", "/api/harbordesk/audit"} {
+		res := liveRequest(t, host, nil, "GET", path, nil)
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s expected 401, got %d", path, res.StatusCode)
+		}
+	}
+
+	// Trigger a script creation mutation so workspace audit records component=scripts.
+	res := liveRequest(t, host, cookies, "POST", "/api/harbordesk/scripts", map[string]string{
+		"name":   "审计测试脚本",
+		"script": "#!/usr/bin/env bash\necho ok\n",
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create script failed: %d", res.StatusCode)
+	}
+
+	// Unified runtime logs should contain startup entry.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/logs", nil)
+	var logResp struct {
+		Entries []workspaceLogEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&logResp); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(logResp.Entries) == 0 {
+		t.Fatalf("expected runtime logs, got %d %+v", res.StatusCode, logResp)
+	}
+
+	// Unified audit should contain the scripts mutation.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/audit?component=scripts", nil)
+	var auditResp struct {
+		Events []workspaceAuditEvent `json:"events"`
+		Total  int                   `json:"total"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&auditResp); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || auditResp.Total == 0 || auditResp.Events[0].Component != "scripts" {
+		t.Fatalf("expected scripts audit event, got %d %+v", res.StatusCode, auditResp)
+	}
+
+	// CSV export must succeed with attachment header.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/audit/export?component=scripts", nil)
+	body, _ := io.ReadAll(res.Body)
+	cd := res.Header.Get("Content-Disposition")
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(cd, "attachment") || !strings.Contains(string(body), "脚本") {
+		t.Fatalf("unexpected export: status=%d cd=%q body=%q", res.StatusCode, cd, string(body))
+	}
+
+	// Clear runtime logs.
+	res = liveRequest(t, host, cookies, "DELETE", "/api/harbordesk/logs", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("clear logs failed: %d", res.StatusCode)
+	}
+}

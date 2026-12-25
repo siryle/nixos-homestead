@@ -96,7 +96,7 @@ HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容
 升级时显式修改输入提交、更新锁文件、构建并验证，再切换运行配置。
 `system.stateVersion` 保持首次安装时的值，不随普通升级修改。
 
-HarborDesk 当前以静态 Linux 二进制打包于 `nixos/packages/harbordesk/harbordesk-linux-amd64`（源自 `D:\Gitea\HarborDesk`）。
+HarborDesk 源码已合并至本项目 `nixos/packages/harbordesk/src/`，由 Nix 从源码构建前端、主程序和 syshelper（见 `nixos/packages/harbordesk/SOURCE.md`）。
 Nix 锁文件不会固定 HarborDesk 内管理的各应用容器镜像版本。
 NixOS 系统回退不会恢复应用数据库或撤销数据迁移，仍需独立的数据备份。
 
@@ -112,4 +112,4 @@ NixOS 系统回退不会恢复应用数据库或撤销数据迁移，仍需独�
 - [NixOS 官方下载](https://nixos.org/download/)
 - [NixOS 官方手册](https://nixos.org/manual/nixos/stable/)
 - [NixOS 26.11 Samba 模块](https://github.com/NixOS/nixpkgs/blob/nixos-26.11/nixos/modules/services/network-filesystems/samba.nix)
-- HarborDesk 源码项目：`D:\Gitea\HarborDesk`（部署文档见其 `docs/linux-native.md`）
+- HarborDesk 源码说明：`nixos/packages/harbordesk/SOURCE.md`（原外部项目历史来源 `D:\Gitea\HarborDesk`）

@@ -1,31 +1,63 @@
-{ lib, stdenvNoCC }:
+{ lib, buildGoModule, buildNpmPackage, go, fetchurl }:
 
-stdenvNoCC.mkDerivation {
+let
+  version = lib.strings.trim (builtins.readFile ./src/VERSION);
+  # go.mod requires this patch release; the project-pinned Nixpkgs has 1.27.4.
+  compiler = go.overrideAttrs (_: {
+    version = "1.27.5";
+    src = fetchurl {
+      url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+      sha256 = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779";
+    };
+  });
+  source = lib.cleanSourceWith {
+    name = "source";
+    src = ./src;
+    filter = path: type:
+      let name = baseNameOf path; in
+      !(builtins.elem name [ ".git" "node_modules" "bin" "data" "coverage" "result" ])
+      && !(lib.hasSuffix ".tsbuildinfo" name);
+  };
+  frontend = buildNpmPackage {
+    pname = "harbordesk-web";
+    inherit version;
+    src = source;
+    sourceRoot = "source/web";
+    npmDepsHash = "sha256-7rLOHGo/mvowlJEZItR+iL7ZVIr8R04LskTwc6NFJKc=";
+    preBuild = ''
+      mkdir -p ../internal/webui/dist
+      chmod -R u+w ../internal/webui
+    '';
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      npm test
+      runHook postCheck
+    '';
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -r ../internal/webui/dist/. "$out/"
+      runHook postInstall
+    '';
+  };
+in
+(buildGoModule.override { go = compiler; }) {
   pname = "harbordesk";
-  version = "1.1.9";
-
-  # Static Linux x86_64 binaries copied from D:\Gitea\HarborDesk\bin\
-  # (webview branch, classic sidebar UI, CGO_ENABLED=0, embedded web UI). Current SHA-256:
-  # harbordesk-linux-amd64:           fb58ac7da16445d84385cc15aace79d1be1cf2946fe911fe489b11f787ac099d
-  # harbordesk-syshelper-linux-amd64: 6c073e9625a92c8d75f9bc5287ceeac12b0b4e2c6beec493078c78d48b53ae3a
-  srcs = [
-    ./harbordesk-linux-amd64
-    ./harbordesk-syshelper-linux-amd64
-  ];
-
-  dontUnpack = true;
-  dontConfigure = true;
-  dontBuild = true;
-  dontPatchELF = true;
-  dontStrip = true;
-
-  installPhase = ''
-    runHook preInstall
-    install -Dm755 ${./harbordesk-linux-amd64} "$out/bin/harbordesk"
-    install -Dm755 ${./harbordesk-syshelper-linux-amd64} "$out/bin/harbordesk-syshelper"
-    runHook postInstall
+  inherit version;
+  src = source;
+  vendorHash = "sha256-1SBYs6UuV+V+gcu0Y3Qb+DTFXJdxd9/fkQU4U6WpqUo=";
+  subPackages = [ "cmd/harbordesk" "cmd/harbordesk-syshelper" ];
+  env.CGO_ENABLED = 0;
+  ldflags = [ "-s" "-w" ];
+  preBuild = ''
+    rm -rf internal/webui/dist
+    mkdir -p internal/webui/dist
+    cp -r ${frontend}/. internal/webui/dist/
   '';
-
+  # Integration tests need live Docker, SMB and host services; run them explicitly.
+  doCheck = false;
+  passthru = { inherit frontend; };
   meta = {
     description = "HarborDesk NAS workbench (FileShelf + StackPier + syshelper)";
     mainProgram = "harbordesk";

@@ -1,0 +1,36 @@
+{
+  "version": "0.9.6",
+  "arch": "amd64",
+  "os": "linux",
+  "mode": "integrated",
+  "engines": {
+    "fileshelf": {
+      "name": "fileshelf",
+      "configured": true,
+      "healthy": true,
+      "demo": false,
+      "mode": "integrated",
+      "detail": "文件、挂载、共享与 WebDAV"
+    },
+    "linky": {
+      "name": "linky",
+      "configured": true,
+      "healthy": true,
+      "demo": false,
+      "mode": "integrated",
+      "detail": "反向代理、DDNS 与证书 · HTTPS :8443"
+    },
+    "stackpier": {
+      "name": "stackpier",
+      "configured": true,
+      "healthy": true,
+      "demo": false,
+      "mode": "integrated",
+      "detail": "容器、应用栈、镜像与定时任务"
+    }
+  },
+  "dockerConnected": true,
+  "restart": true,
+  "sessionPersisted": true,
+  "healthcheck": true
+}

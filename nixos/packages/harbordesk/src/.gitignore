@@ -1,0 +1,17 @@
+bin/
+data/
+node_modules/
+web/node_modules/
+web/dist/
+coverage/
+*.exe
+*.tar.gz
+*.db
+*.db-wal
+*.db-shm
+secret.key
+*.log
+.env
+.env.local
+*.tsbuildinfo
+.DS_Store

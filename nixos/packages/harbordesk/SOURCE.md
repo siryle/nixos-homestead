@@ -1,0 +1,27 @@
+# HarborDesk 源码
+
+`src/` 完整导入 HarborDesk v1.2.0，来源为 `D:\Gitea\HarborDesk`
+的 main 分支提交 `f8df3dd`（经典侧栏版）。
+
+包含 Git 跟踪的后端、前端、锁文件、测试、部署参考和文档。
+不包含原仓库的 .git、node_modules、运行数据、密钥或 bin 构建目录。
+原仓库保持独立；此次复制源码快照，不改写两个仓库的提交历史。
+
+后续直接在本项目的 `src/` 内维护应用。default.nix 从 src/VERSION
+读取版本，按 package-lock.json 构建前端，再编译带嵌入前端的主程序和
+syshelper，两者继续由现有 NixOS 服务模块引用。
+
+修改依赖时，更新 Go/npm 锁文件和 default.nix 中相应的固定依赖哈希。
+只修改业务代码不需要更新依赖哈希。
+
+当前固定 Go 1.27.5 源码及其校验和，满足 go.mod 要求；Nixpkgs 其他输入
+继续使用本项目的 flake.lock。前端测试随 Nix 构建执行。
+
+仓库根目录构建：
+
+```sh
+nix build --no-write-lock-file path:./nixos#harbordesk
+```
+
+开发前端在 `src/web` 内运行 npm ci、npm run build 和 npm test；
+后端测试在 `src/` 内运行 go test ./...。

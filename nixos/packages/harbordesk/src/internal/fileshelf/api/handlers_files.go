@@ -1,0 +1,711 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"harbordesk/internal/fileshelf/auth"
+	"harbordesk/internal/fileshelf/fsops"
+	"harbordesk/internal/fileshelf/preview"
+	"harbordesk/internal/fileshelf/storage"
+	"harbordesk/internal/fileshelf/store"
+)
+
+type MountView struct {
+	store.Mount
+	Access string          `json:"access"` // "ro" | "rw"
+	Disk   fsops.DiskStats `json:"disk"`
+	Online bool            `json:"online"`
+	Meta   map[string]any  `json:"meta"`
+}
+
+func (s *Server) handleListMounts(w http.ResponseWriter, r *http.Request) {
+	mounts, err := s.DB.ListMounts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type result struct {
+		idx  int
+		view MountView
+		ok   bool
+	}
+	results := make([]result, len(mounts))
+	var wg sync.WaitGroup
+	for i := range mounts {
+		m := mounts[i]
+		lvl := currentAccess(r).Level(&m, "")
+		if !auth.CanRead(lvl) {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, m store.Mount, lvl string) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			disk, online := s.Storage.StatDisk(ctx, &m)
+			cancel()
+			publicMount := m
+			publicMount.Path = ""
+			results[i] = result{
+				idx: i,
+				ok:  true,
+				view: MountView{
+					Mount:  publicMount,
+					Access: lvl,
+					Disk:   disk,
+					Online: online,
+					Meta:   m.PublicMeta(),
+				},
+			}
+		}(i, m, lvl)
+	}
+	wg.Wait()
+	out := make([]MountView, 0, len(mounts))
+	for _, res := range results {
+		if res.ok {
+			out = append(out, res.view)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mounts": out})
+}
+
+func (s *Server) resolveMountAccess(r *http.Request, mountID int64, relPath string, needWrite bool) (*store.Mount, string, string, int, string) {
+	m, err := s.DB.GetMountByID(mountID)
+	if err != nil || m == nil {
+		return nil, "", "", http.StatusNotFound, "挂载卷不存在"
+	}
+
+	var full, cleanRel string
+	if m.Kind == store.MountKindLocal || m.Kind == "" {
+		full, cleanRel, err = fsops.SafeJoin(m.Path, relPath)
+		if err != nil {
+			return nil, "", "", http.StatusBadRequest, "非法路径"
+		}
+	} else {
+		cleanRel = fsops.NormalizeRel(relPath)
+		if cleanRel == fsops.TrashDirName || strings.HasPrefix(cleanRel, fsops.TrashDirName+"/") {
+			return nil, "", "", http.StatusBadRequest, "非法路径"
+		}
+	}
+
+	lvl := currentAccess(r).Level(m, cleanRel)
+	if needWrite && !auth.CanWrite(lvl) {
+		return nil, "", "", http.StatusForbidden, "当前目录为只读或无写入权限"
+	}
+	if !auth.CanRead(lvl) {
+		return nil, "", "", http.StatusForbidden, "无权访问该目录"
+	}
+	return m, full, cleanRel, 0, ""
+}
+
+func parseMountID(s string) int64 {
+	id, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return id
+}
+
+func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+	showHidden := r.URL.Query().Get("hidden") == "1"
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+
+	listCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	items, nextOffset, hasMore, err := s.Storage.ListDirPage(listCtx, m, cleanRel, showHidden, offset, limit)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusGatewayTimeout, "挂载目录响应超时，请检查存储连接或稍后重试")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	u := currentUser(r)
+	favs, _ := s.DB.ListFavoritesByMount(u.ID, m.ID)
+	favMap := make(map[string]bool, len(favs))
+	for _, f := range favs {
+		favMap[f.RelPath] = true
+	}
+	filtered := make([]fsops.FileItem, 0, len(items))
+	for _, it := range items {
+		if !auth.CanRead(currentAccess(r).Level(m, it.RelPath)) {
+			continue
+		}
+		it.Starred = favMap[it.RelPath]
+		filtered = append(filtered, it)
+	}
+
+	access := currentAccess(r).Level(m, cleanRel)
+	publicMount := *m
+	publicMount.Path = ""
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mount":      publicMount,
+		"meta":       m.PublicMeta(),
+		"path":       cleanRel,
+		"access":     access,
+		"items":      filtered,
+		"hasMore":    hasMore,
+		"nextOffset": nextOffset,
+	})
+}
+
+const textLimit = 4 << 20
+
+func (s *Server) handleReadText(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	raw, sz, modTime, err := s.Storage.ReadText(r.Context(), m, cleanRel, textLimit)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content": string(raw),
+		"size":    sz,
+		"modTime": modTime,
+	})
+}
+
+func (s *Server) handleParseVSDX(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	raw, _, _, err := s.Storage.ReadText(r.Context(), m, cleanRel, preview.MaxVSDXBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	doc, err := preview.ParseVSDX(raw)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleSaveText(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64  `json:"mountId"`
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*textLimit+(64<<10))).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.Content) > textLimit {
+		writeError(w, http.StatusRequestEntityTooLarge, "文本不能超过 4 MiB")
+		return
+	}
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, true)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if err := s.Storage.WriteText(r.Context(), m, cleanRel, []byte(req.Content)); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, int64(len(req.Content)), time.Now().Unix())
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+	download := r.URL.Query().Get("download") == "1"
+	forceProxy := r.URL.Query().Get("proxy") == "1"
+
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	target, err := s.Storage.ResolveDownload(r.Context(), m, cleanRel, r.UserAgent(), forceProxy)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	s.Storage.ServeDownload(w, r, target, download)
+}
+
+func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+
+	m, full, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if m.Kind == store.MountKind115 {
+		http.NotFound(w, r)
+		return
+	}
+	if m.Kind == store.MountKindSMB {
+		const maxImage = 12 << 20
+		info, err := s.Storage.Stat(r.Context(), m, cleanRel)
+		if err != nil || info.Kind != "image" || info.Size > maxImage {
+			http.NotFound(w, r)
+			return
+		}
+		key := fmt.Sprintf("smb:%d:%s:%s", m.ID, m.Path, cleanRel)
+		tp, err := s.Preview.GetImageThumbnailContext(r.Context(), key, info.Size, info.ModTime, func() ([]byte, error) {
+			raw, size, modified, err := s.Storage.ReadText(r.Context(), m, cleanRel, maxImage)
+			if err != nil {
+				return nil, err
+			}
+			if size != info.Size || int64(len(raw)) != size || !modified.Equal(info.ModTime) {
+				return nil, fmt.Errorf("图片已更改，请刷新")
+			}
+			return raw, nil
+		})
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", "image/jpeg")
+		http.ServeFile(w, r, tp)
+		return
+	}
+
+	kind, _, _, _ := fsops.ClassifyFile(filepath.Base(full), false)
+	thumbPath, err := s.Preview.GetThumbnail(r.Context(), full, kind)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "image/jpeg")
+	http.ServeFile(w, r, thumbPath)
+}
+
+func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64  `json:"mountId"`
+		Path    string `json:"path"`
+		Name    string `json:"name"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		writeError(w, http.StatusBadRequest, "文件夹名称无效")
+		return
+	}
+	targetRel := name
+	if p := fsops.NormalizeRel(req.Path); p != "" {
+		targetRel = p + "/" + name
+	}
+	m, _, _, code, msg := s.resolveMountAccess(r, req.MountID, targetRel, true)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	cleanRel, err := s.Storage.Mkdir(r.Context(), m, req.Path, name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Indexer.UpsertMeta(m.ID, cleanRel, name, true, 0, time.Now().Unix())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+}
+
+func (s *Server) handleTouch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64  `json:"mountId"`
+		Path    string `json:"path"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*textLimit+(64<<10))).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		writeError(w, http.StatusBadRequest, "文件名无效")
+		return
+	}
+	targetRel := name
+	if p := fsops.NormalizeRel(req.Path); p != "" {
+		targetRel = p + "/" + name
+	}
+	if len(req.Content) > textLimit {
+		writeError(w, http.StatusRequestEntityTooLarge, "文本不能超过 4 MiB")
+		return
+	}
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, targetRel, true)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if err := s.Storage.CreateText(r.Context(), m, cleanRel, []byte(req.Content)); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			writeError(w, http.StatusConflict, "文件已存在")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Indexer.UpsertMeta(m.ID, cleanRel, name, false, int64(len(req.Content)), time.Now().Unix())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+}
+
+func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64  `json:"mountId"`
+		Path    string `json:"path"`
+		NewName string `json:"newName"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	newName := strings.TrimSpace(req.NewName)
+	if newName == "" || newName == "." || newName == ".." || strings.ContainsAny(newName, `/\`) {
+		writeError(w, http.StatusBadRequest, "新名称无效")
+		return
+	}
+	m, _, srcRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, true)
+	if code != 0 || srcRel == "" {
+		writeError(w, max(code, http.StatusBadRequest), msg)
+		return
+	}
+	a := currentAccess(r)
+	if !a.AllowTree(m, srcRel, true) || !a.AllowTree(m, path.Join(path.Dir(srcRel), newName), true) {
+		writeError(w, 403, "无权重命名该目录或其子项")
+		return
+	}
+	newRel, err := s.Storage.Rename(r.Context(), m, srcRel, newName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Indexer.DeleteSubtree(m.ID, srcRel)
+	if it, serr := s.Storage.Stat(r.Context(), m, newRel); serr == nil {
+		if it.IsDir {
+			if m.Kind == store.MountKindLocal || m.Kind == "" {
+				if err := s.Indexer.UpsertLocalTree(r.Context(), m.ID, m.Path, newRel); err != nil {
+					s.scheduleMountReindex(currentUser(r).ID, m)
+				}
+			} else {
+				s.scheduleMountReindex(currentUser(r).ID, m)
+			}
+		} else {
+			s.Indexer.UpsertMeta(m.ID, newRel, it.Name, false, it.Size, it.ModTime.Unix())
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": newRel})
+}
+
+type transferReq struct {
+	SrcMountID int64    `json:"srcMountId"`
+	Paths      []string `json:"paths"`
+	DstMountID int64    `json:"dstMountId"`
+	DstPath    string   `json:"dstPath"`
+}
+
+func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) {
+	s.handleTransfer(w, r, false)
+}
+
+func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
+	s.handleTransfer(w, r, true)
+}
+
+func (s *Server) taskAccess(u *store.User, mounts ...*store.Mount) (auth.Access, error) {
+	fresh, err := s.DB.GetUserByID(u.ID)
+	if err != nil || fresh == nil || fresh.TokenVersion != u.TokenVersion {
+		return auth.Access{}, os.ErrPermission
+	}
+	for _, original := range mounts {
+		m, err := s.DB.GetMountByID(original.ID)
+		if err != nil || m == nil || m.Path != original.Path || m.Kind != original.Kind || m.ConfigJSON != original.ConfigJSON || m.ReadOnly != original.ReadOnly {
+			return auth.Access{}, errors.New("挂载配置已改变，请刷新后重试")
+		}
+	}
+	return s.Auth.AccessFor(fresh), nil
+}
+
+func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move bool) {
+	var req transferReq
+	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+		writeError(w, http.StatusBadRequest, "参数不完整")
+		return
+	}
+	dstMount, dstDirFull, dstDirRel, code, msg := s.resolveMountAccess(r, req.DstMountID, req.DstPath, true)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+
+	type pair struct {
+		srcMount *store.Mount
+		srcFull  string
+		srcRel   string
+	}
+	var pairs []pair
+	for _, p := range req.Paths {
+		sm, sFull, sRel, c, em := s.resolveMountAccess(r, req.SrcMountID, p, move)
+		if c != 0 {
+			writeError(w, c, em)
+			return
+		}
+		if sRel == "" {
+			writeError(w, http.StatusBadRequest, "不能复制或移动挂载卷根目录")
+			return
+		}
+		a := currentAccess(r)
+		if !a.AllowTree(sm, sRel, move) || !a.AllowTree(dstMount, path.Join(dstDirRel, path.Base(sRel)), true) {
+			writeError(w, 403, "源目录或目标目录包含无权操作的路径")
+			return
+		}
+		if sFull != "" && dstDirFull != "" {
+			if err := fsops.CheckCopyDestination(sFull, dstDirFull); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		} else if sm.ID == dstMount.ID {
+			if err := storage.CheckRemoteDestination(sm.Kind, sRel, dstDirRel); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		} else {
+			if dstMount.Kind == store.MountKind115 {
+				writeError(w, http.StatusBadRequest, "不支持跨卷写入 115 网盘")
+				return
+			}
+			info, err := s.Storage.Stat(r.Context(), sm, sRel)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "无法读取源文件信息，请刷新后重试")
+				return
+			}
+			if info.IsDir {
+				writeError(w, http.StatusBadRequest, "涉及远程挂载的跨卷传输仅支持文件，请选择目录中的文件")
+				return
+			}
+		}
+		pairs = append(pairs, pair{sm, sFull, sRel})
+	}
+
+	u := currentUser(r)
+	typ := "copy"
+	title := fmt.Sprintf("复制 %d 项到 %s", len(pairs), dstMount.Name)
+	if move {
+		typ = "move"
+		title = fmt.Sprintf("移动 %d 项到 %s", len(pairs), dstMount.Name)
+	}
+	task := s.Tasks.Start(u.ID, typ, title, "/"+dstDirRel, func(ctx context.Context, update func(done, total int64)) error {
+		a, err := s.taskAccess(u, pairs[0].srcMount, dstMount)
+		if err != nil {
+			return err
+		}
+		allowed := func(rel string) bool { return a.AllowTree(dstMount, rel, true) }
+		if !auth.CanWrite(a.Level(dstMount, dstDirRel)) {
+			return os.ErrPermission
+		}
+		for _, pr := range pairs {
+			if pr.srcFull != "" {
+				if _, _, err := fsops.SafeJoin(pr.srcMount.Path, pr.srcRel); err != nil {
+					return err
+				}
+			}
+			if !a.AllowTree(pr.srcMount, pr.srcRel, move) || !allowed(path.Join(dstDirRel, path.Base(pr.srcRel))) {
+				return os.ErrPermission
+			}
+		}
+		totalItems := int64(len(pairs))
+		for idx, pr := range pairs {
+			isLocalBoth := (pr.srcMount.Kind == store.MountKindLocal || pr.srcMount.Kind == "") &&
+				(dstMount.Kind == store.MountKindLocal || dstMount.Kind == "")
+
+			if isLocalBoth {
+				base := path.Base(pr.srcRel)
+				dFull, err := fsops.WithUniqueDest(filepath.Join(dstDirFull, base), func(candidate string) error {
+					rel := path.Join(dstDirRel, filepath.Base(candidate))
+					if _, _, err := fsops.SafeJoin(dstMount.Path, rel); err != nil {
+						return err
+					}
+					if !allowed(rel) {
+						return os.ErrPermission
+					}
+					if move {
+						return fsops.MovePath(ctx, pr.srcFull, candidate, update)
+					}
+					return fsops.CopyPath(ctx, pr.srcFull, candidate, update)
+				})
+				if err != nil {
+					return err
+				}
+				if move {
+					s.Indexer.DeleteSubtree(pr.srcMount.ID, pr.srcRel)
+				}
+				dRel := path.Join(dstDirRel, filepath.Base(dFull))
+				if fi, serr := os.Stat(dFull); serr == nil {
+					if fi.IsDir() {
+						if err := s.Indexer.UpsertLocalTree(ctx, dstMount.ID, dstMount.Path, dRel); err != nil {
+							s.scheduleMountReindex(u.ID, dstMount)
+						}
+					} else {
+						s.Indexer.UpsertEntry(dstMount.ID, dRel, fi)
+					}
+				}
+			} else {
+				if err := s.Storage.CopyOrMoveRemote(ctx, pr.srcMount, pr.srcRel, dstMount, dstDirRel, move, update, allowed); err != nil {
+					return err
+				}
+				if move {
+					s.Indexer.DeleteSubtree(pr.srcMount.ID, pr.srcRel)
+				}
+				dRel := path.Join(dstDirRel, path.Base(pr.srcRel))
+				if it, serr := s.Storage.Stat(ctx, dstMount, dRel); serr == nil {
+					if it.IsDir {
+						if dstMount.Kind == store.MountKindLocal || dstMount.Kind == "" {
+							if err := s.Indexer.UpsertLocalTree(ctx, dstMount.ID, dstMount.Path, dRel); err != nil {
+								s.scheduleMountReindex(u.ID, dstMount)
+							}
+						} else {
+							s.scheduleMountReindex(u.ID, dstMount)
+						}
+					} else {
+						s.Indexer.UpsertMeta(dstMount.ID, dRel, it.Name, false, it.Size, it.ModTime.Unix())
+					}
+				}
+				update(int64(idx+1), totalItems)
+			}
+		}
+		return nil
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID   int64    `json:"mountId"`
+		Paths     []string `json:"paths"`
+		Permanent bool     `json:"permanent"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+		writeError(w, http.StatusBadRequest, "参数不完整")
+		return
+	}
+	u := currentUser(r)
+	type deletion struct {
+		m         *store.Mount
+		full, rel string
+	}
+	batch := make([]deletion, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		m, full, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, p, true)
+		if code != 0 || cleanRel == "" {
+			writeError(w, max(code, http.StatusBadRequest), msg)
+			return
+		}
+		if !currentAccess(r).AllowTree(m, cleanRel, true) {
+			writeError(w, 403, "包含无权删除的子项")
+			return
+		}
+		if (m.Kind == store.MountKind115 || m.Kind == store.MountKindSMB) && !req.Permanent {
+			writeError(w, http.StatusBadRequest, "远程挂载不支持工作台回收站，请明确确认永久删除")
+			return
+		}
+		batch = append(batch, deletion{m, full, cleanRel})
+	}
+	for _, item := range batch {
+		m, full, cleanRel := item.m, item.full, item.rel
+		if m.Kind == store.MountKind115 || m.Kind == store.MountKindSMB {
+			if err := s.Storage.DeleteRemote(r.Context(), m, cleanRel); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			s.Indexer.DeleteSubtree(m.ID, cleanRel)
+			continue
+		}
+
+		info, err := os.Stat(full)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if req.Permanent {
+			if err := os.RemoveAll(full); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		} else {
+			trashDir := filepath.Join(m.Path, fsops.TrashDirName)
+			if err := os.MkdirAll(trashDir, 0o755); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			trashRel := uuid.NewString()
+			trashFull, err := fsops.SafeTrashPath(m.Path, trashRel)
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			sz := fsops.CalcSize(full)
+			if err := fsops.MovePath(r.Context(), full, trashFull, nil); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			_, err = s.DB.AddTrashItem(&store.TrashItem{
+				MountID:      m.ID,
+				OriginalPath: cleanRel,
+				TrashRelPath: trashRel,
+				Name:         info.Name(),
+				IsDir:        info.IsDir(),
+				Size:         sz,
+				DeletedBy:    u.ID,
+			})
+			if err != nil {
+				message := "回收站登记失败，文件已还原"
+				if rollback := fsops.MovePath(context.Background(), trashFull, full, nil); rollback != nil {
+					message = fmt.Sprintf("回收站登记失败，文件保留在 %s/%s", fsops.TrashDirName, trashRel)
+					log.Printf("回收站回滚失败: %v", rollback)
+				}
+				writeError(w, 500, message)
+				return
+			}
+		}
+		s.Indexer.DeleteSubtree(m.ID, cleanRel)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

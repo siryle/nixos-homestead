@@ -19,7 +19,7 @@
 
 配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
 `nixos/flake.lock` 已在 VMware 中生成并验证，随项目保留。
-HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（`webview` 分支经典侧栏版 v1.1.9，`CGO_ENABLED=0`，含嵌入式前端）。
+HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（v1.2.0 经典侧栏版）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。
 
 ## 从哪里开始
 
@@ -44,8 +44,9 @@ nixos/
     harbordesk.nix             # HarborDesk 原生 systemd 服务模块
   packages/
     harbordesk/
-      default.nix              # HarborDesk 静态 Linux 二进制打包
-      harbordesk-linux-amd64
+      default.nix              # 从源码构建前端和两个 Go 程序
+      SOURCE.md                # 导入来源、构建和更新说明
+      src/                     # HarborDesk 后端、前端、测试及锁文件
   installer/
     iso.nix                    # 定制 NixOS 安装 ISO 定义
     homelab-install.sh         # 自动分区、生成配置、安装与密码设置向导

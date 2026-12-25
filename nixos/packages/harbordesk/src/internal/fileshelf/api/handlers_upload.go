@@ -1,0 +1,290 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"harbordesk/internal/fileshelf/auth"
+	"harbordesk/internal/fileshelf/fsops"
+	"harbordesk/internal/fileshelf/store"
+)
+
+func (s *Server) handleZipDownload(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64    `json:"mountId"`
+		Paths   []string `json:"paths"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+		writeError(w, http.StatusBadRequest, "请选择需要打包的文件")
+		return
+	}
+	m, _, _, code, msg := s.resolveMountAccess(r, req.MountID, req.Paths[0], false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if m.Kind == store.MountKind115 {
+		writeError(w, http.StatusBadRequest, "115 网盘请直接点击单文件进行 302 高速下载")
+		return
+	}
+	for _, p := range req.Paths {
+		_, _, rel, c, em := s.resolveMountAccess(r, req.MountID, p, false)
+		if c != 0 {
+			writeError(w, c, em)
+			return
+		}
+		if !currentAccess(r).AllowTree(m, rel, false) {
+			writeError(w, 403, "包含无权打包的文件")
+			return
+		}
+		if _, err := s.Storage.Stat(r.Context(), m, rel); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	zipName := fmt.Sprintf("fileshelf_%s.zip", time.Now().Format("20060102_150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", zipName))
+	if err := s.Storage.StreamZip(r.Context(), w, m, req.Paths); err != nil {
+		log.Printf("打包下载失败: %v", err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID int64  `json:"mountId"`
+		Path    string `json:"path"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "参数不完整")
+		return
+	}
+	m, full, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if m.Kind == store.MountKind115 {
+		writeError(w, http.StatusBadRequest, "115 网盘暂不支持在线解压写回，请先下载到本地挂载卷")
+		return
+	}
+	if m.Kind != store.MountKindLocal && m.Kind != "" && m.Kind != store.MountKindSMB {
+		writeError(w, http.StatusBadRequest, "该挂载类型暂不支持在线解压")
+		return
+	}
+	archiveName := filepath.Base(full)
+	if full == "" {
+		archiveName = path.Base(cleanRel)
+	}
+	stem := strings.TrimSuffix(archiveName, filepath.Ext(archiveName))
+	stem = strings.TrimSuffix(stem, ".tar")
+	if stem == "" || stem == "." || stem == ".." || strings.EqualFold(stem, fsops.TrashDirName) {
+		stem = "解压文件"
+	}
+	dstRel := path.Join(path.Dir(cleanRel), stem)
+	if !currentAccess(r).AllowTree(m, dstRel, true) {
+		writeError(w, 403, "无权写入解压目录")
+		return
+	}
+	u := currentUser(r)
+
+	task := s.Tasks.Start(u.ID, "extract", "解压 "+archiveName, cleanRel, func(ctx context.Context, update func(done, total int64)) error {
+		a, err := s.taskAccess(u, m)
+		if err != nil || !auth.CanRead(a.Level(m, cleanRel)) || !a.AllowTree(m, dstRel, true) {
+			return os.ErrPermission
+		}
+		if m.Kind == store.MountKindLocal || m.Kind == "" {
+			if _, _, err := fsops.SafeJoin(m.Path, cleanRel); err != nil {
+				return err
+			}
+			destDir, err := fsops.WithUniqueDest(filepath.Join(filepath.Dir(full), stem), func(candidate string) error {
+				if !a.AllowTree(m, path.Join(path.Dir(cleanRel), filepath.Base(candidate)), true) {
+					return os.ErrPermission
+				}
+				return os.Mkdir(candidate, 0755)
+			})
+			if err != nil {
+				return err
+			}
+			if err := fsops.ExtractArchive(ctx, full, destDir, update); err != nil {
+				return err
+			}
+		} else {
+			remoteDest, err := s.createRemoteExtractDir(ctx, m, path.Dir(dstRel), stem, a)
+			if err != nil {
+				return err
+			}
+			if err := s.Storage.ExtractRemote(ctx, m, cleanRel, remoteDest, update); err != nil {
+				return err
+			}
+		}
+		if err := s.Indexer.ReindexMount(ctx, m, nil); err != nil {
+			return err
+		}
+		return nil
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
+}
+
+func (s *Server) createRemoteExtractDir(ctx context.Context, mount *store.Mount, parent, stem string, access auth.Access) (string, error) {
+	for i := 0; i < 1000; i++ {
+		name := stem
+		if i > 0 {
+			name = fmt.Sprintf("%s (%d)", stem, i)
+		}
+		candidate := path.Join(parent, name)
+		if !access.AllowTree(mount, candidate, true) {
+			return "", os.ErrPermission
+		}
+		if _, err := s.Storage.Mkdir(ctx, mount, parent, name); err == nil {
+			return candidate, nil
+		} else if !os.IsExist(err) && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("无法分配不重名的解压目录")
+}
+
+// ---------- Chunked Upload Handlers (Local & SMB) ----------
+
+func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID   int64  `json:"mountId"`
+		Path      string `json:"path"`
+		TotalSize int64  `json:"totalSize"`
+		ChunkSize int64  `json:"chunkSize"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "参数错误")
+		return
+	}
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, true)
+	if code != 0 || cleanRel == "" {
+		writeError(w, max(code, http.StatusBadRequest), msg)
+		return
+	}
+	if m.Kind == store.MountKind115 {
+		writeError(w, http.StatusBadRequest, "115 网盘暂不支持网页直传，请通过 115 客户端上传")
+		return
+	}
+	root := m.Path
+	if m.Kind == store.MountKindSMB {
+		root = s.Cfg.UploadTmpDir
+	}
+	sess, uploaded, err := s.Uploads.Init(currentUser(r).ID, m.ID, root, cleanRel, req.TotalSize, req.ChunkSize)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "uploadedChunks": uploaded})
+}
+
+func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
+	uploadID := chi.URLParam(r, "uploadId")
+	idx, err := strconv.Atoi(chi.URLParam(r, "index"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "分片序号无效")
+		return
+	}
+	sess, err := s.Uploads.Session(uploadID, currentUser(r).ID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if _, _, _, code, msg := s.resolveMountAccess(r, sess.MountID, sess.RelPath, true); code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if err := s.Uploads.WriteChunk(uploadID, currentUser(r).ID, idx, r.Body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UploadID string `json:"uploadId"`
+		MountID  int64  `json:"mountId"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "参数错误")
+		return
+	}
+	sess, err := s.Uploads.Session(req.UploadID, currentUser(r).ID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if sess.MountID != req.MountID {
+		writeError(w, http.StatusForbidden, "上传会话与挂载卷不匹配")
+		return
+	}
+	m, err := s.DB.GetMountByID(req.MountID)
+	if err != nil || m == nil {
+		writeError(w, http.StatusNotFound, "挂载卷不存在")
+		return
+	}
+	if m.Kind == store.MountKind115 {
+		writeError(w, http.StatusBadRequest, "115 网盘不支持网页上传")
+		return
+	}
+	if _, _, _, code, msg := s.resolveMountAccess(r, req.MountID, sess.RelPath, true); code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if m.Kind == store.MountKindSMB {
+		stagingDir, err := os.MkdirTemp(s.Cfg.UploadTmpDir, "smb_stage-*")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		defer os.RemoveAll(stagingDir)
+		errorStatus := http.StatusBadRequest
+		_, cleanRel, err := s.Uploads.CompleteTo(req.UploadID, currentUser(r).ID, stagingDir, func(localTmp, rel string) error {
+			errorStatus = http.StatusInternalServerError
+			f, err := os.Open(localTmp)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			return s.Storage.WriteFromReader(r.Context(), m, rel, f)
+		})
+		if err != nil {
+			writeError(w, errorStatus, err.Error())
+			return
+		}
+		s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, sess.TotalSize, time.Now().Unix())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+		return
+	}
+
+	full, cleanRel, err := s.Uploads.Complete(req.UploadID, currentUser(r).ID, m.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if fi, serr := os.Stat(full); serr == nil {
+		s.Indexer.UpsertEntry(m.ID, cleanRel, fi)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+}
+
+func (s *Server) handleUploadAbort(w http.ResponseWriter, r *http.Request) {
+	ok := s.Uploads.Abort(chi.URLParam(r, "uploadId"), currentUser(r).ID)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": ok})
+}
+
+// ---------- Search / Favorites / Recent / Trash / Tasks ----------

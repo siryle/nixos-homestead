@@ -1,0 +1,10 @@
+{
+  "host": "192.168.80.128",
+  "user": "admin",
+  "key": "C:/path/to/validation_ed25519",
+  "knownHosts": "C:/path/to/known_hosts",
+  "runId": "20261224-094",
+  "root": "/srv/storage/harbordesk-e2e-20261224-094",
+  "port": 18090,
+  "localPort": 18190
+}

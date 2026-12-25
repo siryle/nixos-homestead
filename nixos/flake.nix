@@ -29,6 +29,7 @@
       };
 
       checks.${system} = {
+        harbordesk = pkgs.callPackage ./packages/harbordesk { };
         storage = import ./tests/storage.nix { inherit pkgs; };
         dockerPublishedFirewall = pkgs.runCommand "docker-published-firewall-tests" {
           nativeBuildInputs = [ pkgs.python3 ];

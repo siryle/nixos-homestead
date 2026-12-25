@@ -1,0 +1,42 @@
+{
+  "host": "192.168.80.128",
+  "version": "0.9.5",
+  "updatedAt": "2026-12-24T08:24:35.571Z",
+  "checks": [
+    {
+      "name": "SMB3 authenticated mount and real upload/read/rename/delete",
+      "status": "passed",
+      "durationMs": 860
+    },
+    {
+      "name": "Local upload mode, overwrite mode and trash restore",
+      "status": "passed",
+      "durationMs": 1142
+    },
+    {
+      "name": "Public share file policy and authenticated WebDAV read",
+      "status": "passed",
+      "durationMs": 101
+    },
+    {
+      "name": "Docker network and volume create; Compose validate/start",
+      "status": "passed",
+      "durationMs": 3561
+    },
+    {
+      "name": "Real container logs and exec",
+      "status": "passed",
+      "durationMs": 525
+    },
+    {
+      "name": "WebSocket console executes inside the real container",
+      "status": "passed",
+      "durationMs": 447
+    },
+    {
+      "name": "Real volume backup, removal, restore and byte verification",
+      "status": "passed",
+      "durationMs": 18455
+    }
+  ]
+}

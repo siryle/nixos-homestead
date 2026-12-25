@@ -152,7 +152,7 @@ curl --fail http://127.0.0.1:8090/healthz
 sudo -u <用户名> harbordesk --healthcheck
 ```
 
-更新 HarborDesk 二进制时，将 `D:\Gitea\HarborDesk` 新构建的 `bin/harbordesk-linux-amd64` 复制替换到 `nixos/packages/harbordesk/harbordesk-linux-amd64`，然后重新执行 `nixos-rebuild switch --flake path:./nixos#homeserver`。
+HarborDesk 已合并到本项目，源码位于 `nixos/packages/harbordesk/src/`。更新时直接修改这里的代码和 `VERSION`，先运行 `nix build --no-write-lock-file path:./nixos#harbordesk`，再执行 `nixos-rebuild switch --flake path:./nixos#homeserver`。Nix 自动构建前端、主程序和 syshelper；修改依赖时需同步更新 Go/npm 锁文件及包定义中的固定依赖哈希，详见 [源码说明](../nixos/packages/harbordesk/SOURCE.md)。
 
 每个应用需要持久化的目录都应在 Compose 中明确绑定到数据盘。
 Docker 网桥内的容器可以通过宿主机 IP 和已发布的 TCP/UDP 端口访问容器服务。

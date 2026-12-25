@@ -1,0 +1,26 @@
+import { useEffect, useState } from 'react';
+import { request } from '../api';
+import { ActionDialog, buttonClass } from './ManagementUI';
+import { Modal } from './Modal';
+
+interface Backup { id:string; name:string; size:number; createdAt:string }
+export function WorkspaceBackupsPanel() {
+  const [items,setItems]=useState<Backup[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [remove,setRemove]=useState<Backup|null>(null),[restore,setRestore]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const load=()=>{if(document.hidden)return;void request<Backup[]>('/api/harbordesk/backups',{signal:controller.signal}).then(data=>{setItems(data);setError('');}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});};
+    load();const timer=window.setInterval(load,5000);return ()=>{controller.abort();window.clearInterval(timer);};
+  },[]);
+  return <section className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
+    <div className="flex flex-wrap items-center gap-3"><h2 className="text-sm font-semibold mr-auto">完整工作台配置备份</h2>
+      <button className={buttonClass} disabled={busy} onClick={async()=>{setBusy(true);setError('');try{const result=await request<{task:{id:string}}>('/api/harbordesk/backups',{method:'POST',body:'{}'});window.dispatchEvent(new CustomEvent('harbordesk:task',{detail:result.task}));}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{busy?'正在提交…':'备份工作台'}</button>
+      <button className={buttonClass} onClick={()=>setRestore(true)}>恢复工作台</button>
+    </div>
+    {error&&<p role="alert" className="text-[var(--danger)]">{error}</p>}
+    {items.map(item=><div key={item.id} className="flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-3"><div className="mr-auto"><strong>{item.name}</strong><p className="text-[var(--fg-2)] mt-1">{new Date(item.createdAt).toLocaleString()} · {(item.size/1048576).toFixed(2)} MB</p></div><a className={buttonClass} href={`/api/harbordesk/backups/${encodeURIComponent(item.id)}`}>下载</a><button className={buttonClass+' text-[var(--danger)]'} onClick={()=>setRemove(item)}>删除</button></div>)}
+    {!items.length&&<p className="text-[var(--fg-3)]">暂无工作台备份</p>}
+    {remove&&<ActionDialog title="删除工作台备份" danger message="将永久删除选中的备份文件。" onClose={()=>setRemove(null)} onSubmit={async()=>{await request(`/api/harbordesk/backups/${encodeURIComponent(remove.id)}`,{method:'DELETE',body:JSON.stringify({confirm:'DELETE'})});setItems(current=>current.filter(item=>item.id!==remove.id));}}/>}
+    {restore&&<Modal title="恢复工作台配置" onClose={()=>setRestore(false)}><div className="space-y-3 text-sm"><p>下载备份并放到 Linux 主机，停止工作台服务后执行恢复。使用空数据目录与空栈目录，恢复程序会校验文件和数据库，避免覆盖已有 NAS 数据。</p><pre className="rounded-lg bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap break-all">{'sudo systemctl stop harbordesk\nsudo env HARBORDESK_DATA_DIR=/var/lib/harbordesk-restored HARBORDESK_STACKS_DIR=/opt/stacks-restored /usr/local/bin/harbordesk --restore /path/harbordesk-backup.zip'}</pre><p className="text-xs text-[var(--fg-2)]">将服务环境文件中的数据目录和栈目录切换到恢复目标，授予 harbordesk 用户访问权限后再启动服务。恢复到其他机器时，还需检查挂载目录、网络地址和外部服务凭据。</p></div></Modal>}
+  </section>;
+}

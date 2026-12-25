@@ -1,0 +1,360 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"harbordesk/internal/fileshelf/auth"
+	"harbordesk/internal/fileshelf/fsops"
+	"harbordesk/internal/fileshelf/store"
+)
+
+func shareUnlockCookie(token string) string {
+	return "fs_share_" + token
+}
+
+func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	list, err := s.DB.ListShares(u.ID, u.Role == "admin")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": list})
+}
+
+func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MountID       int64  `json:"mountId"`
+		Path          string `json:"path"`
+		Password      string `json:"password"`
+		ExpireHours   int    `json:"expireHours"` // 0 = never
+		AllowDownload *bool  `json:"allowDownload"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "参数错误")
+		return
+	}
+	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	stat, err := s.Storage.Stat(r.Context(), m, cleanRel)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "文件不存在: "+err.Error())
+		return
+	}
+
+	rawTok := make([]byte, 16)
+	if _, err := rand.Read(rawTok); err != nil {
+		writeError(w, http.StatusInternalServerError, "无法生成分享令牌")
+		return
+	}
+	token := hex.EncodeToString(rawTok)
+
+	var pwHash string
+	if strings.TrimSpace(req.Password) != "" {
+		pwHash, err = auth.HashPassword(strings.TrimSpace(req.Password))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	var exp *time.Time
+	if req.ExpireHours > 0 {
+		t := time.Now().Add(time.Duration(req.ExpireHours) * time.Hour)
+		exp = &t
+	}
+	allowDl := true
+	if req.AllowDownload != nil {
+		allowDl = *req.AllowDownload
+	}
+
+	sh, err := s.DB.CreateShare(&store.Share{
+		Token:         token,
+		UserID:        currentUser(r).ID,
+		MountID:       m.ID,
+		RelPath:       cleanRel,
+		Name:          stat.Name,
+		IsDir:         stat.IsDir,
+		PasswordHash:  pwHash,
+		AllowDownload: allowDl,
+		ExpiresAt:     exp,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"share": sh})
+}
+
+func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	sh, err := s.DB.GetShareByID(id)
+	if err != nil || sh == nil {
+		writeError(w, http.StatusNotFound, "分享不存在")
+		return
+	}
+	u := currentUser(r)
+	if u.Role != "admin" && sh.UserID != u.ID {
+		writeError(w, http.StatusForbidden, "无权删除此分享")
+		return
+	}
+	if err := s.DB.DeleteShare(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---------- Public Share Access (Local, SMB, and 115 with 302 Direct Download!) ----------
+
+type activeShare struct {
+	*store.Share
+	access auth.Access
+}
+
+func (s *Server) loadActiveShare(token string) (*activeShare, *store.Mount, int, string) {
+	sh, err := s.DB.GetShareByToken(token)
+	if err != nil || sh == nil {
+		return nil, nil, http.StatusNotFound, "分享链接不存在或已失效"
+	}
+	if sh.ExpiresAt != nil && time.Now().After(*sh.ExpiresAt) {
+		return nil, nil, http.StatusGone, "该分享链接已过期"
+	}
+	m, err := s.DB.GetMountByID(sh.MountID)
+	if err != nil || m == nil {
+		return nil, nil, http.StatusNotFound, "目标存储卷不可用"
+	}
+	owner, err := s.DB.GetUserByID(sh.UserID)
+	if err != nil || owner == nil {
+		return nil, nil, http.StatusNotFound, "分享不可用"
+	}
+	access := s.Auth.AccessFor(owner)
+	if !auth.CanRead(access.Level(m, sh.RelPath)) {
+		return nil, nil, http.StatusForbidden, "分享权限已失效"
+	}
+	return &activeShare{sh, access}, m, 0, ""
+}
+
+func (s *Server) shareTargetRel(sh *activeShare, sub string) string {
+	base := fsops.NormalizeRel(sh.RelPath)
+	if !sh.IsDir {
+		return base
+	}
+	cleanSub := fsops.NormalizeRel(sub)
+	if cleanSub == "" {
+		return base
+	}
+	if base == "" {
+		return cleanSub
+	}
+	return base + "/" + cleanSub
+}
+
+func (s *Server) isShareUnlocked(r *http.Request, sh *activeShare) bool {
+	if !sh.HasPassword {
+		return true
+	}
+	c, err := r.Cookie(shareUnlockCookie(sh.Token))
+	if err != nil || c.Value == "" {
+		return false
+	}
+	return s.Auth.ValidShareToken(c.Value, sh.Share)
+}
+
+func (s *Server) handlePublicShareInfo(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	sh, m, code, msg := s.loadActiveShare(token)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	unlocked := s.isShareUnlocked(r, sh)
+	if !unlocked {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"share": map[string]any{
+				"token":         sh.Token,
+				"name":          sh.Name,
+				"isDir":         sh.IsDir,
+				"hasPassword":   sh.HasPassword,
+				"allowDownload": sh.AllowDownload,
+				"expiresAt":     sh.ExpiresAt,
+			},
+			"unlocked": false,
+		})
+		return
+	}
+	var size int64
+	var kind, ext string
+	if stat, err := s.Storage.Stat(r.Context(), m, sh.RelPath); err == nil {
+		size = stat.Size
+		kind = stat.Kind
+		ext = stat.Ext
+	}
+	s.DB.IncrementShareViews(sh.ID)
+	redirect302 := m.Kind == store.MountKind115 && m.Parse115Config().Redirect302
+	writeJSON(w, http.StatusOK, map[string]any{
+		"share":       sh.Share,
+		"unlocked":    unlocked,
+		"size":        size,
+		"kind":        kind,
+		"ext":         ext,
+		"mountKind":   m.Kind,
+		"redirect302": redirect302,
+	})
+}
+
+func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	if !s.allowAuthAttempt(r, "share", token) {
+		writeError(w, http.StatusTooManyRequests, "解锁请求过于频繁")
+		return
+	}
+	sh, _, code, msg := s.loadActiveShare(token)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "参数错误")
+		return
+	}
+	if sh.HasPassword && !auth.CheckPassword(sh.PasswordHash, strings.TrimSpace(req.Password)) {
+		writeError(w, http.StatusUnauthorized, "提取码错误")
+		return
+	}
+	signed, err := s.Auth.IssueShareToken(sh.Share)
+	if err != nil {
+		writeError(w, 500, "无法签发分享授权")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     shareUnlockCookie(sh.Token),
+		Value:    signed,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.Auth.CookieSecure || r.TLS != nil,
+		MaxAge:   86400,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"unlocked": true})
+}
+
+func (s *Server) handlePublicShareList(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	sh, m, code, msg := s.loadActiveShare(token)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if !s.isShareUnlocked(r, sh) {
+		writeError(w, http.StatusUnauthorized, "请先输入提取码")
+		return
+	}
+	if !sh.IsDir {
+		writeError(w, http.StatusBadRequest, "该分享为单个文件")
+		return
+	}
+	cleanSub := fsops.NormalizeRel(r.URL.Query().Get("sub"))
+	targetRel := s.shareTargetRel(sh, cleanSub)
+	if !auth.CanRead(sh.access.Level(m, targetRel)) {
+		http.NotFound(w, r)
+		return
+	}
+	items, err := s.Storage.ListDir(r.Context(), m, targetRel, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Strip the shared base prefix so public recipients only see paths relative to the share root
+	basePrefix := fsops.NormalizeRel(sh.RelPath)
+	visible := items[:0]
+	for _, it := range items {
+		if auth.CanRead(sh.access.Level(m, it.RelPath)) {
+			visible = append(visible, it)
+		}
+	}
+	items = visible
+	for i := range items {
+		if basePrefix != "" {
+			items[i].RelPath = strings.TrimPrefix(items[i].RelPath, basePrefix+"/")
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "sub": cleanSub})
+}
+
+// handlePublicShareRaw streams or 302-redirects shared files (supports 115 302 direct download!).
+func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	sh, m, code, msg := s.loadActiveShare(token)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if !s.isShareUnlocked(r, sh) {
+		writeError(w, http.StatusUnauthorized, "请先输入提取码")
+		return
+	}
+	download := r.URL.Query().Get("download") == "1"
+	forceProxy := r.URL.Query().Get("proxy") == "1"
+	if download && !sh.AllowDownload {
+		writeError(w, http.StatusForbidden, "此分享仅允许在线预览，禁止下载")
+		return
+	}
+
+	targetRel := s.shareTargetRel(sh, r.URL.Query().Get("sub"))
+	if !auth.CanRead(sh.access.Level(m, targetRel)) {
+		http.NotFound(w, r)
+		return
+	}
+	target, err := s.Storage.ResolveDownload(r.Context(), m, targetRel, r.UserAgent(), forceProxy)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.Storage.ServeDownload(w, r, target, download)
+}
+
+func (s *Server) handlePublicShareThumb(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	sh, m, code, _ := s.loadActiveShare(token)
+	if code != 0 || !s.isShareUnlocked(r, sh) {
+		http.NotFound(w, r)
+		return
+	}
+	if m.Kind != store.MountKindLocal && m.Kind != "" {
+		http.NotFound(w, r)
+		return
+	}
+	targetRel := s.shareTargetRel(sh, r.URL.Query().Get("sub"))
+	if !auth.CanRead(sh.access.Level(m, targetRel)) {
+		http.NotFound(w, r)
+		return
+	}
+	full, _, err := fsops.SafeJoin(m.Path, targetRel)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	kind, _, _, _ := fsops.ClassifyFile(filepath.Base(full), false)
+	tp, err := s.Preview.GetThumbnail(r.Context(), full, kind)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "image/jpeg")
+	http.ServeFile(w, r, tp)
+}

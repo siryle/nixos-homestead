@@ -1,0 +1,22 @@
+{
+  "version": "1.0.7",
+  "arch": "amd64",
+  "at": "2026-12-24T14:44:44.891Z",
+  "artifacts": [
+    {
+      "name": "harbordesk.exe",
+      "size": 23421952,
+      "sha256": "8a90c8eb0b95242672993ffe80ce8ad2f057caab3570637a47024893d202e111"
+    },
+    {
+      "name": "harbordesk-linux-amd64",
+      "size": 23138464,
+      "sha256": "80470ef076b950d201b55f48e591865292ef242e4d8f72ca0b518abb94e98b6b"
+    },
+    {
+      "name": "harbordesk-linux-amd64.tar.gz",
+      "size": 9296542,
+      "sha256": "a97a42666b866ef764cd5f9edb63063dd97697d14d9097d5466cee6d0e3d9f63"
+    }
+  ]
+}

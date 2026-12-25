@@ -1,0 +1,279 @@
+import { useEffect, useMemo, useState } from 'react';
+import { request } from '../api';
+import { renderMarkdownSafe } from '../lib/markdown';
+
+type ShareInfo = {
+  share: { name: string; isDir: boolean; allowDownload: boolean };
+  unlocked: boolean;
+  kind: string;
+};
+type SharedFile = {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  kind: string;
+};
+export function PublicShareView({ token }: { token: string }) {
+  const base = '/api/public/shares/' + encodeURIComponent(token);
+  const [info, setInfo] = useState<ShareInfo | null>(null);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [sub, setSub] = useState('');
+  const [items, setItems] = useState<SharedFile[]>([]);
+  const [preview, setPreview] = useState<SharedFile | null>(null);
+  const [text, setText] = useState('');
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    setLoading(true);
+    void request<ShareInfo>(base + '/', { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setInfo(data);
+        if (data.unlocked && !data.share.isDir)
+          setPreview({
+            name: data.share.name,
+            relPath: '',
+            isDir: false,
+            kind: data.kind,
+          });
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [base, revision]);
+  useEffect(() => {
+    if (!info?.unlocked || !info.share.isDir) return;
+    const controller = new AbortController();
+    setLoading(true);
+    void request<{ items: SharedFile[] }>(
+      base + '/list?' + new URLSearchParams({ sub }),
+      { signal: controller.signal },
+    )
+      .then((d) => {
+        if (!controller.signal.aborted) setItems(d.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [base, info, sub]);
+  const raw = (file: SharedFile, download = false) =>
+    base +
+    '/raw?' +
+    new URLSearchParams({
+      sub: file.relPath,
+      ...(download ? { download: '1' } : {}),
+    });
+  const isSharedMarkdown = Boolean(
+    preview && /\.(md|markdown|mdx)$/i.test(preview.name),
+  );
+  const renderedMarkdown = useMemo(
+    () => (isSharedMarkdown ? renderMarkdownSafe(text) : ''),
+    [isSharedMarkdown, text],
+  );
+  useEffect(() => {
+    if (
+      !preview ||
+      (preview.kind !== 'code' &&
+        !/\.(md|markdown|mdx|txt|json|ya?ml|conf|log)$/i.test(preview.name))
+    )
+      return;
+    const controller = new AbortController();
+    setText('正在读取…');
+    void fetch(raw(preview), { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('文件预览读取失败');
+        const limit = 4 * 1024 * 1024;
+        if (Number(response.headers.get('Content-Length')) > limit)
+          throw new Error('文件超过 4 MB，请下载后查看');
+        if (!response.body) throw new Error('浏览器不支持流式读取');
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > limit) {
+            await reader.cancel();
+            throw new Error('文件超过 4 MB，请下载后查看');
+          }
+          chunks.push(value);
+        }
+        return new Blob(chunks as BlobPart[]).text();
+      })
+      .then((value) => {
+        if (!controller.signal.aborted) setText(value);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message);
+      });
+    return () => controller.abort();
+  }, [preview]);
+  return (
+    <main className="min-h-screen bg-[var(--bg)] text-[var(--fg)] p-6">
+      <div className="max-w-4xl mx-auto space-y-5">
+        <header className="border-b border-[var(--border)] pb-4">
+          <div className="text-xs text-[var(--fg-2)]">
+            HarborDesk · 文件分享
+          </div>
+          <h1 className="text-xl font-semibold">
+            {info?.share.name || '外链分享'}
+          </h1>
+        </header>
+        {loading && <p role="status">正在加载…</p>}
+        {error && (
+          <p role="alert" className="text-sm text-[var(--danger)]">
+            {error}
+          </p>
+        )}
+        {info && !info.unlocked && (
+          <form
+            className="flex gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setError('');
+              void request(base + '/unlock', {
+                method: 'POST',
+                body: JSON.stringify({ password: code }),
+              })
+                .then(() => setRevision((n) => n + 1))
+                .catch((e) => setError(e.message));
+            }}
+          >
+            <input
+              type="password"
+              aria-label="提取码"
+              placeholder="输入提取码"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              className="border border-[var(--border)] rounded-lg px-3 py-2 bg-[var(--surface)]"
+            />
+            <button className="px-4 rounded-lg bg-[var(--accent)] text-white">
+              打开分享
+            </button>
+          </form>
+        )}
+        {info?.unlocked && (
+          <>
+            {info.share.isDir && (
+              <>
+                <nav className="flex flex-wrap gap-3 text-sm">
+                  <button
+                    onClick={() => {
+                      setSub('');
+                      setPreview(null);
+                    }}
+                  >
+                    根目录
+                  </button>
+                  {sub
+                    .split('/')
+                    .filter(Boolean)
+                    .map((part, i, parts) => (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          setSub(parts.slice(0, i + 1).join('/'));
+                          setPreview(null);
+                        }}
+                      >
+                        / {part}
+                      </button>
+                    ))}
+                </nav>
+                <div className="border border-[var(--border)] rounded-xl bg-[var(--surface)]">
+                  {items.map((file) => (
+                    <div
+                      key={file.relPath}
+                      className="p-3 flex justify-between border-b last:border-b-0 border-[var(--border)] text-sm"
+                    >
+                      <button
+                        onClick={() => {
+                          setError('');
+                          if (file.isDir) {
+                            setSub(file.relPath);
+                            setPreview(null);
+                          } else setPreview(file);
+                        }}
+                      >
+                        {file.isDir ? '📁' : '📄'} {file.name}
+                      </button>
+                      {!file.isDir && info.share.allowDownload && (
+                        <a href={raw(file, true)}>下载</a>
+                      )}
+                    </div>
+                  ))}
+                  {!items.length && !loading && (
+                    <p className="p-6 text-sm">此目录为空</p>
+                  )}
+                </div>
+              </>
+            )}
+            {preview && (
+              <section className="space-y-3">
+                <div className="flex justify-between text-sm">
+                  <span>{preview.name}</span>
+                  {info.share.allowDownload && (
+                    <a href={raw(preview, true)}>下载文件</a>
+                  )}
+                </div>
+                {preview.kind === 'image' ? (
+                  <img
+                    src={raw(preview)}
+                    alt={preview.name}
+                    className="max-h-[70vh] mx-auto"
+                  />
+                ) : preview.kind === 'video' ? (
+                  <video
+                    controls
+                    src={raw(preview)}
+                    className="w-full max-h-[70vh]"
+                  />
+                ) : preview.kind === 'pdf' ? (
+                  <iframe
+                    src={raw(preview)}
+                    title={preview.name}
+                    className="w-full h-[75vh] border-0 bg-white"
+                  />
+                ) : preview.kind === 'audio' ? (
+                  <audio controls src={raw(preview)} />
+                ) : preview.kind === 'code' ||
+                  /\.(md|markdown|mdx|txt|json|ya?ml|conf|log)$/i.test(
+                    preview.name,
+                  ) ? (
+                  isSharedMarkdown ? (
+                    <article
+                      className="markdown-body rounded-xl bg-[var(--surface)] p-6"
+                      dangerouslySetInnerHTML={{
+                        __html: renderedMarkdown,
+                      }}
+                    />
+                  ) : (
+                    <pre className="bg-[var(--code-bg)] text-slate-200 p-4 rounded-[14px] text-sm overflow-auto whitespace-pre-wrap">
+                      {text}
+                    </pre>
+                  )
+                ) : (
+                  <p className="text-sm text-[var(--fg-2)]">
+                    此文件格式请下载后查看。
+                  </p>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

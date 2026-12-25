@@ -1,0 +1,16 @@
+{
+  "kind": "real-Linux-SMB-WebDAV",
+  "at": "2026-12-24T08:26:09.302Z",
+  "checks": [
+    {
+      "name": "Real SMB to local copy publishes matching bytes with POSIX mode 0644",
+      "status": "passed"
+    },
+    {
+      "name": "Real WebDAV PUT/overwrite preserves 0640 and cross-disk MOVE preserves bytes and mode",
+      "status": "passed",
+      "sourceDevice": "2065",
+      "destinationDevice": "2081"
+    }
+  ]
+}

@@ -1,0 +1,890 @@
+//go:build linux
+
+package syshelper
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func (s *Service) storageStatePath() string {
+	return filepath.Join(s.cfg.StateDir, StorageStateRel)
+}
+
+func (s *Service) loadStorageState() (StorageState, error) {
+	raw, err := os.ReadFile(s.storageStatePath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return StorageState{Version: 1, Mounts: []ManagedMount{}, MergerFSPools: []MergerFSPool{}}, nil
+		}
+		return StorageState{}, fmt.Errorf("读取存储状态文件 %s 失败: %w", s.storageStatePath(), err)
+	}
+	var st StorageState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return StorageState{}, fmt.Errorf("解析存储状态文件 %s 失败: %w", s.storageStatePath(), err)
+	}
+	if st.Mounts == nil {
+		st.Mounts = []ManagedMount{}
+	}
+	if st.MergerFSPools == nil {
+		st.MergerFSPools = []MergerFSPool{}
+	}
+	return st, nil
+}
+
+func (s *Service) saveStorageState(st StorageState) error {
+	st.Version = 1
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.storageStatePath(), append(b, '\n'), 0o640)
+}
+
+func (s *Service) activeMounts() []MountEntry {
+	var entries []MountEntry
+	if out, err := runTool(context.Background(), 5*time.Second, "findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE"); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) >= 3 {
+				entries = append(entries, MountEntry{
+					Source: fields[0],
+					Target: fields[1],
+					FSType: fields[2],
+				})
+			}
+		}
+	}
+	if raw, err := os.ReadFile("/proc/swaps"); err == nil {
+		lines := strings.Split(string(raw), "\n")
+		for _, line := range lines[min(1, len(lines)):] {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) >= 1 && strings.HasPrefix(fields[0], "/dev/") {
+				entries = append(entries, MountEntry{Source: fields[0], Target: "[SWAP]", FSType: "swap"})
+			}
+		}
+	}
+	return entries
+}
+
+type lsblkOutput struct {
+	BlockDevices []lsblkNode `json:"blockdevices"`
+}
+
+type lsblkNode struct {
+	Name        string      `json:"name"`
+	Path        string      `json:"path"`
+	Type        string      `json:"type"`
+	Size        uint64      `json:"size"`
+	Model       string      `json:"model"`
+	Serial      string      `json:"serial"`
+	Rota        bool        `json:"rota"`
+	FSType      string      `json:"fstype"`
+	Label       string      `json:"label"`
+	UUID        string      `json:"uuid"`
+	MountPoints []string    `json:"mountpoints"`
+	Children    []lsblkNode `json:"children"`
+}
+
+func (s *Service) listBlockDevices(ctx context.Context) ([]lsblkNode, error) {
+	out, err := runTool(ctx, 8*time.Second, "lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,FSTYPE,LABEL,UUID,MOUNTPOINTS")
+	if err != nil {
+		return nil, err
+	}
+	var parsed lsblkOutput
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.BlockDevices, nil
+}
+
+func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
+	ov := DiskOverview{
+		Disks:           []DiskDevice{},
+		ManagedMounts:   []ManagedMount{},
+		MergerFSPools:   []MergerFSPool{},
+		SmartctlReady:   findTool("smartctl") != "",
+		FormatReady:     findTool("mkfs.ext4") != "" && findTool("mkfs.xfs") != "" && (findTool("sgdisk") != "" || findTool("sfdisk") != ""),
+		MergerFSReady:   findTool("mergerfs") != "",
+		HelperConnected: true,
+		SupportedFS:     []string{"ext4", "xfs"},
+	}
+	nodes, err := s.listBlockDevices(ctx)
+	if err != nil {
+		return ov, err
+	}
+	mounts := s.activeMounts()
+	protected := ProtectedDisksFromMounts(mounts, s.cfg.ExtraProtect)
+	st, err := s.loadStorageState()
+	if err != nil {
+		return ov, err
+	}
+	managedByUUID := map[string]ManagedMount{}
+	mountedByTarget := map[string]bool{}
+	for _, m := range mounts {
+		mountedByTarget[m.Target] = true
+	}
+	for i := range st.Mounts {
+		mm := st.Mounts[i]
+		mm.Mounted = mountedByTarget[mm.MountPoint]
+		if mm.Mounted {
+			var fsStat syscall.Statfs_t
+			if err := syscall.Statfs(mm.MountPoint, &fsStat); err == nil {
+				mm.TotalBytes = fsStat.Blocks * uint64(fsStat.Bsize)
+				mm.UsedBytes = (fsStat.Blocks - fsStat.Bfree) * uint64(fsStat.Bsize)
+			}
+		}
+		managedByUUID[mm.DeviceUUID] = mm
+		ov.ManagedMounts = append(ov.ManagedMounts, mm)
+	}
+	for i := range st.MergerFSPools {
+		pool := st.MergerFSPools[i]
+		pool.Mounted = mountedByTarget[pool.MountPoint]
+		if pool.Mounted {
+			var fsStat syscall.Statfs_t
+			if err := syscall.Statfs(pool.MountPoint, &fsStat); err == nil {
+				pool.TotalBytes = fsStat.Blocks * uint64(fsStat.Bsize)
+				pool.UsedBytes = (fsStat.Blocks - fsStat.Bfree) * uint64(fsStat.Bsize)
+			}
+		}
+		ov.MergerFSPools = append(ov.MergerFSPools, pool)
+	}
+
+	for _, n := range nodes {
+		if n.Type != "disk" {
+			continue
+		}
+		if strings.HasPrefix(n.Name, "loop") || strings.HasPrefix(n.Name, "ram") || strings.HasPrefix(n.Name, "zram") {
+			continue
+		}
+		kind := "HDD"
+		if strings.HasPrefix(n.Name, "nvme") {
+			kind = "NVMe"
+		} else if !n.Rota {
+			kind = "SSD"
+		}
+		dev := DiskDevice{
+			Name:       n.Name,
+			Path:       n.Path,
+			Model:      strings.TrimSpace(n.Model),
+			Serial:     strings.TrimSpace(n.Serial),
+			Kind:       kind,
+			SizeBytes:  n.Size,
+			Partitions: []DiskPartition{},
+		}
+		if reason, ok := protected[n.Name]; ok {
+			dev.Protected = true
+			dev.ProtectReason = reason
+		}
+		anyMounted := false
+		for _, ch := range n.Children {
+			mp := primaryMountPoint(ch.MountPoints)
+			anyMounted = anyMounted || mp != ""
+			mm, isManaged := managedByUUID[ch.UUID]
+			part := DiskPartition{
+				Name:       ch.Name,
+				Path:       ch.Path,
+				SizeBytes:  ch.Size,
+				FSType:     ch.FSType,
+				Label:      ch.Label,
+				UUID:       ch.UUID,
+				MountPoint: mp,
+				Managed:    isManaged,
+				Protected:  dev.Protected,
+				ProtectWhy: dev.ProtectReason,
+			}
+			if isManaged {
+				dev.ManagedMountIDs = append(dev.ManagedMountIDs, mm.ID)
+			}
+			dev.Partitions = append(dev.Partitions, part)
+		}
+		if !dev.Protected && !anyMounted && len(dev.ManagedMountIDs) == 0 {
+			dev.Idle = true
+		}
+		ov.Disks = append(ov.Disks, dev)
+	}
+	// Bound concurrent smartctl probes with a shorter per-disk timeout so >5 disks
+	// won't exceed the client's 25s RPC timeout.
+	if ov.SmartctlReady && len(ov.Disks) > 0 {
+		const maxConcurrentSmart = 4
+		sem := make(chan struct{}, maxConcurrentSmart)
+		var wg sync.WaitGroup
+		for i := range ov.Disks {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				smart, _ := s.diskSMARTWithTimeout(ctx, ov.Disks[idx].Path, 3*time.Second)
+				ov.Disks[idx].TempC = smart.TempC
+				ov.Disks[idx].Health = smart.Health
+				ov.Disks[idx].PowerOnHours = smart.PowerOnHours
+				ov.Disks[idx].PercentUsed = smart.PercentUsed
+				ov.Disks[idx].Standby = smart.Standby
+			}(i)
+		}
+		wg.Wait()
+	}
+	return ov, nil
+}
+
+func (s *Service) diskSMART(ctx context.Context, device string) (SMARTDetail, error) {
+	return s.diskSMARTWithTimeout(ctx, device, 5*time.Second)
+}
+
+func (s *Service) diskSMARTWithTimeout(ctx context.Context, device string, timeout time.Duration) (SMARTDetail, error) {
+	if err := ValidateBlockDevicePath(device); err != nil {
+		return SMARTDetail{Device: device, Error: err.Error()}, err
+	}
+	bin := findTool("smartctl")
+	if bin == "" {
+		return SMARTDetail{Device: device, Error: "未安装 smartmontools"}, nil
+	}
+	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(subCtx, bin, "-j", "-n", "standby", "-a", device)
+	out, err := cmd.Output()
+	exitCode := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		}
+	}
+	return ParseSmartctlFull(device, out, exitCode), nil
+}
+
+func (s *Service) diskSelfTest(ctx context.Context, req DiskSelfTestRequest) (map[string]any, error) {
+	if err := ValidateBlockDevicePath(req.Device); err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "short" && mode != "long" {
+		return nil, fmt.Errorf("自检模式仅支持 short 或 long")
+	}
+	out, err := runTool(ctx, 10*time.Second, "smartctl", "-t", mode, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"device": req.Device, "mode": mode, "output": strings.TrimSpace(string(out))}, nil
+}
+
+func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) (lsblkNode, error) {
+	if err := ValidateBlockDevicePath(device); err != nil {
+		return lsblkNode{}, err
+	}
+	nodes, err := s.listBlockDevices(ctx)
+	if err != nil {
+		return lsblkNode{}, err
+	}
+	var target *lsblkNode
+	for i := range nodes {
+		if nodes[i].Path == device && nodes[i].Type == "disk" {
+			target = &nodes[i]
+			break
+		}
+	}
+	if target == nil {
+		return lsblkNode{}, fmt.Errorf("未找到物理磁盘 %s", device)
+	}
+	protected := ProtectedDisksFromMounts(s.activeMounts(), s.cfg.ExtraProtect)
+	if reason, ok := protected[target.Name]; ok {
+		return lsblkNode{}, fmt.Errorf("硬保护拦截：%s 属于受保护磁盘（%s），禁止分区或格式化", device, reason)
+	}
+	for _, m := range target.MountPoints {
+		if m != "" {
+			return lsblkNode{}, fmt.Errorf("磁盘 %s 存在活跃挂载 %s，禁止初始化", device, m)
+		}
+	}
+	for _, ch := range target.Children {
+		for _, m := range ch.MountPoints {
+			if m != "" {
+				return lsblkNode{}, fmt.Errorf("分区 %s 当前挂载在 %s，请先安全卸载", ch.Path, m)
+			}
+		}
+	}
+	return *target, nil
+}
+
+func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error) {
+	if err := ValidateFSType(req.FSType); err != nil {
+		return nil, err
+	}
+	if err := ValidateFSLabel(req.Label); err != nil {
+		return nil, err
+	}
+	if err := ValidateMountPoint(req.MountPoint); err != nil {
+		return nil, err
+	}
+	target, err := s.validateTargetDiskForInit(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	fsType := strings.ToLower(strings.TrimSpace(req.FSType))
+	mp := filepath.Clean(strings.TrimSpace(req.MountPoint))
+	partPath := target.Path + "1"
+	if strings.HasPrefix(target.Name, "nvme") || strings.HasPrefix(target.Name, "mmcblk") {
+		partPath = target.Path + "p1"
+	}
+	plan := DiskInitPlan{
+		Device:     target.Path,
+		Model:      strings.TrimSpace(target.Model),
+		Serial:     strings.TrimSpace(target.Serial),
+		SizeBytes:  target.Size,
+		FSType:     fsType,
+		Label:      strings.TrimSpace(req.Label),
+		MountPoint: mp,
+		Steps: []string{
+			fmt.Sprintf("清除 %s 现有分区表并创建单一 GPT 分区", target.Path),
+			fmt.Sprintf("使用 %s 格式化 %s", fsType, partPath),
+			fmt.Sprintf("读取新分区 UUID 并写入 %s", s.storageStatePath()),
+			fmt.Sprintf("挂载到 %s（nofail,noatime）", mp),
+		},
+	}
+	if len(target.Children) > 0 {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf("检测到 %d 个现有分区，初始化将永久擦除其全部数据！", len(target.Children)))
+	}
+	if req.DryRun {
+		return plan, nil
+	}
+	if strings.TrimSpace(req.ConfirmName) != target.Path {
+		return nil, fmt.Errorf("二次确认失败：请准确输入设备路径 %s", target.Path)
+	}
+	st, err := s.loadStorageState()
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range st.Mounts {
+		if existing.MountPoint == mp {
+			return nil, fmt.Errorf("挂载点 %s 已被 %s 占用", mp, existing.Name)
+		}
+	}
+	for _, pool := range st.MergerFSPools {
+		if pool.MountPoint == mp {
+			return nil, fmt.Errorf("挂载点 %s 已被 mergerfs 联合池 %s 占用", mp, pool.Name)
+		}
+	}
+	for _, m := range s.activeMounts() {
+		if m.Target == mp {
+			return nil, fmt.Errorf("挂载点 %s 当前已被活跃挂载（%s）占用", mp, m.Source)
+		}
+	}
+
+	var logBuf strings.Builder
+	// 1. Partition with GPT (prefer sgdisk, fallback to sfdisk).
+	if findTool("sgdisk") != "" {
+		out, err := runTool(ctx, 20*time.Second, "sgdisk", "-Z", "-o", "-n", "1:0:0", "-t", "1:8300", target.Path)
+		logBuf.Write(out)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		cmd := exec.CommandContext(subCtx, findTool("sfdisk"), "--wipe", "always", target.Path)
+		cmd.Stdin = strings.NewReader("label: gpt\n, , linux\n")
+		out, err := cmd.CombinedOutput()
+		cancel()
+		logBuf.Write(out)
+		if err != nil {
+			return nil, fmt.Errorf("sfdisk 分区失败: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	_, _ = runTool(ctx, 10*time.Second, "udevadm", "settle", "--timeout=5")
+	time.Sleep(800 * time.Millisecond)
+
+	// 2. Format as ext4 or xfs.
+	var mkfsArgs []string
+	if fsType == "ext4" {
+		mkfsArgs = []string{"-F"}
+		if plan.Label != "" {
+			mkfsArgs = append(mkfsArgs, "-L", plan.Label)
+		}
+		mkfsArgs = append(mkfsArgs, partPath)
+	} else {
+		mkfsArgs = []string{"-f"}
+		if plan.Label != "" {
+			mkfsArgs = append(mkfsArgs, "-L", plan.Label)
+		}
+		mkfsArgs = append(mkfsArgs, partPath)
+	}
+	out, err := runTool(ctx, 5*time.Minute, "mkfs."+fsType, mkfsArgs...)
+	logBuf.Write(out)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = runTool(ctx, 10*time.Second, "udevadm", "settle", "--timeout=5")
+
+	// 3. Read UUID via blkid.
+	uuidOut, err := runTool(ctx, 5*time.Second, "blkid", "-s", "UUID", "-o", "value", partPath)
+	if err != nil {
+		return nil, fmt.Errorf("获取分区 UUID 失败: %w", err)
+	}
+	uuid := strings.TrimSpace(string(uuidOut))
+	if uuid == "" {
+		return nil, fmt.Errorf("分区 %s 未返回有效 UUID", partPath)
+	}
+
+	// 4. Create mountpoint and mount via PID 1 systemd-mount so the mount is
+	// visible on the host namespace even when harbordesk-syshelper runs under
+	// ProtectSystem=strict (slave mount namespace).
+	if err := os.MkdirAll(mp, 0o775); err != nil {
+		return nil, fmt.Errorf("创建挂载目录失败: %w", err)
+	}
+	if err := s.mountFS(ctx, fsType, uuid, partPath, mp, true); err != nil {
+		return nil, err
+	}
+	// Make the freshly formatted pool root writable by the configured NAS admin/group.
+	if s.cfg.SocketGroup != "" {
+		if u, err := user.Lookup(s.cfg.SocketGroup); err == nil {
+			uid, uErr := strconv.Atoi(u.Uid)
+			gid, gErr := strconv.Atoi(u.Gid)
+			if uErr == nil && gErr == nil {
+				if err := os.Chown(mp, uid, gid); err != nil {
+					log.Printf("[syshelper] warning: chown %s -> %d:%d failed: %v", mp, uid, gid, err)
+				}
+			}
+		} else if grp, err := user.LookupGroup(s.cfg.SocketGroup); err == nil {
+			if gid, err := strconv.Atoi(grp.Gid); err == nil {
+				if err := os.Chown(mp, 0, gid); err != nil {
+					log.Printf("[syshelper] warning: chown %s -> 0:%d failed: %v", mp, gid, err)
+				}
+			}
+		} else {
+			log.Printf("[syshelper] warning: user/group %q not found for chown %s", s.cfg.SocketGroup, mp)
+		}
+	}
+	if err := os.Chmod(mp, 0o775); err != nil {
+		log.Printf("[syshelper] warning: chmod %s -> 0775 failed: %v", mp, err)
+	}
+
+	name := filepath.Base(mp)
+	mm := ManagedMount{
+		ID:         "pool-" + name + "-" + fmt.Sprintf("%d", time.Now().Unix()),
+		Name:       name,
+		DeviceUUID: uuid,
+		PartPath:   partPath,
+		DiskName:   target.Name,
+		FSType:     fsType,
+		Label:      plan.Label,
+		MountPoint: mp,
+		Options:    "noatime,nofail",
+		Mounted:    true,
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+	st.Mounts = append(st.Mounts, mm)
+	if err := s.saveStorageState(st); err != nil {
+		log.Printf("[syshelper] error: saveStorageState failed after diskInit(%s): %v; rolling back mount %s", target.Path, err, mp)
+		if rbErr := s.umountFS(ctx, mp); rbErr != nil {
+			log.Printf("[syshelper] error: rollback unmount %s failed: %v", mp, rbErr)
+			return nil, fmt.Errorf("保存存储状态失败（且回滚卸载 %s 失败: %v）: %w", mp, rbErr, err)
+		}
+		return nil, fmt.Errorf("保存存储状态失败（已回滚卸载 %s）: %w", mp, err)
+	}
+	return DiskInitResult{Mount: mm, Output: strings.TrimSpace(logBuf.String())}, nil
+}
+
+func (s *Service) mountFS(ctx context.Context, fsType, uuid, fallbackPart, mp string, useSystemd bool) error {
+	if useSystemd && findTool("systemd-mount") != "" {
+		src := "/dev/disk/by-uuid/" + uuid
+		if _, err := os.Stat(src); err != nil && fallbackPart != "" {
+			src = fallbackPart
+		}
+		_, err := runTool(ctx, 20*time.Second, "systemd-mount", "--no-ask-password", "--options=noatime,nofail", "--type="+fsType, src, mp)
+		return err
+	}
+	_, err := runTool(ctx, 15*time.Second, "mount", "-t", fsType, "-o", "noatime,nofail", "UUID="+uuid, mp)
+	return err
+}
+
+func (s *Service) umountFS(ctx context.Context, mp string) error {
+	if findTool("systemd-mount") != "" {
+		_, err := runTool(ctx, 20*time.Second, "systemd-mount", "--umount", mp)
+		return err
+	}
+	_, err := runTool(ctx, 15*time.Second, "umount", mp)
+	return err
+}
+
+func (s *Service) diskMountByID(ctx context.Context, id string) (ManagedMount, error) {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return ManagedMount{}, err
+	}
+	for i := range st.Mounts {
+		if st.Mounts[i].ID == id {
+			mm := st.Mounts[i]
+			if err := os.MkdirAll(mm.MountPoint, 0o775); err != nil {
+				return mm, err
+			}
+			if err := s.mountFS(ctx, mm.FSType, mm.DeviceUUID, mm.PartPath, mm.MountPoint, true); err != nil {
+				return mm, err
+			}
+			mm.Mounted = true
+			return mm, nil
+		}
+	}
+	return ManagedMount{}, fmt.Errorf("未找到托管挂载记录 %q", id)
+}
+
+func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[string]any, error) {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i := range st.Mounts {
+		if st.Mounts[i].ID == req.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("未找到托管挂载记录 %q", req.ID)
+	}
+	mm := st.Mounts[idx]
+	mountedTargets := map[string]bool{}
+	for _, m := range s.activeMounts() {
+		mountedTargets[m.Target] = true
+	}
+	for _, pool := range st.MergerFSPools {
+		if !mountedTargets[pool.MountPoint] {
+			continue
+		}
+		for _, br := range pool.Branches {
+			if br == mm.MountPoint || strings.HasPrefix(br, mm.MountPoint+"/") {
+				return nil, fmt.Errorf("请先卸载引用了 %s 的 mergerfs 联合池 %s", mm.MountPoint, pool.MountPoint)
+			}
+		}
+	}
+	if err := s.umountFS(ctx, mm.MountPoint); err != nil {
+		return nil, err
+	}
+	if req.Remove {
+		st.Mounts = append(st.Mounts[:idx], st.Mounts[idx+1:]...)
+		if err := s.saveStorageState(st); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"id": req.ID, "unmounted": true, "removed": req.Remove}, nil
+}
+
+// MountAll mounts every managed UUID entry recorded in storage.json (for boot unit).
+func (s *Service) MountAll(ctx context.Context) error {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return err
+	}
+	mounted := map[string]bool{}
+	for _, m := range s.activeMounts() {
+		mounted[m.Target] = true
+	}
+	var errs []string
+	for _, mm := range st.Mounts {
+		if err := ValidateFSType(mm.FSType); err != nil {
+			errs = append(errs, mm.Name+": "+err.Error())
+			continue
+		}
+		if err := ValidateMountPoint(mm.MountPoint); err != nil {
+			errs = append(errs, mm.Name+": "+err.Error())
+			continue
+		}
+		if mounted[mm.MountPoint] {
+			continue
+		}
+		if err := os.MkdirAll(mm.MountPoint, 0o775); err != nil {
+			errs = append(errs, mm.Name+": "+err.Error())
+			continue
+		}
+		if err := s.mountFS(ctx, mm.FSType, mm.DeviceUUID, mm.PartPath, mm.MountPoint, false); err != nil {
+			errs = append(errs, mm.Name+": "+err.Error())
+		} else {
+			mounted[mm.MountPoint] = true
+		}
+	}
+	for _, pool := range st.MergerFSPools {
+		if err := ValidateMountPoint(pool.MountPoint); err != nil {
+			errs = append(errs, pool.Name+": "+err.Error())
+			continue
+		}
+		if mounted[pool.MountPoint] {
+			continue
+		}
+		if err := s.mountMergerFS(ctx, pool); err != nil {
+			errs = append(errs, pool.Name+": "+err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("部分托管挂载失败: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func mergerfsUnitName(poolName string) string {
+	return "harbordesk-mergerfs-" + poolName + ".service"
+}
+
+func (s *Service) isTargetMounted(mp string) bool {
+	for _, m := range s.activeMounts() {
+		if m.Target == mp {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) mountMergerFS(ctx context.Context, pool MergerFSPool) error {
+	bin := findTool("mergerfs")
+	if bin == "" {
+		return fmt.Errorf("缺少系统工具: mergerfs（请在 NixOS 模块中启用 mergerfs）")
+	}
+	branches, err := ValidateMergerFSBranches(pool.Branches, pool.MountPoint)
+	if err != nil {
+		return err
+	}
+	for _, br := range branches {
+		info, err := os.Stat(br)
+		if err != nil {
+			return fmt.Errorf("分支目录 %s 不存在: %w", br, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("分支路径 %s 不是目录", br)
+		}
+	}
+	if err := os.MkdirAll(pool.MountPoint, 0o775); err != nil {
+		return fmt.Errorf("创建 mergerfs 挂载目录失败: %w", err)
+	}
+	opts := BuildMergerFSOptions(pool.Name, pool.CreatePolicy, pool.MinFreeSpace)
+	src := strings.Join(branches, ":")
+	unit := mergerfsUnitName(pool.Name)
+
+	// Launch mergerfs as a transient PID 1 unit in foreground mode (-f) so the FUSE
+	// mount lives in the host mount namespace even when harbordesk-syshelper runs
+	// under ProtectSystem=strict, and survives service restarts cleanly.
+	if findTool("systemd-run") != "" {
+		_, _ = runTool(ctx, 10*time.Second, "systemctl", "reset-failed", unit)
+		if _, err := runTool(ctx, 20*time.Second, "systemd-run",
+			"--unit="+unit,
+			"--description=HarborDesk mergerfs pool "+pool.Name,
+			"--property=Type=simple",
+			"--property=Restart=no",
+			"--property=KillMode=mixed",
+			"--", bin, "-f", "-o", opts, src, pool.MountPoint,
+		); err != nil {
+			return err
+		}
+	} else {
+		if _, err := runTool(ctx, 20*time.Second, "mergerfs", "-o", opts, src, pool.MountPoint); err != nil {
+			return err
+		}
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.isTargetMounted(pool.MountPoint) {
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	detail := ""
+	if out, err := runTool(ctx, 5*time.Second, "journalctl", "-u", unit, "-n", "10", "--no-pager"); err == nil {
+		detail = strings.TrimSpace(string(out))
+	}
+	if detail != "" {
+		return fmt.Errorf("mergerfs 挂载 %s 超时未就绪: %s", pool.MountPoint, detail)
+	}
+	return fmt.Errorf("mergerfs 挂载 %s 超时未就绪", pool.MountPoint)
+}
+
+func (s *Service) umountMergerFS(ctx context.Context, pool MergerFSPool) error {
+	unit := mergerfsUnitName(pool.Name)
+	var firstErr error
+	if s.isTargetMounted(pool.MountPoint) {
+		if err := s.umountFS(ctx, pool.MountPoint); err != nil {
+			firstErr = err
+			if findTool("fusermount3") != "" {
+				if _, err2 := runTool(ctx, 10*time.Second, "fusermount3", "-u", pool.MountPoint); err2 == nil {
+					firstErr = nil
+				}
+			}
+		}
+	}
+	if findTool("systemctl") != "" {
+		_, _ = runTool(ctx, 10*time.Second, "systemctl", "stop", unit)
+		_, _ = runTool(ctx, 5*time.Second, "systemctl", "reset-failed", unit)
+	}
+	if firstErr != nil && s.isTargetMounted(pool.MountPoint) {
+		return firstErr
+	}
+	return nil
+}
+
+func (s *Service) mergerfsSave(ctx context.Context, req MergerFSSaveRequest) (MergerFSPool, error) {
+	if err := ValidateMountPoint(req.MountPoint); err != nil {
+		return MergerFSPool{}, err
+	}
+	if err := ValidateMergerFSPolicy(req.CreatePolicy); err != nil {
+		return MergerFSPool{}, err
+	}
+	if err := ValidateMergerFSMinFree(req.MinFreeSpace); err != nil {
+		return MergerFSPool{}, err
+	}
+	mp := filepath.Clean(strings.TrimSpace(req.MountPoint))
+	branches, err := ValidateMergerFSBranches(req.Branches, mp)
+	if err != nil {
+		return MergerFSPool{}, err
+	}
+	for _, br := range branches {
+		info, err := os.Stat(br)
+		if err != nil {
+			return MergerFSPool{}, fmt.Errorf("分支目录 %s 不存在", br)
+		}
+		if !info.IsDir() {
+			return MergerFSPool{}, fmt.Errorf("分支路径 %s 不是目录", br)
+		}
+	}
+
+	st, err := s.loadStorageState()
+	if err != nil {
+		return MergerFSPool{}, err
+	}
+	for _, mm := range st.Mounts {
+		if mm.MountPoint == mp {
+			return MergerFSPool{}, fmt.Errorf("挂载点 %s 已被单盘挂载 %s 占用", mp, mm.Name)
+		}
+	}
+
+	idx := -1
+	for i := range st.MergerFSPools {
+		if req.ID != "" && st.MergerFSPools[i].ID == req.ID {
+			idx = i
+			continue
+		}
+		if st.MergerFSPools[i].MountPoint == mp {
+			return MergerFSPool{}, fmt.Errorf("挂载点 %s 已被其他 mergerfs 池占用", mp)
+		}
+	}
+
+	name := filepath.Base(mp)
+	policy := NormalizeMergerFSPolicy(req.CreatePolicy)
+	minFree := NormalizeMergerFSMinFree(req.MinFreeSpace)
+	opts := BuildMergerFSOptions(name, policy, minFree)
+
+	pool := MergerFSPool{
+		ID:           req.ID,
+		Name:         name,
+		Branches:     branches,
+		MountPoint:   mp,
+		CreatePolicy: policy,
+		MinFreeSpace: minFree,
+		Options:      opts,
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	wasMounted := false
+	var prevPool MergerFSPool
+	if idx >= 0 {
+		prevPool = st.MergerFSPools[idx]
+		pool.CreatedAt = prevPool.CreatedAt
+		wasMounted = s.isTargetMounted(prevPool.MountPoint)
+		if wasMounted {
+			if err := s.umountMergerFS(ctx, prevPool); err != nil {
+				return MergerFSPool{}, fmt.Errorf("更新前卸载旧池失败: %w", err)
+			}
+		}
+	} else {
+		pool.ID = "mergerfs-" + name + "-" + fmt.Sprintf("%d", time.Now().Unix())
+	}
+
+	shouldMount := req.MountNow || wasMounted
+	if shouldMount {
+		if err := s.mountMergerFS(ctx, pool); err != nil {
+			if wasMounted {
+				if rbErr := s.mountMergerFS(ctx, prevPool); rbErr != nil {
+					log.Printf("[syshelper] error: rollback remount mergerfs %s failed: %v", prevPool.MountPoint, rbErr)
+					return MergerFSPool{}, fmt.Errorf("%w（且回滚旧池 %s 失败: %v）", err, prevPool.MountPoint, rbErr)
+				}
+			}
+			return MergerFSPool{}, err
+		}
+		pool.Mounted = true
+	}
+
+	if idx >= 0 {
+		st.MergerFSPools[idx] = pool
+	} else {
+		st.MergerFSPools = append(st.MergerFSPools, pool)
+	}
+	if err := s.saveStorageState(st); err != nil {
+		log.Printf("[syshelper] error: saveStorageState failed for mergerfs %s: %v", pool.MountPoint, err)
+		if shouldMount {
+			if rbErr := s.umountMergerFS(ctx, pool); rbErr != nil {
+				log.Printf("[syshelper] error: rollback unmount mergerfs %s failed: %v", pool.MountPoint, rbErr)
+			}
+			if wasMounted {
+				if rbErr := s.mountMergerFS(ctx, prevPool); rbErr != nil {
+					log.Printf("[syshelper] error: rollback remount previous mergerfs %s failed: %v", prevPool.MountPoint, rbErr)
+				}
+			}
+		}
+		return MergerFSPool{}, fmt.Errorf("保存 mergerfs 状态失败: %w", err)
+	}
+	return pool, nil
+}
+
+func (s *Service) mergerfsMountByID(ctx context.Context, id string) (MergerFSPool, error) {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return MergerFSPool{}, err
+	}
+	for i := range st.MergerFSPools {
+		if st.MergerFSPools[i].ID == id {
+			pool := st.MergerFSPools[i]
+			if !s.isTargetMounted(pool.MountPoint) {
+				if err := s.mountMergerFS(ctx, pool); err != nil {
+					return pool, err
+				}
+			}
+			pool.Mounted = true
+			return pool, nil
+		}
+	}
+	return MergerFSPool{}, fmt.Errorf("未找到 mergerfs 联合池 %q", id)
+}
+
+func (s *Service) mergerfsUnmount(ctx context.Context, req MergerFSUnmountRequest) (map[string]any, error) {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i := range st.MergerFSPools {
+		if st.MergerFSPools[i].ID == req.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fmt.Errorf("未找到 mergerfs 联合池 %q", req.ID)
+	}
+	pool := st.MergerFSPools[idx]
+	if err := s.umountMergerFS(ctx, pool); err != nil {
+		return nil, err
+	}
+	if req.Remove {
+		st.MergerFSPools = append(st.MergerFSPools[:idx], st.MergerFSPools[idx+1:]...)
+		if err := s.saveStorageState(st); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"id": req.ID, "unmounted": true, "removed": req.Remove}, nil
+}

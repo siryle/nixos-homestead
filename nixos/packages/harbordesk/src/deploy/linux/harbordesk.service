@@ -1,0 +1,45 @@
+[Unit]
+Description=HarborDesk NAS workbench
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=harbordesk
+Group=harbordesk
+SupplementaryGroups=docker
+WorkingDirectory=/var/lib/harbordesk
+StateDirectory=harbordesk
+StateDirectoryMode=0750
+Environment=HOME=/var/lib/harbordesk
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/harbordesk/harbordesk.env
+ExecStart=/usr/local/bin/harbordesk
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+# Do NOT enable PrivateDevices=true: local terminal PTY needs /dev/ptmx and /dev/pts/*.
+ProtectSystem=full
+# Override with a drop-in if NAS mounts live under /home.
+ProtectHome=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_NETLINK is required by Go's net.Interfaces() for network overview.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
