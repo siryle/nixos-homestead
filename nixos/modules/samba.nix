@@ -68,7 +68,21 @@ lib.mkIf (host.storage.enable && host.samba.enable) {
       (pkgs.writeShellScript "homelab-smbd-start" ''
         set -eu
         cfg="/etc/samba/smb.conf"
-        if [ -f /run/homelab/smb.conf ]; then
+        managed=${lib.escapeShellArg "${host.storage.mountPoint}/appdata/harbordesk/syshelper/samba/smb.conf"}
+        use_managed=0
+        if [ -f "$managed" ]; then
+          ifaces=$(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*(.*)$/\1/p' "$managed" | head -n1)
+          use_managed=1
+          for iface in $ifaces; do
+            if [ "$iface" != "lo" ] && [ ! -e "/sys/class/net/$iface" ]; then
+              use_managed=0
+              break
+            fi
+          done
+        fi
+        if [ "$use_managed" -eq 1 ]; then
+          cfg="$managed"
+        elif [ -f /run/homelab/smb.conf ]; then
           cfg="/run/homelab/smb.conf"
         fi
         exec ${config.services.samba.package}/sbin/smbd --foreground --no-process-group -s "$cfg"
