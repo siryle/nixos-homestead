@@ -5,9 +5,9 @@ stdenvNoCC.mkDerivation {
   version = "1.1.9";
 
   # Static Linux x86_64 binaries copied from D:\Gitea\HarborDesk\bin\
-  # (CGO_ENABLED=0, embedded web UI). Current SHA-256:
-  # harbordesk-linux-amd64:           abc69ca5706c8cc16fcfc0791dbb7f741056140f6771383900b588c6f645d804
-  # harbordesk-syshelper-linux-amd64: a06a2a604bab16b75fd8becbbf4b147baaa559c6e81b56bcd3138ff8bded5243
+  # (webview branch, classic sidebar UI, CGO_ENABLED=0, embedded web UI). Current SHA-256:
+  # harbordesk-linux-amd64:           fb58ac7da16445d84385cc15aace79d1be1cf2946fe911fe489b11f787ac099d
+  # harbordesk-syshelper-linux-amd64: 6c073e9625a92c8d75f9bc5287ceeac12b0b4e2c6beec493078c78d48b53ae3a
   srcs = [
     ./harbordesk-linux-amd64
     ./harbordesk-syshelper-linux-amd64
