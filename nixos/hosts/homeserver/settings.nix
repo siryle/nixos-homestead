@@ -59,12 +59,8 @@
     # Listen on all interfaces for LAN access; firewall restricts to samba.trustedInterfaces.
     host = "0.0.0.0";
     port = 8090;
-    # Open port and proxyPort on trustedInterfaces in the NixOS firewall.
+    # Open port on trustedInterfaces in the NixOS firewall.
     openFirewall = true;
-    # Enable Linky HTTPS SNI reverse proxy. Match this port if changed in HarborDesk Gateway Settings
-    # (required for router port forwarding to reach Linky through the NixOS firewall).
-    enableProxy = true;
-    proxyPort = 7999;
     # Install ffmpeg for video thumbnail extraction in FileShelf.
     enableFFmpeg = true;
   };

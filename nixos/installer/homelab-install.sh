@@ -18,7 +18,6 @@ ADMIN_PASS=""
 ADMIN_UID="1000"
 ADMIN_GID="1000"
 WEB_PORT="8090"
-PROXY_PORT="7999"
 NET_MODE=""
 STATIC_IP=""
 NETMASK_INPUT=""
@@ -42,7 +41,6 @@ Usage: sudo homelab-install [options]
   --uid UID                User UID (default: 1000)
   --gid GID                User GID (default: 1000)
   --web-port PORT          HarborDesk Web UI TCP port (default: 8090)
-  --proxy-port PORT        Linky HTTPS reverse proxy TCP port (default: 7999)
   --confirm-wipe /dev/XXX  Skip interactive YES prompt (must exactly match target disk)
   --dry-run                Show detection, partition plan, and generated settings.nix without writing
   --help                   Show this help
@@ -186,7 +184,6 @@ while (($#)); do
     --uid) (($# >= 2)) || die "Missing value for --uid"; ADMIN_UID="$2"; shift 2 ;;
     --gid) (($# >= 2)) || die "Missing value for --gid"; ADMIN_GID="$2"; shift 2 ;;
     --web-port) (($# >= 2)) || die "Missing value for --web-port"; WEB_PORT="$2"; shift 2 ;;
-    --proxy-port) (($# >= 2)) || die "Missing value for --proxy-port"; PROXY_PORT="$2"; shift 2 ;;
     --confirm-wipe) (($# >= 2)) || die "Missing value for --confirm-wipe"; CONFIRM_WIPE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -199,9 +196,6 @@ if ! [[ "$ADMIN_UID" =~ ^[0-9]+$ ]] || ! [[ "$ADMIN_GID" =~ ^[0-9]+$ ]]; then
 fi
 if ! [[ "$WEB_PORT" =~ ^[0-9]+$ ]] || ((WEB_PORT < 1 || WEB_PORT > 65535)); then
   die "Invalid --web-port"
-fi
-if ! [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] || ((PROXY_PORT < 1 || PROXY_PORT > 65535)); then
-  die "Invalid --proxy-port"
 fi
 if [[ -n "$NET_MODE" && "$NET_MODE" != "dhcp" && "$NET_MODE" != "static" ]]; then
   die "Invalid --net-mode: $NET_MODE (must be dhcp or static)"
@@ -576,8 +570,6 @@ NIX
     host = "0.0.0.0";
     port = ${WEB_PORT};
     openFirewall = true;
-    enableProxy = true;
-    proxyPort = ${PROXY_PORT};
     enableFFmpeg = true;
   };
 }
@@ -602,7 +594,7 @@ else
 fi
 echo "  Samba shares:                data, media, public (valid user: ${ADMIN_USER}, $LAN_IFACE)"
 echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
-echo "  Linky HTTPS proxy firewall:  TCP ${PROXY_PORT} (open on $LAN_IFACE for router port forwarding)"
+echo "  HarborDesk Web UI firewall:  TCP ${WEB_PORT} (open on $LAN_IFACE)"
 echo "  HarborDesk FFmpeg & mount:   enabled, default mount storage:/srv/storage:rw"
 echo
 
@@ -735,5 +727,5 @@ log "3. Insert the 1.8T XFS data disk (UUID $PROTECTED_DATA_UUID) at any time:"
 log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk with user '${ADMIN_USER}' and your password."
 log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
 log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
-log "   (Linky HTTPS reverse proxy firewall port: TCP ${PROXY_PORT})"
+log "   HarborDesk Web UI: http://${STATIC_IP:-<server-ip>}:${WEB_PORT}"
 log "5. Reminder: on existing Unraid data, adjust 99:100 ownership to ${ADMIN_UID}:${ADMIN_GID} when ready."

@@ -86,7 +86,7 @@ SSH 按 `admin.allowPasswordAuth` 支持密码登录（启用时同时允许 `ro
 Samba 只监听指定局域网接口与回环接口，只开放该接口上的 TCP 445，要求 SMB3 和加密。
 使用明确的管理员账号登录，无匿名共享；Samba 密码在目标机上交互创建。
 
-HarborDesk 工作台默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces`（实际局域网网卡）上放行 TCP `8090` 与 Linky 反代端口 `7999`（供局域网访问与路由器端口映射；HarborDesk 自身初值为 `8443`，首次在「网关设置」改为 `7999` 即可匹配）。
+HarborDesk 工作台默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces`（实际局域网网卡）上放行 TCP `8090`（`v1.1.9` 起已移除 Linky 反代及 `7999` 端口）。
 HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容器，因此只向可信管理员提供账号。
 
 ## 版本与回退

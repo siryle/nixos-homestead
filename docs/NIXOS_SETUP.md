@@ -17,11 +17,11 @@
    - 选择网络模式（默认静态 IP，也支持 DHCP）：交互设置 IPv4 地址、子网掩码（支持 `255.255.255.0` 或 `/24`）、网关与 DNS（逗号或空格分隔）。
    - 交互设置统一管理员用户名（无默认 `admin`，禁止保留系统名）和密码（至少 6 位，两次确认）；该账号密码同时用于 Linux SSH/`sudo`、Samba 和 HarborDesk 首次启动管理员（明文密码不会写入 `settings.nix` 或 `/nix/store`，而是写入一次性 `0600` 引导文件并在首次生效后自动删除）。
    - 输入大写 `YES` 后自动划分：`p1`（1G FAT32 `/boot`）、`p2`（8G swap）、`p3`（96G ext4 `/`）、`p4`（剩余约 372G XFS `/srv/data-ssd`）。
-   - 生成仅包含 `/`/`/boot`/`swap` 的 `hardware-configuration.nix`，写入包含静态网络（NetworkManager `ensureProfiles`）或 DHCP、`admin.name`、`allowPasswordAuth = true`、1.8T XFS 主盘自动挂载、`ssdData`（`p4`）、多共享 Samba（`data`/`media`/`public`）和 HarborDesk（局域网 `0.0.0.0:8090` + 防火墙放行 `8090`/`7999` + 默认挂载 `/srv/storage` + FFmpeg）的 `settings.nix`。
+   - 生成仅包含 `/`/`/boot`/`swap` 的 `hardware-configuration.nix`，写入包含静态网络（NetworkManager `ensureProfiles`）或 DHCP、`admin.name`、`allowPasswordAuth = true`、1.8T XFS 主盘自动挂载、`ssdData`（`p4`）、多共享 Samba（`data`/`media`/`public`）和 HarborDesk（局域网 `0.0.0.0:8090` + 防火墙放行 `8090` + 默认挂载 `/srv/storage` + FFmpeg）的 `settings.nix`。
    - 调用 `nixos-install`，写入管理员 SSH/`sudo` 密码及一次性 Samba/HarborDesk 引导凭据，然后交互设置 `root`（仅本地恢复）密码。
 5. 重启拔掉 U 盘，使用 `ssh <用户名>@<服务器IP>` 登录即可。首次启动时 `samba-smbd` 会自动导入密码并删除 `/etc/homelab/samba-bootstrap.pass`，`harbordesk` 会在管理员账号初始化成功后自动删除 `/etc/homelab/harbordesk-bootstrap.env`（无需手动执行 `smbpasswd` 或重复在网页创建管理员）。
 6. **后续插入 1.8T XFS 原盘（`1b56c28a-d39c-4677-847d-6d77b1c22979`）**：无论关机接入还是开机后热插拔，udev 规则都会自动挂载到 `/srv/storage` 并拉起 Samba、Docker（`/srv/data-ssd/docker`）与 HarborDesk。
-7. 按你的规划将原有 Unraid 目录中的 `99:100` 归属调整为 `1000:1000` 后，局域网直接访问 `http://<服务器IP>:8090` 即可。首次打开 HarborDesk 后在「网关设置」中将 Linky HTTPS 反代监听端口改为 `7999`（HarborDesk 二进制自带初值为 `8443`），即与 NixOS 防火墙默认放行端口一致；日后若再修改端口，同步更新 `settings.nix` 中的 `harbordesk.proxyPort` 并执行 `sudo nixos-rebuild switch --flake path:./nixos#homeserver`。
+7. 按你的规划将原有 Unraid 目录中的 `99:100` 归属调整为 `1000:1000` 后，局域网直接访问 `http://<服务器IP>:8090` 即可（`v1.1.9` 起已移除 Linky 反向代理与 `7999` 端口）。
 
 ---
 
@@ -140,9 +140,9 @@ ssh -N -L 8090:127.0.0.1:8090 <用户名>@服务器IP
 
 然后访问 `http://127.0.0.1:8090`。手动安装且未提供 `/etc/homelab/harbordesk-bootstrap.env` 时，可通过首次启动向导创建 HarborDesk 管理员账号。
 HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
-HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（内含 `fileshelf/`、`stackpier/`、`linky/` 和默认为空的 `mounts/`）。
+HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（默认为空的 `mounts/`；旧版 `linky/` 目录仅作历史迁移保留）。
 HarborDesk 默认已将 `/srv/storage` 自动注册为 `storage` 挂载（`rw`），并默认启用 `ffmpeg` 视频缩略图支持。
-HarborDesk 默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces` 上放行 `8090` 与 Linky 反代端口（默认 `7999`；HarborDesk 二进制自带初值为 `8443`，首次进入「网关设置」改为 `7999` 即可与防火墙匹配）。
+HarborDesk 默认监听 `0.0.0.0:8090`，并在 `samba.trustedInterfaces` 上放行 `8090`（`v1.1.9` 起已移除 Linky 反代与 `7999` 端口）。
 如需关闭视频缩略图，可将 `settings.nix` 中的 `harbordesk.enableFFmpeg` 设为 `false`。
 
 运维健康检查：
@@ -217,7 +217,7 @@ sudo nixos-rebuild switch --rollback
 
 - 原 `settings.nix` 中的网卡名仍存在时，完全按声明式配置运行，不做任何改动。
 - 原网卡名已不存在时（例如换了主板），等待物理有线网卡协商链路（排除 `lo`/Wi-Fi/Docker 网桥）：
-  - **仅有一根网线连通**（`carrier=1`）：自动在运行期将该静态 IP/网关/DNS（若为 `static` 模式）、Samba `interfaces`（`/run/homelab/smb.conf`）及防火墙 TCP `445`/`8090`/`7999` 切到该网卡。
+  - **仅有一根网线连通**（`carrier=1`）：自动在运行期将该静态 IP/网关/DNS（若为 `static` 模式）、Samba `interfaces`（`/run/homelab/smb.conf`）及防火墙 TCP `445`/`8090` 切到该网卡。
   - **双网口同时插线**（或无网线连通）：拒绝盲猜，保持防火墙与 Samba 收敛并记录日志，避免把服务误暴露到错误网口或 WAN。
 - 永久固化新网卡名：登录后用 `ip -br link` 查新网卡名，修改 `settings.nix` 中的 `network.interface` 与 `samba.trustedInterfaces`，执行 `sudo nixos-rebuild switch --flake path:/etc/nixos/nixos-homestead/nixos#homeserver`。
 

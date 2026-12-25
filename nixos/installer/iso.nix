@@ -69,8 +69,6 @@ let
       host = "0.0.0.0";
       port = 8090;
       openFirewall = true;
-      enableProxy = true;
-      proxyPort = 7999;
       enableFFmpeg = true;
     };
   };
