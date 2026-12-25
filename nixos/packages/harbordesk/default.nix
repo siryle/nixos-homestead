@@ -2,12 +2,12 @@
 
 stdenvNoCC.mkDerivation {
   pname = "harbordesk";
-  version = "1.1.8";
+  version = "1.1.9";
 
   # Static Linux x86_64 binaries copied from D:\Gitea\HarborDesk\bin\
   # (CGO_ENABLED=0, embedded web UI). Current SHA-256:
-  # harbordesk-linux-amd64:           80141a74c4757b02c4183dcff0749645cc5ca33f51f727bcbb13121b3bec58f4
-  # harbordesk-syshelper-linux-amd64: e5d4d1c94312b5d3b5fec5b46b18da58bd0ff000bd1226ba684b15380730eb4b
+  # harbordesk-linux-amd64:           abc69ca5706c8cc16fcfc0791dbb7f741056140f6771383900b588c6f645d804
+  # harbordesk-syshelper-linux-amd64: a06a2a604bab16b75fd8becbbf4b147baaa559c6e81b56bcd3138ff8bded5243
   srcs = [
     ./harbordesk-linux-amd64
     ./harbordesk-syshelper-linux-amd64
@@ -27,7 +27,7 @@ stdenvNoCC.mkDerivation {
   '';
 
   meta = {
-    description = "HarborDesk NAS workbench (FileShelf + StackPier + Linky + syshelper)";
+    description = "HarborDesk NAS workbench (FileShelf + StackPier + syshelper)";
     mainProgram = "harbordesk";
     platforms = [ "x86_64-linux" ];
   };

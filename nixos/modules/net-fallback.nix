@@ -25,7 +25,6 @@ let
     lib.optionals sambaEnabled [ 445 ]
     ++ lib.optionals (host.storage.enable && host.harbordesk.enable && (host.harbordesk.openFirewall or false)) (
       [ host.harbordesk.port ]
-      ++ lib.optional (host.harbordesk.enableProxy or false) (host.harbordesk.proxyPort or 7999)
     );
 
   fwExtraScript = ''

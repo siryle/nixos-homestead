@@ -9,16 +9,17 @@
 ## 当前方案
 
 - NixOS 原生管理用户、SSH、网络、防火墙和 Samba。
-- Docker 运行容器，HarborDesk（Linux 原生单二进制，内嵌 FileShelf + StackPier + Linky）作为自定义 NixOS 项目部署，并通过 StackPier 管理应用 Compose 栈。
+- Docker 运行容器，HarborDesk（Linux 原生主程序，内嵌 FileShelf + StackPier，配合 syshelper）作为自定义 NixOS 项目部署，并通过 StackPier 管理应用 Compose 栈。
 - 支持通过定制**离线版**安装 ISO（`nixos/installer/iso.nix`）直接安装：启动后 `tty1` 自动拉起 `homelab-install` 向导（保留 `YES` 清盘确认与交互设密码），内置项目模板、HarborDesk、预构建 `homeserver` 闭包与 `nixpkgs` 源码，支持 `--offline` 优先离线安装。
 - 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`，同时允许 `root` SSH 密码登录）。
 - 数据盘配置 udev 热插拔与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
 - Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
-- HarborDesk 默认监听 `0.0.0.0:8090` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行 `8090` 与 Linky 反代端口（默认 `7999`，可调）；不部署 Dockge、mdserver-web、1Panel，也不沿用旧仓库的 mergerfs 和磁盘标签。
+- HarborDesk 默认监听 `0.0.0.0:8090` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口。
+- v1.1.9 已移除 Linky，原有 `7999` 反代、DDNS 和证书自动续期不再由 HarborDesk 提供；旧配置中的 `enableProxy` / `proxyPort` 不再生效。此前通过该端口发布的站点需使用其独立服务入口。
 
 配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
 `nixos/flake.lock` 已在 VMware 中生成并验证，随项目保留。
-HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（v1.1.8，`CGO_ENABLED=0`，含嵌入式前端）。
+HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（v1.1.9，`CGO_ENABLED=0`，含嵌入式前端）。
 
 ## 从哪里开始
 

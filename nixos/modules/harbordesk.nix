@@ -3,9 +3,8 @@
 let
   cfg = host.harbordesk;
   openFirewall = cfg.openFirewall or false;
-  proxyPort = cfg.proxyPort or 7999;
   trustedInterfaces = host.samba.trustedInterfaces or [ ];
-  firewallPorts = [ cfg.port ] ++ lib.optional cfg.enableProxy proxyPort;
+  firewallPorts = [ cfg.port ];
   probeHost =
     if cfg.host == "0.0.0.0" then "127.0.0.1"
     else if cfg.host == "::" then "::1"
@@ -80,10 +79,6 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       message = "Set harbordesk.port to a valid TCP port between 1 and 65535.";
     }
     {
-      assertion = (!cfg.enableProxy) || (builtins.isInt proxyPort && proxyPort > 0 && proxyPort <= 65535);
-      message = "Set harbordesk.proxyPort to a valid TCP port between 1 and 65535.";
-    }
-    {
       assertion = (!openFirewall) || trustedInterfaces != [ ];
       message = "Set samba.trustedInterfaces before enabling harbordesk.openFirewall.";
     }
@@ -119,7 +114,6 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       HARBORDESK_STACKS_DIR = stacksPath;
       HARBORDESK_AUTO_MNT_DIR = mountsPath;
       HARBORDESK_MOUNTS = "storage:${host.storage.mountPoint}:rw";
-      HARBORDESK_ENABLE_PROXY = if cfg.enableProxy then "1" else "0";
       HARBORDESK_DEMO = "0";
       DOCKER_HOST = "unix:///var/run/docker.sock";
       # Set to "1" only when accessing the workbench over HTTPS.
