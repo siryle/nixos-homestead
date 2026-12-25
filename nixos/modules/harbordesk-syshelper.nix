@@ -18,6 +18,8 @@ lib.mkIf (host.storage.enable && cfg.enable) {
   environment.systemPackages = with pkgs; [
     smartmontools
     gptfdisk
+    mergerfs
+    fuse3
   ];
 
   # Persistent root-owned state inside appdata so it backs up with HarborDesk data
@@ -44,6 +46,8 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       util-linux
       e2fsprogs
       xfsprogs
+      mergerfs
+      fuse3
       iproute2
       systemd
       coreutils
@@ -94,6 +98,9 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       util-linux
       e2fsprogs
       xfsprogs
+      mergerfs
+      fuse3
+      systemd
       coreutils
     ];
 

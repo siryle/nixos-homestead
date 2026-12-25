@@ -18,7 +18,7 @@
 
 配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
 `nixos/flake.lock` 已在 VMware 中生成并验证，随项目保留。
-HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（v1.1.7，`CGO_ENABLED=0`，含嵌入式前端）。
+HarborDesk 当前打包的静态 Linux 二进制来自 `D:\Gitea\HarborDesk\bin\harbordesk-linux-amd64`（v1.1.8，`CGO_ENABLED=0`，含嵌入式前端）。
 
 ## 从哪里开始
 
