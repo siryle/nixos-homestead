@@ -26,6 +26,18 @@ func (a *App) WorkspaceTask(id string) (Task, error) {
 	return Task{}, fail("任务不存在", 404)
 }
 
+func (a *App) ClearWorkspaceEvents() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous := a.db.Events
+	a.db.Events = nil
+	if err := a.saveLocked(); err != nil {
+		a.db.Events = previous
+		return err
+	}
+	return nil
+}
+
 func (a *App) ClearFinishedTasks() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

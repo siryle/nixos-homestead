@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUnifiedLogsAndAudit(t *testing.T) {
@@ -68,11 +70,23 @@ func TestUnifiedLogsAndAudit(t *testing.T) {
 		t.Fatalf("unexpected export: status=%d cd=%q body=%q", res.StatusCode, cd, string(body))
 	}
 
-	// Clear runtime logs.
+	// Clear runtime logs should clear entries from every log source.
 	res = liveRequest(t, host, cookies, "DELETE", "/api/harbordesk/logs", nil)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("clear logs failed: %d", res.StatusCode)
+	}
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/logs", nil)
+	var clearedResp struct {
+		Entries []workspaceLogEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&clearedResp); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(clearedResp.Entries) != 0 {
+		t.Fatalf("expected all runtime logs cleared, got %d %+v", res.StatusCode, clearedResp)
 	}
 }
 
@@ -91,5 +105,92 @@ func TestTransferAuditClassificationAndTarget(t *testing.T) {
 	got := srv.extractTransferAuditTarget(raw)
 	if !strings.Contains(got, "吃食") || !strings.Contains(got, "风物") || !strings.Contains(got, "data/photos") || !strings.Contains(got, "源：") || !strings.Contains(got, "目的：") {
 		t.Fatalf("unexpected transfer audit target: %q", got)
+	}
+}
+
+func TestClearLogsClearsAllSourcesAndKeepsAudit(t *testing.T) {
+	srv, host, cookies := liveTestServer(t)
+
+	// Seed a workspace log entry, a finished task, and a script last-run entry.
+	srv.logs.recordLog("system", "INFO", "test", "workspace entry", "")
+	srv.fsServer.Tasks.Start(1, "copy", "复制测试", "源路径：/a\n目的路径：/b", func(_ context.Context, _ func(int64, int64)) error {
+		return nil
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		list := srv.fsServer.Tasks.ListForUser(0, true)
+		if len(list) > 0 && list[0].Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	res := liveRequest(t, host, cookies, "POST", "/api/harbordesk/scripts", map[string]string{
+		"name":   "清空日志测试脚本",
+		"script": "#!/usr/bin/env bash\necho ok\n",
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create script failed: %d", res.StatusCode)
+	}
+	scList := srv.scripts.list()
+	if len(scList) == 0 {
+		t.Fatal("expected created script")
+	}
+	srv.scripts.mu.Lock()
+	srv.scripts.scripts[scList[0].ID].LastRun = time.Now().UTC().Format(time.RFC3339Nano)
+	srv.scripts.scripts[scList[0].ID].LastStatus = "success"
+	srv.scripts.mu.Unlock()
+
+	// Ensure logs are non-empty before clearing.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/logs", nil)
+	var before struct {
+		Entries []workspaceLogEntry `json:"entries"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&before)
+	res.Body.Close()
+	if len(before.Entries) < 3 {
+		t.Fatalf("expected logs from multiple sources before clear, got %d: %+v", len(before.Entries), before.Entries)
+	}
+
+	// Clear logs.
+	res = liveRequest(t, host, cookies, "DELETE", "/api/harbordesk/logs", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("clear logs failed: %d", res.StatusCode)
+	}
+
+	// All runtime logs must be gone.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/logs", nil)
+	var after struct {
+		Entries []workspaceLogEntry `json:"entries"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&after)
+	res.Body.Close()
+	if len(after.Entries) != 0 {
+		t.Fatalf("expected 0 runtime logs after clear, got %d: %+v", len(after.Entries), after.Entries)
+	}
+
+	// Audit history must remain intact.
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/audit?component=scripts", nil)
+	var audit struct {
+		Total int `json:"total"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&audit)
+	res.Body.Close()
+	if audit.Total == 0 {
+		t.Fatal("expected audit history to be preserved when clearing runtime logs")
+	}
+
+	// New log entries recorded after clear must still appear.
+	time.Sleep(5 * time.Millisecond)
+	srv.logs.recordLog("system", "INFO", "test", "after clear", "")
+	res = liveRequest(t, host, cookies, "GET", "/api/harbordesk/logs", nil)
+	var later struct {
+		Entries []workspaceLogEntry `json:"entries"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&later)
+	res.Body.Close()
+	if len(later.Entries) != 1 || later.Entries[0].Message != "after clear" {
+		t.Fatalf("expected new entry after clear, got %+v", later.Entries)
 	}
 }

@@ -484,7 +484,7 @@ export function LogsView({ onToast }: { onToast: (msg: string) => void }) {
           danger
           message={
             tab === 'logs'
-              ? '将清空工作台内存运行日志（不影响脚本日志文件与审计历史）。'
+              ? '将清空当前全部运行日志（包括工作台日志、容器事件、已完成任务与脚本历史状态，不影响管理操作审计记录与脚本自身日志文件）。'
               : component
                 ? '将永久清空当前所选组件的管理操作记录。'
                 : '将永久清空全部组件的管理操作记录。'
@@ -493,7 +493,8 @@ export function LogsView({ onToast }: { onToast: (msg: string) => void }) {
           onSubmit={async () => {
             if (tab === 'logs') {
               await request('/api/harbordesk/logs', { method: 'DELETE' });
-              onToast('已清空工作台运行日志');
+              setLogEntries([]);
+              onToast('已清空全部运行日志');
             } else {
               const qs = component
                 ? `?component=${encodeURIComponent(component)}`

@@ -204,18 +204,19 @@ type workspaceLogEntry struct {
 }
 
 type workspaceLogs struct {
-	mu         sync.Mutex
-	db         *sql.DB
-	auditPath  string
-	auditSeq   uint64
-	flushedSeq uint64
-	audits     []workspaceAuditEvent
-	logSeq    uint64
-	logs      []workspaceLogEntry
-	dirty     bool
-	demo      bool
-	stopCh    chan struct{}
-	wg        sync.WaitGroup
+	mu            sync.Mutex
+	db            *sql.DB
+	auditPath     string
+	auditSeq      uint64
+	flushedSeq    uint64
+	audits        []workspaceAuditEvent
+	logSeq        uint64
+	logs          []workspaceLogEntry
+	logsClearedAt time.Time
+	dirty         bool
+	demo          bool
+	stopCh        chan struct{}
+	wg            sync.WaitGroup
 }
 
 func newWorkspaceLogs(dataDir string, demo bool) *workspaceLogs {
@@ -255,6 +256,16 @@ func newWorkspaceLogsSQL(db *sql.DB, dataDir string, demo bool) *workspaceLogs {
 			ok INTEGER NOT NULL,
 			duration_ms INTEGER NOT NULL
 		)`)
+		_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS workspace_log_state (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`)
+		var clearedRaw string
+		if err := db.QueryRow(`SELECT value FROM workspace_log_state WHERE key = 'logs_cleared_at'`).Scan(&clearedRaw); err == nil {
+			if t, ok := parseLogTime(clearedRaw); ok {
+				wl.logsClearedAt = t
+			}
+		}
 		wl.loadAuditFromSQL()
 		if len(wl.audits) == 0 && wl.auditPath != "" {
 			wl.mu.Lock()
@@ -494,6 +505,32 @@ func (wl *workspaceLogs) flushAudit() {
 			persisted = true
 		}
 	}
+}
+
+func (wl *workspaceLogs) clearLogs() time.Time {
+	if wl == nil {
+		return time.Time{}
+	}
+	now := time.Now().UTC()
+	wl.mu.Lock()
+	wl.logs = []workspaceLogEntry{}
+	wl.logsClearedAt = now
+	db := wl.db
+	wl.mu.Unlock()
+	if db != nil {
+		_, _ = db.Exec(`INSERT INTO workspace_log_state(key, value) VALUES ('logs_cleared_at', ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, now.Format(time.RFC3339Nano))
+	}
+	return now
+}
+
+func (wl *workspaceLogs) clearedAt() time.Time {
+	if wl == nil {
+		return time.Time{}
+	}
+	wl.mu.Lock()
+	defer wl.mu.Unlock()
+	return wl.logsClearedAt
 }
 
 func (wl *workspaceLogs) recordLog(component, level, tag, message, detail string) {
@@ -1043,6 +1080,21 @@ func (s *Server) collectUnifiedLogs(componentFilter, levelFilter, query string, 
 		}
 	}
 
+	var clearedAt time.Time
+	if s.logs != nil {
+		clearedAt = s.logs.clearedAt()
+	}
+	if !clearedAt.IsZero() {
+		filtered := items[:0]
+		for _, it := range items {
+			if ts, ok := parseLogTime(it.Timestamp); ok && !ts.After(clearedAt) {
+				continue
+			}
+			filtered = append(filtered, it)
+		}
+		items = filtered
+	}
+
 	sort.SliceStable(items, func(i, j int) bool {
 		return compareTimestampsDesc(items[i].Timestamp, items[j].Timestamp)
 	})
@@ -1135,9 +1187,16 @@ func (s *Server) workspaceLogsHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodDelete:
 		if s.logs != nil {
-			s.logs.mu.Lock()
-			s.logs.logs = []workspaceLogEntry{}
-			s.logs.mu.Unlock()
+			s.logs.clearLogs()
+		}
+		if s.spApp != nil {
+			if err := s.spApp.ClearWorkspaceEvents(); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "清空容器事件日志失败：" + err.Error()})
+				return
+			}
+		}
+		if s.fsServer != nil && s.fsServer.Tasks != nil {
+			s.fsServer.Tasks.ClearFinished(0, true)
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	default:
