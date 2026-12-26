@@ -57,15 +57,28 @@ const STAGE_STEPS = [
   { key: 'switch', label: '4. 切换生效' },
 ] as const;
 
+const UPGRADE_STEP_MODES: Record<string, readonly string[]> = {
+  pull: ['pull'],
+  update: ['pull'],
+  build: ['build', 'diff'],
+  pull_build: ['pull', 'build', 'diff'],
+  pull_switch: ['pull', 'build', 'diff', 'switch'],
+  update_switch: ['pull', 'build', 'diff', 'switch'],
+  switch: ['build', 'diff', 'switch'],
+};
+
 function stepState(
+  mode: string | undefined,
   stage: string | undefined,
   status: HostSystemJobState['status'],
   stepKey: string,
 ): 'done' | 'active' | 'idle' {
+  const included = mode ? UPGRADE_STEP_MODES[mode] : undefined;
+  if (!included || !included.includes(stepKey)) return 'idle';
+  if (status === 'success') return 'done';
   const order = ['pull', 'update', 'build', 'diff', 'switch', 'done'];
   const curIdx = stage ? order.indexOf(stage) : -1;
   const stepIdx = order.indexOf(stepKey);
-  if (status === 'success') return 'done';
   if (status !== 'running' || curIdx < 0) return 'idle';
   if (stepIdx < curIdx) return 'done';
   if (stepIdx === curIdx || (stage === 'update' && stepKey === 'pull')) return 'active';
@@ -307,7 +320,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
-          <RestartWorkbenchButton />
           <button
             type="button"
             className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
@@ -381,7 +393,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         {/* 4-step pipeline */}
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
           {STAGE_STEPS.map((st, idx) => {
-            const state = stepState(overview?.job?.stage, overview?.job?.status ?? 'idle', st.key);
+            const state = stepState(overview?.job?.mode, overview?.job?.stage, overview?.job?.status ?? 'idle', st.key);
             return (
               <div key={st.key} className="flex items-center gap-2">
                 <span
@@ -788,7 +800,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
           }
         >
           <pre
-            className="rounded-xl p-3.5 text-[11.5px] leading-relaxed font-mono overflow-auto max-h-96 m-0"
+            className="rounded-xl p-3.5 text-[11.5px] leading-relaxed font-mono overflow-auto max-h-96 m-0 whitespace-pre-wrap break-all"
             style={{ background: 'var(--code-bg)', color: 'var(--code-fg)' }}
           >
             {diffResult.output}
