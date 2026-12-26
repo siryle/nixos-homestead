@@ -459,7 +459,7 @@ test('ordinary users can change their password without seeing admin tabs', async
     ![...document.querySelectorAll('button')].some(
       (b) =>
         b.textContent.trim() === '存储与容器' ||
-        b.textContent.trim() === '用户与备份' ||
+        b.textContent.trim() === '账户与备份' ||
         b.textContent.trim() === '网络与网关',
     ),
   );
@@ -480,15 +480,16 @@ test('regrouped settings keep storage and images together and isolate pending ba
   assert.doesNotMatch(document.body.textContent,/应用栈配置定时备份/);
   const select=document.querySelector('select[aria-label="执行计划"]');
   await act(async()=>{select.value='daily';select.dispatchEvent(new Event('change',{bubbles:true}));});
-  await click('用户与备份');
+  await click('账户与备份');
   assert.match(document.body.textContent,/应用栈配置定时备份/);
+  assert.doesNotMatch(document.body.textContent,/用户管理|挂载卷与目录权限|创建用户|添加规则/);
   const backup=document.querySelector('select[aria-label="执行计划"]');
   await act(async()=>{backup.value='weekly';backup.dispatchEvent(new Event('change',{bubbles:true}));});
   await click('存储与容器');
   await click('保存策略');
   assert.equal(calls.at(-1)[1].updateCheckSchedule,'daily');
   assert.equal(calls.at(-1)[1].backupSchedule,'off','image save must not submit pending backup draft');
-  await click('用户与备份');await click('保存计划');
+  await click('账户与备份');await click('保存计划');
   assert.equal(calls.at(-1)[1].backupSchedule,'weekly');
   assert.equal(calls.at(-1)[1].updateCheckSchedule,'daily','backup save must preserve saved image policy');
 });

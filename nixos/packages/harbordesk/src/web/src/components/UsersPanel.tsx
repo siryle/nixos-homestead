@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { request } from '../api';
 import type { AuthUser, DemoMount } from '../types';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
@@ -30,127 +30,26 @@ async function prepareAvatarBlob(file: File): Promise<Blob> {
   }
 }
 
-type Permission = {
-  id: number;
-  userId: number;
-  mountId: number;
-  subPath: string;
-  level: string;
-};
 export function UsersPanel({
-  admin,
   currentUser,
-  mounts,
 }: {
-  admin: boolean;
+  admin?: boolean;
   currentUser: AuthUser | null;
-  mounts: DemoMount[];
+  mounts?: DemoMount[];
 }) {
-  const [users, setUsers] = useState<AuthUser[]>([]),
-    [permissions, setPermissions] = useState<Permission[]>([]);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<{
-    kind: 'create' | 'reset' | 'delete' | 'grant' | 'revoke' | 'password';
-    id?: number;
-  } | null>(null);
-  const [username, setUsername] = useState(''),
-    [password, setPassword] = useState(''),
-    [oldPassword, setOldPassword] = useState(''),
-    [role, setRole] = useState('user');
-  const [userId, setUserId] = useState(''),
-    [mountId, setMountId] = useState(''),
-    [subPath, setSubPath] = useState(''),
-    [level, setLevel] = useState('ro');
-  async function refresh(signal?: AbortSignal) {
-    try {
-      const [u, p] = await Promise.all([
-        request<{ users: AuthUser[] }>('/api/admin/users', { signal }),
-        request<{ permissions: Permission[] }>('/api/admin/permissions', {
-          signal,
-        }),
-      ]);
-      if (!signal?.aborted) {
-        setUsers(u.users ?? []);
-        setPermissions(p.permissions ?? []);
-        setError('');
-      }
-    } catch (e) {
-      if (!signal?.aborted) setError((e as Error).message);
-    }
-  }
-  useEffect(() => {
-    if (!admin) return;
-    const controller = new AbortController();
-    void refresh(controller.signal);
-    return () => controller.abort();
-  }, [admin]);
-  function open(kind: NonNullable<typeof dialog>['kind'], id?: number) {
-    setPassword('');
-    setOldPassword('');
-    setUsername('');
-    setRole('user');
-    setUserId(
-      users.find((u) => u.role !== 'admin')?.id.toString() ??
-        users[0]?.id.toString() ??
-        '',
-    );
-    setMountId(mounts[0]?.id ?? '');
-    setSubPath('');
-    setLevel('ro');
-    setDialog({ kind, id });
-  }
-  async function submit() {
-    if (!dialog) return;
-    const body = (value: unknown) => ({
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [oldPassword, setOldPassword] = useState('');
+  const [password, setPassword] = useState('');
+
+  async function submitPassword() {
+    await request('/api/auth/password', {
       method: 'POST',
-      body: JSON.stringify(value),
+      body: JSON.stringify({ oldPassword, newPassword: password }),
     });
-    if (dialog.kind === 'create')
-      await request('/api/admin/users', body({ username, password, role }));
-    if (dialog.kind === 'reset')
-      await request(`/api/admin/users/${dialog.id}/password`, {
-        ...body({ password }),
-        method: 'PUT',
-      });
-    if (dialog.kind === 'delete')
-      await request(`/api/admin/users/${dialog.id}`, { method: 'DELETE' });
-    if (dialog.kind === 'grant')
-      await request(
-        '/api/admin/permissions',
-        body({
-          userId: Number(userId),
-          mountId: Number(mountId),
-          subPath,
-          level,
-        }),
-      );
-    if (dialog.kind === 'revoke')
-      await request(`/api/admin/permissions/${dialog.id}`, {
-        method: 'DELETE',
-      });
-    if (dialog.kind === 'password') {
-      await request(
-        '/api/auth/password',
-        body({ oldPassword, newPassword: password }),
-      );
-      location.reload();
-      return;
-    }
-    if (dialog.kind === 'reset' && dialog.id === currentUser?.id) {
-      location.reload();
-      return;
-    }
-    await refresh();
-    window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
+    location.reload();
   }
-  const titles = {
-    create: '创建用户',
-    reset: '重置用户密码',
-    delete: '删除用户',
-    grant: '设置目录权限',
-    revoke: '删除权限规则',
-    password: '修改我的密码',
-  };
+
   const fileRef = useRef<HTMLInputElement>(null);
   const [avatarVer, setAvatarVer] = useState(() => Date.now());
   const [avatarMissing, setAvatarMissing] = useState(false);
@@ -274,7 +173,11 @@ export function UsersPanel({
           <button
             type="button"
             className={`h-8 ${buttonClass}`}
-            onClick={() => open('password')}
+            onClick={() => {
+              setOldPassword('');
+              setPassword('');
+              setPasswordOpen(true);
+            }}
           >
             修改我的密码
           </button>
@@ -285,258 +188,35 @@ export function UsersPanel({
           {error}
         </p>
       )}
-      {admin && (
-        <>
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-            <div className="p-4 flex justify-between">
-              <h2 className="font-semibold text-sm">用户管理</h2>
-              <div className="flex gap-2">
-                <button className={buttonClass} onClick={() => void refresh()}>
-                  刷新
-                </button>
-                <button className={buttonClass} onClick={() => open('create')}>
-                  创建用户
-                </button>
-              </div>
-            </div>
-            <div className="overflow-auto">
-              <table className="w-full text-left">
-                <thead className="bg-[var(--surface-2)] text-[11px] text-[var(--fg-2)]">
-                  <tr>
-                    <th className="p-3 font-medium">用户名</th>
-                    <th className="p-3 font-medium">角色</th>
-                    <th className="p-3 font-medium text-left w-px whitespace-nowrap">
-                      操作
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id} className="border-t border-[var(--border)]">
-                      <td className="p-3">
-                        {u.username}
-                        {u.id === currentUser?.id ? '（当前）' : ''}
-                      </td>
-                      <td className="p-3">
-                        {u.role === 'admin' ? '管理员' : '普通用户'}
-                      </td>
-                      <td className="p-3 w-px whitespace-nowrap text-left">
-                        <div className="flex justify-start gap-2 whitespace-nowrap">
-                          <button
-                            className={buttonClass}
-                            onClick={() => open('reset', u.id)}
-                          >
-                            重置密码
-                          </button>
-                          <button
-                            disabled={u.id === currentUser?.id}
-                            className={buttonClass + ' text-[var(--danger)]'}
-                            onClick={() => open('delete', u.id)}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-            <div className="p-4 flex justify-between">
-              <div>
-                <h2 className="font-semibold text-sm">挂载卷与目录权限</h2>
-                <p className="text-[var(--fg-2)] mt-1">
-                  普通用户默认无权访问挂载卷；更具体的子目录规则优先。
-                </p>
-              </div>
-              <button
-                className={buttonClass}
-                disabled={!users.length || !mounts.length}
-                onClick={() => open('grant')}
-              >
-                添加规则
-              </button>
-            </div>
-            <div className="overflow-auto">
-              <table className="w-full text-left">
-                <thead className="bg-[var(--surface-2)] text-[11px] text-[var(--fg-2)]">
-                  <tr>
-                    {['用户', '挂载卷', '子目录', '权限', '操作'].map((t) => (
-                      <th
-                        key={t}
-                        className={
-                          'p-3 font-medium ' +
-                          (t === '操作'
-                            ? 'text-left w-px whitespace-nowrap'
-                            : '')
-                        }
-                      >
-                        {t}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {permissions.map((p) => (
-                    <tr key={p.id} className="border-t border-[var(--border)]">
-                      <td className="p-3">
-                        {users.find((u) => u.id === p.userId)?.username ??
-                          p.userId}
-                      </td>
-                      <td className="p-3">
-                        {mounts.find((m) => m.id === String(p.mountId))?.name ??
-                          p.mountId}
-                      </td>
-                      <td className="p-3">/{p.subPath}</td>
-                      <td className="p-3">
-                        {p.level === 'rw'
-                          ? '读写'
-                          : p.level === 'ro'
-                            ? '只读'
-                            : '禁止访问'}
-                      </td>
-                      <td className="p-3 w-px whitespace-nowrap text-left">
-                        <button
-                          className={buttonClass}
-                          onClick={() => open('revoke', p.id)}
-                        >
-                          删除规则
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!permissions.length && (
-                <p className="p-8 text-center text-[var(--fg-2)]">暂无规则</p>
-              )}
-            </div>
-          </section>
-        </>
-      )}
-      {dialog && (
+      {passwordOpen && (
         <ActionDialog
-          key={dialog.kind + String(dialog.id)}
-          title={titles[dialog.kind]}
-          onClose={() => setDialog(null)}
-          onSubmit={submit}
-          danger={['delete', 'revoke'].includes(dialog.kind)}
-          message={
-            ['delete', 'revoke'].includes(dialog.kind)
-              ? '确认执行？此操作会立即改变用户的访问权限。'
-              : dialog.kind === 'reset'
-                ? '重置后该用户的已有登录会话立即失效。'
-                : undefined
-          }
+          title="修改我的密码"
+          onClose={() => setPasswordOpen(false)}
+          onSubmit={submitPassword}
         >
-          {dialog.kind === 'create' && (
-            <>
-              <label className="block">
-                用户名
-                <input
-                  required
-                  minLength={2}
-                  className={fieldClass}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                />
-              </label>
-              <label className="block">
-                角色
-                <select
-                  className={fieldClass}
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                >
-                  <option value="user">普通用户（仅文件空间）</option>
-                  <option value="admin">管理员（全部模块）</option>
-                </select>
-              </label>
-            </>
-          )}
-          {dialog.kind === 'password' && (
-            <label className="block">
-              原密码
-              <input
-                required
-                type="password"
-                autoComplete="current-password"
-                className={fieldClass}
-                value={oldPassword}
-                onChange={(e) => setOldPassword(e.target.value)}
-              />
-            </label>
-          )}
-          {['create', 'reset', 'password'].includes(dialog.kind) && (
-            <label className="block">
-              {dialog.kind === 'create' ? '初始密码' : '新密码'}
-              <input
-                required
-                minLength={6}
-                type="password"
-                autoComplete="new-password"
-                className={fieldClass}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </label>
-          )}
-          {dialog.kind === 'grant' && (
-            <>
-              <label className="block">
-                用户
-                <select
-                  required
-                  className={fieldClass}
-                  value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.username}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                挂载卷
-                <select
-                  required
-                  className={fieldClass}
-                  value={mountId}
-                  onChange={(e) => setMountId(e.target.value)}
-                >
-                  {mounts.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                子目录（相对于挂载卷，留空为根目录）
-                <input
-                  className={fieldClass}
-                  value={subPath}
-                  onChange={(e) => setSubPath(e.target.value)}
-                />
-              </label>
-              <label className="block">
-                权限
-                <select
-                  className={fieldClass}
-                  value={level}
-                  onChange={(e) => setLevel(e.target.value)}
-                >
-                  <option value="ro">只读</option>
-                  <option value="rw">读写</option>
-                  <option value="none">禁止访问</option>
-                </select>
-              </label>
-            </>
-          )}
+          <label className="block space-y-1.5">
+            <span>原密码</span>
+            <input
+              required
+              type="password"
+              autoComplete="current-password"
+              className={fieldClass}
+              value={oldPassword}
+              onChange={(e) => setOldPassword(e.target.value)}
+            />
+          </label>
+          <label className="block space-y-1.5">
+            <span>新密码</span>
+            <input
+              required
+              minLength={6}
+              type="password"
+              autoComplete="new-password"
+              className={fieldClass}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
         </ActionDialog>
       )}
     </div>

@@ -33,7 +33,7 @@ const SETTINGS_SECTIONS: Array<{ tab: string; title: string; subtitle: string; k
   { tab: 'general', title: '常规与状态', subtitle: '控制面板 · 运行状态与硬件', keywords: 'status hardware cpu memory fan disk' },
   { tab: 'appearance', title: '外观与桌面', subtitle: '控制面板 · 主题、壁纸与桌面布局', keywords: 'theme wallpaper dark light silk aurora reset layout 主题 壁纸 外观 布局' },
   { tab: 'resources', title: '存储与容器', subtitle: '控制面板 · 挂载卷、仓库与自动更新', keywords: 'mount registry update index 挂载 仓库 索引' },
-  { tab: 'system', title: '用户与备份', subtitle: '控制面板 · 账号权限与配置备份', keywords: 'user password backup 用户 密码 备份' },
+  { tab: 'system', title: '账户与备份', subtitle: '控制面板 · 账号密码与配置备份', keywords: 'account password backup 账户 密码 备份' },
 ];
 
 export function filterCommandItems(items: CommandItem[], rawQuery: string): CommandItem[] {

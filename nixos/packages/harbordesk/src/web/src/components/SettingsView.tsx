@@ -206,7 +206,7 @@ export function SettingsView({
     ['appearance', '外观与桌面', Palette],
     ['resources', '存储与容器', HardDrive],
     ...(live
-      ? ([['system', isAdmin ? '用户与备份' : '我的账户', ShieldCheck]] as const)
+      ? ([['system', isAdmin ? '账户与备份' : '我的账户', ShieldCheck]] as const)
       : []),
     ...(isAdmin
       ? ([['updates', '系统更新与电源', ArrowUpCircle]] as const)
