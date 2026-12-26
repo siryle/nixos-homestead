@@ -1208,3 +1208,40 @@ test('DesktopTopBar displays background transfer progress pill and popover contr
   await click('复制 3 项到 backup');
   assert.deepEqual(inspected, ['task:tx-9']);
 });
+
+test('LogsView detail modal uses Chinese field labels and displays source and destination paths', async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/api/harbordesk/logs')) {
+      return Response.json({
+        entries: [
+          {
+            id: 'task-abc',
+            timestamp: '2026-12-26T16:06:35.052898457Z',
+            component: 'files',
+            component_label: '文件',
+            level: 'SUCCESS',
+            tag: 'move',
+            message: '移动 2 项到 storage',
+            detail: '源路径：\n/storage/吃食\n/storage/风物\n目的路径：/storage/data/photos',
+          },
+        ],
+      });
+    }
+    return Response.json({});
+  };
+  await render('LogsView', { onToast: noop });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  });
+  const row = document.querySelector('tbody tr');
+  assert.ok(row, 'expected log entry row');
+  await act(async () => row.click());
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  const terms = [...dialog.querySelectorAll('dt')].map((el) => el.textContent.trim());
+  assert.deepEqual(terms, ['编号', '时间', '组件标识', '组件', '级别', '标签', '内容', '详情']);
+  assert.match(dialog.textContent, /源路径：/);
+  assert.match(dialog.textContent, /\/storage\/吃食/);
+  assert.match(dialog.textContent, /\/storage\/风物/);
+  assert.match(dialog.textContent, /目的路径：\/storage\/data\/photos/);
+});

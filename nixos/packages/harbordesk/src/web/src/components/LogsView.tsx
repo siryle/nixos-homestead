@@ -54,6 +54,37 @@ const LEVEL_STYLES: Record<string, string> = {
   ERROR: 'bg-[var(--danger-soft)] text-[var(--danger)]',
 };
 
+const DETAIL_FIELD_LABELS: Record<string, string> = {
+  id: '编号',
+  timestamp: '时间',
+  time: '时间',
+  client: '来源 IP',
+  user: '用户',
+  component: '组件标识',
+  component_label: '组件',
+  resource: '资源标识',
+  resource_label: '资源',
+  action: '操作标识',
+  action_label: '操作',
+  target: '目标路径',
+  method: '请求方法',
+  path: '请求路径',
+  status: '状态码',
+  ok: '结果',
+  duration_ms: '耗时',
+  level: '级别',
+  tag: '标签',
+  message: '内容',
+  detail: '详情',
+};
+
+function formatDetailValue(key: string, value: unknown): string {
+  if (key === 'ok') return value ? '成功' : '失败';
+  if (key === 'duration_ms') return `${String(value ?? '')} ms`;
+  if (key === 'timestamp' || key === 'time') return formatTime(String(value ?? ''));
+  return String(value ?? '');
+}
+
 export function LogsView({ onToast }: { onToast: (msg: string) => void }) {
   const windowVisible = useWindowVisible();
   const [tab, setTab] = useState<'logs' | 'audit'>('logs');
@@ -326,7 +357,7 @@ export function LogsView({ onToast }: { onToast: (msg: string) => void }) {
                           <div className="text-[11px] text-[var(--fg-3)] mt-0.5 truncate max-w-[720px] font-mono-num">
                             {entry.tag}
                             {entry.tag && entry.detail ? ' · ' : ''}
-                            {entry.detail}
+                            {entry.detail?.replace(/\s*\n+\s*/g, ' · ')}
                           </div>
                         )}
                       </td>
@@ -483,12 +514,14 @@ export function LogsView({ onToast }: { onToast: (msg: string) => void }) {
           title={tab === 'logs' ? '日志详情' : '操作详情'}
           onClose={() => setDetail(null)}
         >
-          <dl className="grid grid-cols-[auto_1fr] gap-2 text-xs">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
             {Object.entries(detail).map(([key, value]) => (
               <div className="contents" key={key}>
-                <dt className="text-[var(--fg-2)]">{key}</dt>
-                <dd className="break-all whitespace-pre-wrap font-mono-num">
-                  {String(value ?? '')}
+                <dt className="text-[var(--fg-2)] whitespace-nowrap font-medium">
+                  {DETAIL_FIELD_LABELS[key] ?? key}
+                </dt>
+                <dd className="break-all whitespace-pre-wrap font-mono-num m-0">
+                  {formatDetailValue(key, value)}
                 </dd>
               </div>
             ))}

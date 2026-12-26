@@ -532,7 +532,36 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		typ = "move"
 		title = fmt.Sprintf("移动 %d 项到 %s", len(pairs), dstMount.Name)
 	}
-	task := s.Tasks.Start(u.ID, typ, title, "/"+dstDirRel, func(ctx context.Context, update func(done, total int64)) error {
+	formatMountPath := func(m *store.Mount, rel string) string {
+		name := strings.Trim(strings.TrimSpace(m.Name), "/")
+		clean := fsops.NormalizeRel(rel)
+		if name == "" {
+			name = fmt.Sprintf("mount-%d", m.ID)
+		}
+		if clean == "" {
+			return "/" + name
+		}
+		return "/" + name + "/" + clean
+	}
+	const maxDetailSources = 20
+	srcLines := make([]string, 0, min(len(pairs), maxDetailSources))
+	for i, pr := range pairs {
+		if i >= maxDetailSources {
+			break
+		}
+		srcLines = append(srcLines, formatMountPath(pr.srcMount, pr.srcRel))
+	}
+	var srcBlock string
+	if len(pairs) == 1 {
+		srcBlock = "源路径：" + srcLines[0]
+	} else {
+		srcBlock = "源路径：\n" + strings.Join(srcLines, "\n")
+		if len(pairs) > maxDetailSources {
+			srcBlock += fmt.Sprintf("\n…（共 %d 项）", len(pairs))
+		}
+	}
+	detail := srcBlock + "\n目的路径：" + formatMountPath(dstMount, dstDirRel)
+	task := s.Tasks.Start(u.ID, typ, title, detail, func(ctx context.Context, update func(done, total int64)) error {
 		a, err := s.taskAccess(u, pairs[0].srcMount, dstMount)
 		if err != nil {
 			return err

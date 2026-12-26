@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -65,6 +66,97 @@ func sanitizeAuditTarget(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+func sanitizeAuditTransferTarget(raw string) string {
+	if !utf8.ValidString(raw) {
+		raw = strings.ToValidUTF8(raw, "")
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+			count++
+		} else {
+			b.WriteRune(r)
+			count++
+		}
+		if count >= 512 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+type auditBodyPeek struct {
+	io.Reader
+	io.Closer
+}
+
+func normalizeAuditRel(raw string) string {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	parts := make([]string, 0, 8)
+	for _, p := range strings.Split(cleaned, "/") {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." {
+			continue
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *Server) formatAuditMountPath(mountID int64, rel string) string {
+	name := ""
+	if s.fsServer != nil && s.fsServer.DB != nil && mountID > 0 {
+		if m, err := s.fsServer.DB.GetMountByID(mountID); err == nil && m != nil {
+			name = strings.Trim(strings.TrimSpace(m.Name), "/")
+		}
+	}
+	if name == "" && mountID > 0 {
+		name = fmt.Sprintf("mount-%d", mountID)
+	}
+	clean := normalizeAuditRel(rel)
+	if name == "" {
+		if clean == "" {
+			return "/"
+		}
+		return "/" + clean
+	}
+	if clean == "" {
+		return "/" + name
+	}
+	return "/" + name + "/" + clean
+}
+
+func (s *Server) extractTransferAuditTarget(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var req struct {
+		SrcMountID int64    `json:"srcMountId"`
+		Paths      []string `json:"paths"`
+		DstMountID int64    `json:"dstMountId"`
+		DstPath    string   `json:"dstPath"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Paths) == 0 {
+		return ""
+	}
+	const maxShown = 3
+	srcList := make([]string, 0, min(len(req.Paths), maxShown))
+	for i, p := range req.Paths {
+		if i >= maxShown {
+			break
+		}
+		srcList = append(srcList, s.formatAuditMountPath(req.SrcMountID, p))
+	}
+	srcText := strings.Join(srcList, "、")
+	if len(req.Paths) > maxShown {
+		srcText += fmt.Sprintf(" 等 %d 项", len(req.Paths))
+	}
+	dstText := s.formatAuditMountPath(req.DstMountID, req.DstPath)
+	return sanitizeAuditTransferTarget(fmt.Sprintf("源：%s → 目的：%s", srcText, dstText))
 }
 
 const (
@@ -515,6 +607,19 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if method == http.MethodPost && (cleanPath == "/api/files/move" || cleanPath == "/api/files/copy") && r.Body != nil {
+			origBody := r.Body
+			peek, err := io.ReadAll(io.LimitReader(origBody, 1<<20))
+			if err == nil {
+				r.Body = auditBodyPeek{
+					Reader: io.MultiReader(bytes.NewReader(peek), origBody),
+					Closer: origBody,
+				}
+				if transferTarget := s.extractTransferAuditTarget(peek); transferTarget != "" {
+					target = transferTarget
+				}
+			}
+		}
 
 		username := ""
 		if s.fsServer != nil {
@@ -804,6 +909,11 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 			resource, resLabel = "webdav", "WebDAV"
 		default:
 			resource, resLabel = "file", "文件操作"
+			if cleanPath == "/api/files/move" {
+				action, actionLabel = "move", "移动"
+			} else if cleanPath == "/api/files/copy" {
+				action, actionLabel = "copy", "复制"
+			}
 		}
 	default:
 		return "", "", "", "", "", "", true

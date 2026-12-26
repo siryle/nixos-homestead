@@ -75,3 +75,21 @@ func TestUnifiedLogsAndAudit(t *testing.T) {
 		t.Fatalf("clear logs failed: %d", res.StatusCode)
 	}
 }
+
+func TestTransferAuditClassificationAndTarget(t *testing.T) {
+	srv, _, _ := liveTestServer(t)
+	comp, resource, resLabel, action, actionLabel, _, skip := classifyWorkspaceRequest(http.MethodPost, "/api/files/move")
+	if skip || comp != "files" || resource != "file" || resLabel != "文件操作" || action != "move" || actionLabel != "移动" {
+		t.Fatalf("unexpected move classification: skip=%v comp=%q res=%q label=%q action=%q actionLabel=%q", skip, comp, resource, resLabel, action, actionLabel)
+	}
+	_, _, _, action, actionLabel, _, skip = classifyWorkspaceRequest(http.MethodPost, "/api/files/copy")
+	if skip || action != "copy" || actionLabel != "复制" {
+		t.Fatalf("unexpected copy classification: skip=%v action=%q actionLabel=%q", skip, action, actionLabel)
+	}
+
+	raw := []byte(`{"srcMountId":1,"paths":["downloads/吃食","downloads/风物"],"dstMountId":1,"dstPath":"data/photos"}`)
+	got := srv.extractTransferAuditTarget(raw)
+	if !strings.Contains(got, "吃食") || !strings.Contains(got, "风物") || !strings.Contains(got, "data/photos") || !strings.Contains(got, "源：") || !strings.Contains(got, "目的：") {
+		t.Fatalf("unexpected transfer audit target: %q", got)
+	}
+}

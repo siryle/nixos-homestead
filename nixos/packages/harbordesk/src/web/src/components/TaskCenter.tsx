@@ -558,12 +558,12 @@ export function TaskDialog({
           )}
           {transfer && task ? (
             <div className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-2)]/55 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0 text-xs text-[var(--fg-2)]">
-                  <FolderInput className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                  <span className="truncate font-medium text-[var(--fg)]">
-                    {task.output?.split('\n')[0] || task.title}
-                  </span>
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2 min-w-0 text-xs text-[var(--fg-2)]">
+                  <FolderInput className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
+                  <div className="min-w-0 font-medium text-[var(--fg)] whitespace-pre-wrap break-all leading-relaxed">
+                    {task.output || task.title}
+                  </div>
                 </div>
                 <span className="text-sm font-semibold font-mono-num text-[var(--fg)] shrink-0">
                   {active && pct === 0 ? '准备中' : `${pct}%`}
