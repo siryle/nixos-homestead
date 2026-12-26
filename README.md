@@ -62,6 +62,20 @@ nixos/
 当前配置会在缺少硬件文件时拒绝构建正式系统；SSH 支持安装期设置密码（`admin.allowPasswordAuth = true`），若关闭密码登录则必须填写 `admin.authorizedKeys`。
 它不包含无确认的清盘命令；`homelab-install` 会显示磁盘清单、硬拦截受保护数据盘 UUID，并要求输入大写 `YES` 后才会分区。
 
+## HarborDesk UI 升级与维护
+
+实机 `10.10.10.10` 可直接通过 Web UI 完成日常升级、回滚、旧世代清理与电源管理：
+
+1. 打开 `http://10.10.10.10:8090` 并登录管理员账号，进入 **控制面板 → 系统更新与电源**。
+2. 确认顶部显示 **Git 工作区干净**、**nvd 已就绪** 及足够的根分区可用空间。
+3. **日常配置 / HarborDesk 升级**：建议先点 **「拉取并预构建」**（`git pull --ff-only` + `nix build` + 测试 + `nvd diff`，不切换系统），确认无误后再点 **「拉取更新并切换」** 并输入 `SWITCH` 确认。
+   - 升级任务运行在独立瞬态单元 `harbordesk-nixos-job.service` 中，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断。
+   - 本项目 `nixos/flake.nix` 当前锁定了具体 `nixpkgs` commit SHA，系统级/内核升级需先在开发机更新锁文件并经 VMware 验证后推送再拉取切换。
+4. **对比、回滚与清理**：在世代列表中可点 **「对比差异」**（`nvd diff`）或 **「回滚至此世代」**（输入 `ROLLBACK`）；定期点 **「清理旧世代 (GC)」**（输入 `GC`）释放空间。回滚仅恢复系统与软件包，不影响数据库和容器数据。
+5. **电源操作**：支持延迟 5 秒、倒计时内可取消的 **重启服务器**（输入 `REBOOT`）与 **关闭服务器**（输入 `POWEROFF`）；升级、回滚或 GC 执行期间自动锁定。
+
+完整步骤（含离线 ISO 装机后接入 Git 与故障排查）见 [实机升级与维护手册](docs/NIXOS_UPGRADE.md)。
+
 ## 验证
 
 在具备 Nix 和虚拟化支持的 x86_64 Linux 上，从仓库根目录运行：
