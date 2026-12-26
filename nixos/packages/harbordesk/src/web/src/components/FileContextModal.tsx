@@ -14,7 +14,7 @@ export function FileContextModal({
   item: DemoFile;
   onClose: () => void;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
-  onTransfer: () => void;
+  onTransfer: (move?: boolean) => void;
   onShare: () => void;
   permanentDelete?: boolean;
 }) {
@@ -55,8 +55,15 @@ export function FileContextModal({
           <button className={buttonClass} onClick={onShare}>
             分享
           </button>
-          <button className={buttonClass} onClick={onTransfer}>
-            复制 / 移动
+          <button className={buttonClass} onClick={() => onTransfer(false)}>
+            复制到...
+          </button>
+          <button
+            disabled={item.perm !== 'RW'}
+            className={buttonClass}
+            onClick={() => onTransfer(true)}
+          >
+            移动到...
           </button>
           <button
             disabled={item.perm !== 'RW'}

@@ -98,7 +98,7 @@ export function FileActionModal({
   const [dirsLoading, setDirsLoading] = useState(false);
   const [dirsError, setDirsError] = useState('');
   const [dirRevision, setDirRevision] = useState(0);
-  const [move, setMove] = useState(initialMove);
+  const move = initialMove;
   const [code, setCode] = useState('');
   const [hours, setHours] = useState(168);
   const [allowDownload, setAllowDownload] = useState(true);
@@ -440,7 +440,9 @@ export function FileActionModal({
       : mode === 'create'
         ? '新建'
         : mode === 'transfer'
-          ? '移动 / 复制'
+          ? move
+            ? '移动'
+            : '复制'
           : '创建外链分享';
 
   return (
@@ -477,7 +479,9 @@ export function FileActionModal({
               busy ||
               (mode === 'upload' && (!writable || pendingFiles.length === 0)) ||
               (mode === 'create' && !writable) ||
-              (mode === 'transfer' && !destination)
+              (mode === 'transfer' &&
+                (!destination ||
+                  (move && files.some((file) => file.perm !== 'RW'))))
             }
             onClick={() => void submit()}
             className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
@@ -490,7 +494,11 @@ export function FileActionModal({
                 ? pendingFiles.length > 0
                   ? `开始上传（${pendingFiles.length}）`
                   : '开始上传'
-                : '确认'}
+                : mode === 'transfer'
+                  ? move
+                    ? '确认移动'
+                    : '确认复制'
+                  : '确认'}
           </button>
         </>
       }
@@ -927,15 +935,6 @@ export function FileActionModal({
                 </div>
               </>
             )}
-            <label className="inline-flex items-center gap-2 text-[var(--fg-2)] hover:text-[var(--fg)] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                disabled={files.some((file) => file.perm !== 'RW')}
-                checked={move}
-                onChange={(e) => setMove(e.target.checked)}
-              />
-              移动源文件（默认复制）
-            </label>
           </>
         ) : (
           <>

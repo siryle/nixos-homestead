@@ -1095,12 +1095,32 @@ export function FilesView({
                   ? setAction({
                       mode: 'transfer',
                       files: files.filter((f) => checked.includes(f.id)),
+                      move: false,
                     })
-                  : onToast('演示模式不传输真实文件')
+                  : onToast('演示模式不复制真实文件')
               }
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs disabled:opacity-40 cursor-pointer"
             >
-              <FolderInput className="w-3.5 h-3.5" /> 移动 / 复制
+              <Copy className="w-3.5 h-3.5" /> 复制
+            </button>
+            <button
+              type="button"
+              disabled={
+                !checked.length ||
+                files.some((f) => checked.includes(f.id) && f.perm !== 'RW')
+              }
+              onClick={() =>
+                live
+                  ? setAction({
+                      mode: 'transfer',
+                      files: files.filter((f) => checked.includes(f.id)),
+                      move: true,
+                    })
+                  : onToast('演示模式不移动真实文件')
+              }
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs disabled:opacity-40 cursor-pointer"
+            >
+              <FolderInput className="w-3.5 h-3.5" /> 移动
             </button>
             <button
               type="button"
@@ -2026,8 +2046,8 @@ export function FilesView({
           permanentDelete={permanentDelete(contextFile)}
           onClose={() => setContextFile(null)}
           onAction={onAction}
-          onTransfer={() => {
-            setAction({ mode: 'transfer', files: [contextFile] });
+          onTransfer={(move = false) => {
+            setAction({ mode: 'transfer', files: [contextFile], move });
             setContextFile(null);
           }}
           onShare={() => {

@@ -1103,8 +1103,10 @@ test('transfer modal supports breadcrumb browsing, direct path editing, self-dir
     await act(async () => {
       input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
+    assert.equal(document.querySelector('[role="dialog"] h2').textContent, '移动');
+    assert.ok(!document.body.textContent.includes('移动源文件'));
     assert.equal(document.querySelector('select[aria-label="目标挂载卷"]').value, '2');
-    await click('确认');
+    await click('确认移动');
     const moveReq = requests.find((r) => r.url === '/api/files/move');
     assert.deepEqual(moveReq.body, {
       srcMountId: 1,
