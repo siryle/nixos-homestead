@@ -31,7 +31,7 @@ import { formatRate } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
-import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
+import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
 type NetTab = 'interfaces' | 'routes' | 'diag';
@@ -411,12 +411,9 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
 
         {tab === 'interfaces' && (
           <>
-            <section className="rounded-[14px] hd-card p-5 space-y-3">
+            <section className="rounded-[14px] hd-card p-5 flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold m-0">实时吞吐趋势</h2>
-                  <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">主进程直读 /proc/net/dev，零特权采样</p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">实时吞吐趋势</h2>
                 <span className="text-[11px] text-[var(--fg-3)] font-mono-num">3s / 次</span>
               </div>
               <TrafficChart points={overview?.trafficHistory ?? []} />
@@ -424,12 +421,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
 
             <section className="rounded-[14px] hd-card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-                <div>
-                  <h2 className="text-sm font-semibold m-0">物理网卡与虚拟接口</h2>
-                  <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                    支持有线网卡启用/停用与配置、无线 Wi-Fi 开关与扫描连接；禁止停用唯一默认路由网卡
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">物理网卡与虚拟接口</h2>
                 <span className="px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[11px] font-mono-num">
                   {overview?.interfaces.length ?? 0} 个接口 · {overview?.bridgeCount ?? 0} 个容器网桥
                 </span>
@@ -587,7 +579,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                   <div className="font-mono-num mt-0.5 truncate">{overview?.dnsServers?.join(', ') || '—'}</div>
                 </div>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
-                  <div className="text-[11px] text-[var(--fg-3)]">Docker 网桥（只读）</div>
+                  <div className="text-[11px] text-[var(--fg-3)]">Docker 网桥</div>
                   <div className="font-mono-num mt-0.5">{overview?.bridgeCount ?? 0} 个</div>
                 </div>
               </div>
@@ -654,20 +646,20 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
         )}
 
         {tab === 'diag' && (
-          <section className="rounded-[14px] hd-card p-5 space-y-4 max-w-2xl">
+          <section className="rounded-[14px] hd-card p-5 flex flex-col gap-4 max-w-2xl">
             <h2 className="text-sm font-semibold m-0">连通性诊断</h2>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 value={diagTarget}
                 onChange={(e) => setDiagTarget(e.target.value)}
                 placeholder="10.10.10.254 或 223.5.5.5"
-                className={`${fieldClass} flex-1 min-w-[200px] font-mono-num`}
+                className={`${fieldBaseClass} flex-1 min-w-[200px] font-mono-num`}
               />
               <input
                 value={diagPort}
                 onChange={(e) => setDiagPort(e.target.value)}
                 placeholder="端口"
-                className={`${fieldClass} w-20 font-mono-num`}
+                className={`${fieldBaseClass} w-24 shrink-0 font-mono-num`}
               />
               <button type="button" disabled={diagBusy} onClick={() => void handleDiag('ping')} className={`h-9 ${buttonClass}`}>
                 Ping
@@ -707,8 +699,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
         >
           <form className="space-y-3.5 text-xs" onSubmit={(e) => void handleApply(e)}>
             <div className="rounded-lg border border-[var(--warning)]/35 bg-[var(--warning-soft)] p-2.5 text-[11px] text-[var(--warning)]">
-              应用后将启动 60 秒自动回滚倒计时；若未手动点击「确认保留」，系统会自动恢复旧 IP 与 DNS，防止误改失联。
-              {!editIface.connection && !editIface.savedConnection && '（当前无连接配置，将自动创建持久化 profile hd-' + editIface.name + '）'}
+              应用后将启动 60 秒自动回滚倒计时；若未手动点击「确认保留」，系统会自动恢复旧 IP 与 DNS。
             </div>
             <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">IPv4 模式</span>

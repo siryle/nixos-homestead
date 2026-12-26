@@ -29,7 +29,7 @@ import {
 import { request } from '../api';
 import { formatBytes } from '../lib/format';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
-import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
+import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
 type DiskTab = 'disks' | 'mounts' | 'init' | 'smart';
@@ -354,34 +354,21 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">受保护关键盘</div>
             <div className="text-sm font-semibold font-mono-num text-[var(--danger)] mt-0.5">{protectedCount} 块锁定</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">禁格式化 / 禁分区</div>
           </div>
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">可初始化空闲盘</div>
             <div className="text-sm font-semibold font-mono-num text-[var(--accent)] mt-0.5">{idleDisks.length} 块</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">接入新盘后自动识别</div>
           </div>
           <div className="rounded-[14px] hd-card px-4 py-3">
-            <div className="text-[11px] text-[var(--fg-3)]">挂载与联合池</div>
-            <div className="text-sm font-semibold font-mono-num mt-0.5">ext4 / xfs · mergerfs</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">
-              UUID 持久化 · {mergerfsPools.length} 个联合池
-            </div>
+            <div className="text-[11px] text-[var(--fg-3)]">联合存储池</div>
+            <div className="text-sm font-semibold font-mono-num mt-0.5">{mergerfsPools.length} 个</div>
           </div>
         </div>
 
         {tab === 'disks' && (
           <section className="rounded-[14px] hd-card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-              <div>
-                <h2 className="text-sm font-semibold m-0">物理磁盘与保护状态</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                  harbordesk-syshelper 服务端硬拦截承载 /、/boot、/nix/store、SWAP、/srv/storage、/srv/data-ssd 的整块盘
-                </p>
-              </div>
-              <span className="px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[11px] font-mono-num">
-                smartctl -n standby -j
-              </span>
+              <h2 className="text-sm font-semibold m-0">物理磁盘与保护状态</h2>
             </div>
             <div className="p-4 space-y-3">
               {disks.map((d) => (
@@ -468,10 +455,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           <div className="space-y-5">
             <section className="rounded-[14px] hd-card overflow-hidden">
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
-                <h2 className="text-sm font-semibold m-0">网页托管数据盘挂载（storage.json）</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                  开机由 harbordesk-storage-mount.service 按 UUID + nofail 自动挂回，不修改 /etc/fstab
-                </p>
+                <h2 className="text-sm font-semibold m-0">托管数据盘挂载</h2>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -546,14 +530,9 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
 
             <section className="rounded-[14px] hd-card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-                <div>
-                  <h2 className="text-sm font-semibold m-0 inline-flex items-center gap-1.5">
-                    <Layers className="w-4 h-4 text-[var(--accent)]" /> mergerfs 联合存储池
-                  </h2>
-                  <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                    将多个独立 ext4/xfs 分区或目录聚合为单一挂载点，不改变底层盘数据；卸载或移除池不会删除任何文件
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0 inline-flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-[var(--accent)]" /> mergerfs 联合存储池
+                </h2>
                 <button
                   type="button"
                   disabled={!overview?.helperConnected || overview?.mergerfsReady === false}
@@ -691,15 +670,12 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           <section className="rounded-[14px] hd-card overflow-hidden max-w-2xl">
             <form onSubmit={(e) => void handleDryRun(e)}>
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
-                <h2 className="text-sm font-semibold m-0">初始化新盘向导（GPT → ext4/xfs → UUID 挂载）</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                  仅列出未挂载且非受保护的空闲盘；执行前会先进行 Dry-run 预演并要求手输设备名二次确认
-                </p>
+                <h2 className="text-sm font-semibold m-0">初始化新盘向导</h2>
               </div>
               <div className="p-5 space-y-4 text-xs">
                 {idleDisks.length === 0 ? (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 p-4 text-[var(--fg-2)]">
-                    当前没有可初始化的空闲盘（现有系统盘与主数据盘均处于硬保护锁定状态）。接入新磁盘后点击右上角刷新即可识别。
+                    当前没有可初始化的空闲盘。接入新磁盘后点击右上角刷新即可识别。
                   </div>
                 ) : (
                   <>
@@ -727,7 +703,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                       </label>
                     </div>
                     <label className="flex flex-col gap-1.5">
-                      <span className="font-medium text-[var(--fg-2)]">挂载点（须在 /srv/pools/&lt;名称&gt; 或 /mnt/&lt;名称&gt;）</span>
+                      <span className="font-medium text-[var(--fg-2)]">挂载点</span>
                       <input required value={initMount} onChange={(e) => setInitMount(e.target.value)} placeholder="/srv/pools/movies" className={`${fieldClass} font-mono-num`} />
                     </label>
                   </>
@@ -930,7 +906,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
         >
           <form onSubmit={(e) => void handleSaveMergerPool(e)} className="space-y-3.5 text-xs">
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">聚合挂载点（须在 /srv/pools/&lt;名称&gt; 或 /mnt/&lt;名称&gt;）</span>
+              <span className="font-medium text-[var(--fg-2)]">聚合挂载点</span>
               <input
                 required
                 disabled={Boolean(editingPoolId)}
@@ -942,7 +918,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             </label>
 
             <div className="space-y-1.5">
-              <div className="font-medium text-[var(--fg-2)]">分支目录（至少 2 个，支持 /srv/pools/*、/mnt/*、/srv/storage/&lt;子目录&gt;）</div>
+              <div className="font-medium text-[var(--fg-2)]">分支目录（至少 2 个）</div>
               {candidateBranches.length > 0 && (
                 <div className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-2.5">
                   {candidateBranches.map((br) => (
@@ -968,7 +944,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                     }
                   }}
                   placeholder="手动添加分支路径，例如 /srv/storage/media"
-                  className={`${fieldClass} font-mono-num flex-1`}
+                  className={`${fieldBaseClass} font-mono-num flex-1 min-w-0`}
                 />
                 <button type="button" onClick={addCustomBranch} className={buttonClass}>
                   添加
@@ -998,7 +974,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-[var(--fg-2)]">写入策略（category.create）</span>
+                <span className="font-medium text-[var(--fg-2)]">写入策略</span>
                 <select value={poolPolicy} onChange={(e) => setPoolPolicy(e.target.value)} className={fieldClass}>
                   <option value="epmfs">epmfs（保留目录结构 + 剩余空间最大，推荐）</option>
                   <option value="mfs">mfs（全局剩余空间最大）</option>
@@ -1010,7 +986,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                 </select>
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-[var(--fg-2)]">最小保留空间（minfreespace）</span>
+                <span className="font-medium text-[var(--fg-2)]">最小保留空间</span>
                 <input
                   value={poolMinFree}
                   onChange={(e) => setPoolMinFree(e.target.value)}

@@ -262,36 +262,27 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">协议与加密</div>
             <div className="text-sm font-semibold font-mono-num mt-0.5">SMB3 · 强制加密</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">禁用访客与 root</div>
           </div>
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">监听接口 / 端口</div>
             <div className="text-sm font-semibold font-mono-num mt-0.5 truncate">{lanIfaces || '—'} :445</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">bind interfaces only</div>
           </div>
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">活跃会话</div>
             <div className="text-sm font-semibold font-mono-num mt-0.5">{sessions.length} 个</div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">实时来自 smbstatus</div>
           </div>
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">配置校验</div>
             <div className={`text-sm font-semibold mt-0.5 ${status?.testparmOk ? 'text-[var(--success)]' : 'text-[var(--warning)]'}`}>
-              {loading ? '读取中…' : status?.testparmOk ? 'testparm 通过' : status?.testparmError ? '校验异常' : '未校验'}
+              {loading ? '读取中…' : status?.testparmOk ? '已通过' : status?.testparmError ? '校验异常' : '未校验'}
             </div>
-            <div className="text-[11px] text-[var(--fg-3)] mt-0.5">{status?.managed ? '写入即生效 · 重启保留' : '当前为只读/默认配置'}</div>
           </div>
         </div>
 
         {tab === 'shares' && (
           <section className="rounded-[14px] hd-card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-              <div>
-                <h2 className="text-sm font-semibold m-0">导出共享目录</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                  修改前自动备份并执行 testparm 校验；与 /run/homelab/smb.conf 故障回退完全隔离
-                </p>
-              </div>
+              <h2 className="text-sm font-semibold m-0">导出共享目录</h2>
               {status?.hostAddress && (
                 <span className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] font-mono-num text-[11px]">
                   \\{status.hostAddress}\
@@ -438,10 +429,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
         {tab === 'users' && (
           <section className="rounded-[14px] hd-card overflow-hidden">
             <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-              <div>
-                <h2 className="text-sm font-semibold m-0">SMB 用户（passdb.tdb）</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">需对应已存在的 Linux 本地账号；禁止在网页端管理 root</p>
-              </div>
+              <h2 className="text-sm font-semibold m-0">SMB 用户</h2>
               <button
                 type="button"
                 disabled={!canWrite}
@@ -504,17 +492,14 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
             <form onSubmit={(e) => void handleSaveGlobal(e)}>
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
                 <h2 className="text-sm font-semibold m-0">全局安全与接口绑定</h2>
-                <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                  安全基线强制锁定：SMB3、强制加密（AES）、禁用访客、禁止 root、仅绑定指定接口
-                </p>
               </div>
               <div className="p-5 space-y-4 text-xs">
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">工作组（Workgroup）</span>
+                  <span className="font-medium text-[var(--fg-2)]">工作组</span>
                   <input value={wgDraft} onChange={(e) => setWgDraft(e.target.value)} className={`${fieldClass} font-mono-num`} />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">监听网卡（逗号分隔，自动包含 lo）</span>
+                  <span className="font-medium text-[var(--fg-2)]">监听网卡</span>
                   <input value={ifacesDraft} onChange={(e) => setIfacesDraft(e.target.value)} placeholder="eno1" className={`${fieldClass} font-mono-num`} />
                   <span className="text-[11px] text-[var(--warning)]">
                     提醒：若切换绑定到其他网卡（如 enp4s0），请同步确认防火墙已放行该接口的 TCP 445 端口。
@@ -549,7 +534,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">目录路径（须位于 /srv/ 或 /mnt/ 下）</span>
+              <span className="font-medium text-[var(--fg-2)]">目录路径</span>
               <input
                 required
                 value={shareDraft.path}
@@ -559,7 +544,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">授权用户（逗号分隔）</span>
+              <span className="font-medium text-[var(--fg-2)]">授权用户</span>
               <input
                 required
                 value={shareDraft.validUsers}
@@ -569,7 +554,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">备注（可选）</span>
+              <span className="font-medium text-[var(--fg-2)]">备注</span>
               <input
                 value={shareDraft.comment}
                 onChange={(e) => setShareDraft({ ...shareDraft, comment: e.target.value })}
@@ -591,7 +576,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
                   checked={shareDraft.browseable}
                   onChange={(e) => setShareDraft({ ...shareDraft, browseable: e.target.checked })}
                 />
-                允许网络发现（browseable）
+                允许网络发现
               </label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -620,7 +605,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">SMB 密码（至少 6 位）</span>
+              <span className="font-medium text-[var(--fg-2)]">SMB 密码</span>
               <input
                 required
                 minLength={6}

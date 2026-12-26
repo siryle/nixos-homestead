@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { Modal } from './Modal';
 
-export const fieldClass =
-  'w-full rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)]/70 px-3 py-2 text-xs outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--surface-solid)]';
+export const fieldBaseClass =
+  'rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)]/70 px-3 py-2 text-xs outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--surface-solid)]';
+export const fieldClass = `w-full ${fieldBaseClass}`;
 export const buttonClass =
   'rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-medium shadow-[var(--shadow-sm)] hover:bg-[var(--hover)] active:scale-[0.98] transition-all disabled:opacity-40 cursor-pointer';
 export function ActionDialog({
