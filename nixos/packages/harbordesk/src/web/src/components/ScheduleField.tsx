@@ -63,7 +63,7 @@ export function ScheduleField({
             if (e.target.value === 'cron') edit();
             else onChange(e.target.value);
           }}
-          className={fieldClass + ' max-w-[230px]'}
+          className={`${fieldClass} h-9 flex-1 min-w-[180px]`}
         >
           <option value="off">关闭</option>
           <option value="daily">每天一次（24 小时间隔）</option>
@@ -71,7 +71,11 @@ export function ScheduleField({
           <option value="cron">自定义 Cron</option>
         </select>
         {!isPresetSchedule(value) && (
-          <button className={buttonClass} onClick={edit}>
+          <button
+            type="button"
+            className={`${buttonClass} h-9 inline-flex items-center font-mono-num whitespace-nowrap shrink-0`}
+            onClick={edit}
+          >
             {value} · 编辑
           </button>
         )}
