@@ -62,6 +62,7 @@ in
     runHook preCheck
     go test -count=1 \
       ./internal/syshelper \
+      ./internal/stackpier \
       ./internal/cron \
       ./internal/httpx \
       ./internal/webui \

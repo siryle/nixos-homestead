@@ -28,6 +28,37 @@ type localImageInfo struct {
 	RepoTags                  []string `json:"RepoTags"`
 	RepoDigests               []string `json:"RepoDigests"`
 	Architecture, Os, Variant string
+	Config                    struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+func isBareDockerHubImage(image string) bool {
+	if image == "" || strings.Contains(image, "/") || strings.Contains(image, "@") {
+		return false
+	}
+	registry, repo, _, ok := parseImageReference(image)
+	return ok && registry == "registry-1.docker.io" && strings.HasPrefix(repo, "library/")
+}
+
+func isBareImageTagLocal(image string) bool {
+	if !isBareDockerHubImage(image) {
+		return false
+	}
+	_, _, tag, ok := parseImageReference(image)
+	return ok && strings.EqualFold(tag, "local")
+}
+
+func isRegistryMissingOrDenied(errText string) bool {
+	lower := strings.ToLower(errText)
+	return strings.Contains(lower, "requested access to the resource is denied") ||
+		strings.Contains(lower, "manifest unknown") ||
+		strings.Contains(lower, "name unknown") ||
+		strings.Contains(lower, "repository name not known") ||
+		strings.Contains(lower, "unexpected registry status 401") ||
+		strings.Contains(lower, "unexpected registry status 403") ||
+		strings.Contains(lower, "unexpected registry status 404") ||
+		(strings.Contains(lower, "denied") && strings.Contains(lower, "unauthorized"))
 }
 
 func (l localImageInfo) matchesDigest(digest string) bool {

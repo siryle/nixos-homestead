@@ -874,6 +874,11 @@ func isLocalOnlyImage(locals []localImageInfo, strict bool) bool {
 		return false
 	}
 	for _, local := range locals {
+		// docker compose build stamps com.docker.compose.project onto image config labels;
+		// pulled registry images do not carry this label (even under containerd image store).
+		if strings.TrimSpace(local.Config.Labels["com.docker.compose.project"]) != "" {
+			continue
+		}
 		if local.RepoDigests == nil {
 			if !strict {
 				return false
@@ -898,7 +903,8 @@ func (e *Engine) CheckUpdates(ctx context.Context, out func(string)) (Updates, e
 		}
 		if cfg, cfgErr := validateCompose(s.Compose); cfgErr == nil {
 			for svcName, svc := range cfg.Services {
-				if svc["build"] != nil {
+				pullPolicy, _ := svc["pull_policy"].(string)
+				if svc["build"] != nil || strings.EqualFold(strings.TrimSpace(pullPolicy), "never") {
 					buildServices[s.Name+"\x00"+svcName] = true
 				}
 			}
@@ -908,6 +914,13 @@ func (e *Engine) CheckUpdates(ctx context.Context, out func(string)) (Updates, e
 	skippedLocal := map[string]bool{}
 	for _, c := range state.Containers {
 		if c.Image == "" || c.Image == "<none>" || c.Image == "local-build" || strings.HasPrefix(c.Image, "sha256:") || strings.Contains(c.Image, "@sha256:") {
+			continue
+		}
+		if isBareImageTagLocal(c.Image) {
+			if !skippedLocal[c.Image] {
+				skippedLocal[c.Image] = true
+				out(c.Image + ": 本地镜像，已跳过检查\n")
+			}
 			continue
 		}
 		if c.Stack != "" && c.Service != "" && buildServices[c.Stack+"\x00"+c.Service] {
@@ -1003,6 +1016,9 @@ func (e *Engine) CheckUpdates(ctx context.Context, out func(string)) (Updates, e
 	return result, nil
 }
 func (e *Engine) checkImage(ctx context.Context, image string, containers []Container) (bool, error) {
+	if isBareImageTagLocal(image) {
+		return false, errLocalImage
+	}
 	locals := []localImageInfo{}
 	seen := map[string]bool{}
 	for _, c := range containers {
@@ -1047,6 +1063,9 @@ func (e *Engine) checkImage(ctx context.Context, image string, containers []Cont
 		if headErr != nil {
 			if isRegistryRateLimitError(headErr.Error()) {
 				return false, headErr
+			}
+			if isBareDockerHubImage(image) && isRegistryMissingOrDenied(headErr.Error()) {
+				return false, errLocalImage
 			}
 		} else if digest != "" {
 			headDigest = digest
@@ -1096,6 +1115,9 @@ func (e *Engine) checkImage(ctx context.Context, image string, containers []Cont
 	}
 	text, err := e.exec(ctx, []string{"manifest", "inspect", "--verbose", image}, RunOptions{Timeout: time.Minute, FullOutput: true})
 	if err != nil {
+		if isBareDockerHubImage(image) && isRegistryMissingOrDenied(err.Error()) {
+			return false, errLocalImage
+		}
 		return false, err
 	}
 	type manifest struct {

@@ -123,3 +123,38 @@ func TestNetworksIgnoresIndividual404(t *testing.T) {
 		t.Fatalf("unexpected networks: %+v", nets)
 	}
 }
+
+func TestLocalOnlyImageDetection(t *testing.T) {
+	composeBuilt := localImageInfo{
+		ID:          "sha256:aaa",
+		RepoDigests: []string{"linky@sha256:aaa"},
+	}
+	composeBuilt.Config.Labels = map[string]string{"com.docker.compose.project": "linky"}
+	if !isLocalOnlyImage([]localImageInfo{composeBuilt}, true) {
+		t.Fatal("expected docker-compose built image treated as local even with containerd RepoDigests")
+	}
+
+	pulled := localImageInfo{
+		ID:          "sha256:bbb",
+		RepoDigests: []string{"gitea/gitea@sha256:bbb"},
+	}
+	if isLocalOnlyImage([]localImageInfo{pulled}, true) {
+		t.Fatal("expected pulled registry image not treated as local")
+	}
+
+	if !isBareImageTagLocal("waymark:local") || !isBareImageTagLocal("mirage:LOCAL") {
+		t.Fatal("expected bare :local images treated as local")
+	}
+	if isBareImageTagLocal("gitea.example.com/team/app:local") || isBareImageTagLocal("nginx:alpine") {
+		t.Fatal("did not expect namespaced :local or official :alpine treated as bare local")
+	}
+	if !isBareDockerHubImage("javstrm:latest") || isBareDockerHubImage("org/app:latest") || isBareDockerHubImage("ghcr.io/org/app:latest") {
+		t.Fatal("unexpected isBareDockerHubImage classification")
+	}
+	if !isRegistryMissingOrDenied("errors:\ndenied: requested access to the resource is denied\nunauthorized: authentication required") {
+		t.Fatal("expected denied/unauthorized manifest error detected")
+	}
+	if !isRegistryMissingOrDenied("unexpected registry status 404") || isRegistryMissingOrDenied("token status 401") || isRegistryMissingOrDenied("toomanyrequests: HTTP 429") {
+		t.Fatal("unexpected isRegistryMissingOrDenied classification")
+	}
+}
