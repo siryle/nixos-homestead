@@ -1001,6 +1001,16 @@ button:active:not(:disabled) {
   }
 }
 
+/* Indeterminate progress bar animation for queued / 0% tasks */
+@keyframes hd-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.hd-progress-indeterminate {
+  width: 38%;
+  animation: hd-progress-slide 1.25s ease-in-out infinite;
+}
+
 /* Top Bar Notification / Task Popover */
 .hd-os-popover {
   position: absolute;

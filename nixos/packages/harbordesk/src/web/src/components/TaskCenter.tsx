@@ -1,22 +1,52 @@
 import { useEffect, useRef, useState } from 'react';
-import { Trash2, XCircle } from 'lucide-react';
+import { FolderInput, Trash2, XCircle } from 'lucide-react';
 import { request } from '../api';
+import { formatBytes } from '../lib/format';
 import { ActionDialog, buttonClass } from './ManagementUI';
 import { Modal } from './Modal';
 
 export interface WorkspaceTask {
   id: string;
   source: string;
+  type?: string;
   title: string;
   status: string;
   createdAt: string;
   finishedAt?: string;
   progress: number;
+  doneBytes?: number;
+  totalBytes?: number;
+  speedBps?: number;
   output?: string;
   canCancel: boolean;
 }
 
-const isActive = (status: string) => status === 'queued' || status === 'running';
+export const isTaskActive = (status: string) =>
+  status === 'queued' || status === 'running';
+
+const isActive = isTaskActive;
+
+export function isTransferTask(task: WorkspaceTask): boolean {
+  return (
+    task.type === 'copy' ||
+    task.type === 'move' ||
+    task.type === 'extract' ||
+    (task.source === 'files' && (!task.type || (task.totalBytes ?? 0) > 0))
+  );
+}
+
+export function formatTaskBytes(task: WorkspaceTask): string {
+  const total = task.totalBytes ?? 0;
+  const done = task.doneBytes ?? 0;
+  if (total <= 0) return '';
+  return `${formatBytes(Math.min(done, total))} / ${formatBytes(total)}`;
+}
+
+export function formatTaskSpeed(task: WorkspaceTask): string {
+  const speed = task.speedBps ?? 0;
+  if (speed <= 0 || !isTaskActive(task.status)) return '';
+  return `${formatBytes(speed)}/s`;
+}
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -254,12 +284,29 @@ export function TasksView({
                   <span>{SOURCE_LABELS[task.source] ?? task.source}</span>
                   <span>{formatTaskTime(task.createdAt)}</span>
                 </div>
-                {isActive(task.status) && task.progress > 0 && (
-                  <div className="h-1.5 rounded-full bg-[var(--hover)] overflow-hidden mt-2">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-400 transition-[width] duration-300"
-                      style={{ width: `${Math.min(100, task.progress)}%` }}
-                    />
+                {isActive(task.status) && (task.progress > 0 || isTransferTask(task)) && (
+                  <div className="mt-2 space-y-1">
+                    <div className="h-1.5 rounded-full bg-[var(--hover)] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-400 transition-[width] duration-300 ${
+                          task.progress > 0 ? '' : 'hd-progress-indeterminate'
+                        }`}
+                        style={
+                          task.progress > 0
+                            ? { width: `${Math.min(100, task.progress)}%` }
+                            : undefined
+                        }
+                      />
+                    </div>
+                    {(task.progress > 0 || (task.totalBytes ?? 0) > 0) && (
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-num text-[var(--fg-3)]">
+                        <span>
+                          {formatTaskBytes(task) || (task.status === 'queued' ? '等待开始' : '处理中')}
+                          {formatTaskSpeed(task) ? ` · ${formatTaskSpeed(task)}` : ''}
+                        </span>
+                        <span>{Math.min(100, Math.round(task.progress))}%</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </button>
@@ -423,6 +470,14 @@ export function TaskDialog({
   }, [task?.output]);
 
   const active = !task || isActive(task.status);
+  const transfer = Boolean(task && isTransferTask(task));
+  const pct = task
+    ? task.status === 'success'
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(task.progress || 0)))
+    : 0;
+  const bytesText = task ? formatTaskBytes(task) : '';
+  const speedText = task ? formatTaskSpeed(task) : '';
   const statusText =
     task?.status === 'success'
       ? '操作已完成'
@@ -438,8 +493,12 @@ export function TaskDialog({
     <>
       <Modal
         title={task?.title || '任务详情'}
-        subtitle="你可以关闭此窗口，任务会继续在后台执行。"
-        wide
+        subtitle={
+          active
+            ? '你可以点击「在后台继续」或关闭窗口，进度会保留在桌面顶端显示。'
+            : '任务已结束。'
+        }
+        wide={!transfer}
         onClose={onClose}
         footer={
           <>
@@ -497,16 +556,80 @@ export function TaskDialog({
               {error}
             </p>
           )}
-          <pre
-            ref={preRef}
-            tabIndex={0}
-            className="min-h-[260px] max-h-[56vh] overflow-auto rounded-[14px] border border-[var(--border)] bg-[var(--code-bg)] p-4 text-xs font-mono-num leading-relaxed text-slate-200 whitespace-pre-wrap break-words m-0"
-          >
-            {task?.output || '正在连接任务输出…'}
-            {task?.status === 'running' && (
-              <span className="inline-block w-1.5 h-3.5 ml-1 align-middle bg-[var(--accent)] animate-pulse" />
-            )}
-          </pre>
+          {transfer && task ? (
+            <div className="rounded-[14px] border border-[var(--border)] bg-[var(--surface-2)]/55 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-[var(--fg-2)]">
+                  <FolderInput className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <span className="truncate font-medium text-[var(--fg)]">
+                    {task.output?.split('\n')[0] || task.title}
+                  </span>
+                </div>
+                <span className="text-sm font-semibold font-mono-num text-[var(--fg)] shrink-0">
+                  {active && pct === 0 ? '准备中' : `${pct}%`}
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label="传输进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={active && pct === 0 ? undefined : pct}
+                className="h-2.5 rounded-full bg-[var(--hover)] overflow-hidden"
+              >
+                <div
+                  className={`h-full rounded-full transition-[width] duration-300 ${
+                    task.status === 'success'
+                      ? 'bg-[var(--success)]'
+                      : task.status === 'error'
+                        ? 'bg-[var(--danger)]'
+                        : task.status === 'canceled'
+                          ? 'bg-[var(--fg-3)]'
+                          : active && pct === 0
+                            ? 'bg-gradient-to-r from-blue-600 to-sky-400 hd-progress-indeterminate'
+                            : 'bg-gradient-to-r from-blue-600 to-sky-400'
+                  }`}
+                  style={
+                    active && pct === 0 ? undefined : { width: `${pct}%` }
+                  }
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num text-[var(--fg-2)]">
+                <span>
+                  {bytesText ||
+                    (task.status === 'success'
+                      ? '已完成'
+                      : task.status === 'queued'
+                        ? '正在排队等待处理…'
+                        : '正在计算或执行文件操作…')}
+                </span>
+                {speedText && (
+                  <span className="text-[var(--accent)] font-medium">
+                    {speedText}
+                  </span>
+                )}
+              </div>
+              {task.status === 'error' && task.output && (
+                <pre
+                  role="alert"
+                  className="m-0 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-3 text-xs font-mono-num text-[var(--danger)] whitespace-pre-wrap break-words"
+                >
+                  {task.output}
+                </pre>
+              )}
+            </div>
+          ) : (
+            <pre
+              ref={preRef}
+              tabIndex={0}
+              className="min-h-[260px] max-h-[56vh] overflow-auto rounded-[14px] border border-[var(--border)] bg-[var(--code-bg)] p-4 text-xs font-mono-num leading-relaxed text-slate-200 whitespace-pre-wrap break-words m-0"
+            >
+              {task?.output || '正在连接任务输出…'}
+              {task?.status === 'running' && (
+                <span className="inline-block w-1.5 h-3.5 ml-1 align-middle bg-[var(--accent)] animate-pulse" />
+              )}
+            </pre>
+          )}
         </div>
       </Modal>
       {confirmCancel && task && (

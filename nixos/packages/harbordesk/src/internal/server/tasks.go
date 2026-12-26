@@ -29,11 +29,15 @@ func validContainerTaskID(id string) bool {
 type workspaceTask struct {
 	ID         string  `json:"id"`
 	Source     string  `json:"source"`
+	Type       string  `json:"type,omitempty"`
 	Title      string  `json:"title"`
 	Status     string  `json:"status"`
 	CreatedAt  string  `json:"createdAt"`
 	FinishedAt string  `json:"finishedAt,omitempty"`
 	Progress   float64 `json:"progress"`
+	DoneBytes  int64   `json:"doneBytes,omitempty"`
+	TotalBytes int64   `json:"totalBytes,omitempty"`
+	SpeedBps   int64   `json:"speedBps,omitempty"`
 	Output     string  `json:"output,omitempty"`
 	CanCancel  bool    `json:"canCancel"`
 }
@@ -86,7 +90,20 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 				output += "\n" + task.Error
 			}
 		}
-		items = append(items, workspaceTask{ID: "task:" + task.ID, Source: source, Title: task.Title, Status: status, CreatedAt: task.CreatedAt.UTC().Format(time.RFC3339Nano), Progress: task.Progress, Output: output, CanCancel: taskActive(status) && (source == "files" || source == "scripts")})
+		items = append(items, workspaceTask{
+			ID:         "task:" + task.ID,
+			Source:     source,
+			Type:       task.Type,
+			Title:      task.Title,
+			Status:     status,
+			CreatedAt:  task.CreatedAt.UTC().Format(time.RFC3339Nano),
+			Progress:   task.Progress,
+			DoneBytes:  task.DoneBytes,
+			TotalBytes: task.TotalBytes,
+			SpeedBps:   task.SpeedBps,
+			Output:     output,
+			CanCancel:  taskActive(status) && (source == "files" || source == "scripts"),
+		})
 	}
 	if user.Role == "admin" && s.spApp != nil {
 		for _, task := range s.spApp.WorkspaceTasks() {
@@ -205,7 +222,7 @@ func (s *Server) workspaceTasks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	last := ""
 	iteration := 0
@@ -234,7 +251,7 @@ func (s *Server) workspaceTasks(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 			last = string(encoded)
-		} else if iteration%15 == 0 {
+		} else if iteration%30 == 0 {
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

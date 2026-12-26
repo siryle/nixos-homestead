@@ -1,7 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, LogOut, Monitor, PanelRight, Search, Settings, X } from 'lucide-react';
+import {
+  Bell,
+  FolderInput,
+  LogOut,
+  Monitor,
+  PanelRight,
+  Search,
+  Settings,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { request } from '../../api';
 import type { AuthUser, PageId } from '../../types';
-import type { WorkspaceTask } from '../TaskCenter';
+import {
+  formatTaskBytes,
+  formatTaskSpeed,
+  isTaskActive,
+  isTransferTask,
+  type WorkspaceTask,
+} from '../TaskCenter';
 import { DesktopAppIcon } from './desktopApps';
 import type { DesktopWinState } from './DesktopWindow';
 
@@ -22,6 +39,7 @@ interface DesktopTopBarProps {
   onTaskClick: (id: PageId) => void;
   onTaskClose: (id: PageId) => void;
   onOpenTasks: () => void;
+  onInspectTask?: (taskId: string) => void;
   onOpenSettings: () => void;
   onToggleWidget: () => void;
   onOpenSearch: () => void;
@@ -59,6 +77,7 @@ export function DesktopTopBar({
   onTaskClick,
   onTaskClose,
   onOpenTasks,
+  onInspectTask,
   onOpenSettings,
   onToggleWidget,
   onOpenSearch,
@@ -66,7 +85,9 @@ export function DesktopTopBar({
 }: DesktopTopBarProps) {
   const [clock, setClock] = useState(() => formatClock(new Date()));
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
+  const transferRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock(formatClock(new Date())), 15000);
@@ -74,14 +95,20 @@ export function DesktopTopBar({
   }, []);
 
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!popoverOpen && !transferOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
         setPopoverOpen(false);
       }
+      if (transferRef.current && !transferRef.current.contains(e.target as Node)) {
+        setTransferOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopoverOpen(false);
+      if (e.key === 'Escape') {
+        setPopoverOpen(false);
+        setTransferOpen(false);
+      }
     };
     window.addEventListener('click', onDocClick);
     window.addEventListener('keydown', onKey);
@@ -89,9 +116,33 @@ export function DesktopTopBar({
       window.removeEventListener('click', onDocClick);
       window.removeEventListener('keydown', onKey);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, transferOpen]);
 
   const recentTasks = tasks.slice(0, 6);
+  const activeTransfers = tasks.filter(
+    (t) => isTaskActive(t.status) && isTransferTask(t),
+  );
+  useEffect(() => {
+    if (activeTransfers.length === 0) setTransferOpen(false);
+  }, [activeTransfers.length]);
+
+  const primaryTransfer = activeTransfers[0] ?? null;
+  const aggregatePct = (() => {
+    if (!activeTransfers.length) return 0;
+    const totalBytes = activeTransfers.reduce((s, t) => s + (t.totalBytes ?? 0), 0);
+    if (totalBytes > 0) {
+      const doneBytes = activeTransfers.reduce(
+        (s, t) => s + Math.min(t.doneBytes ?? 0, t.totalBytes ?? 0),
+        0,
+      );
+      return Math.max(0, Math.min(100, Math.round((doneBytes / totalBytes) * 100)));
+    }
+    const avg =
+      activeTransfers.reduce((s, t) => s + (t.progress || 0), 0) /
+      activeTransfers.length;
+    return Math.max(0, Math.min(100, Math.round(avg)));
+  })();
+  const primarySpeed = primaryTransfer ? formatTaskSpeed(primaryTransfer) : '';
 
   return (
     <header className="hd-os-topbar">
@@ -165,8 +216,148 @@ export function DesktopTopBar({
         )}
       </div>
 
-      {/* Right: Demo chip + Status / Account / Controls Pill */}
+      {/* Right: Background transfer progress + Demo chip + Status / Account / Controls Pill */}
       <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+        {!isDemo && primaryTransfer && (
+          <div ref={transferRef} className="relative flex items-center">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPopoverOpen(false);
+                setTransferOpen((v) => !v);
+              }}
+              aria-label="后台传输进度"
+              aria-expanded={transferOpen}
+              title={
+                activeTransfers.length > 1
+                  ? `${activeTransfers.length} 项传输任务进行中`
+                  : primaryTransfer.title
+              }
+              className="hd-os-pill cursor-pointer hover:bg-slate-900/55 transition-colors px-2 gap-2 max-w-[260px]"
+            >
+              <FolderInput
+                className="w-3.5 h-3.5 text-sky-300 shrink-0 animate-pulse"
+                strokeWidth={1.8}
+              />
+              <span className="hidden sm:inline text-[11px] font-medium text-white/92 truncate max-w-[100px]">
+                {activeTransfers.length > 1
+                  ? `${activeTransfers.length} 项传输`
+                  : primaryTransfer.title}
+              </span>
+              <span
+                role="progressbar"
+                aria-label="后台传输总进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={aggregatePct > 0 ? aggregatePct : undefined}
+                className="w-14 sm:w-16 h-1.5 rounded-full bg-white/18 overflow-hidden shrink-0"
+              >
+                <span
+                  className={`block h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-500 transition-[width] duration-300 ${
+                    aggregatePct > 0 ? '' : 'hd-progress-indeterminate'
+                  }`}
+                  style={aggregatePct > 0 ? { width: `${aggregatePct}%` } : undefined}
+                />
+              </span>
+              <span className="text-[10.5px] font-mono-num text-sky-200 shrink-0">
+                {aggregatePct > 0 ? `${aggregatePct}%` : '处理中'}
+              </span>
+              {primarySpeed && activeTransfers.length === 1 && (
+                <span className="hidden xl:inline text-[10px] font-mono-num text-white/65 shrink-0">
+                  {primarySpeed}
+                </span>
+              )}
+            </button>
+            {transferOpen && (
+              <div
+                role="region"
+                aria-label="后台传输任务"
+                onClick={(e) => e.stopPropagation()}
+                className="hd-os-popover"
+              >
+                <div className="flex items-center justify-between px-3 py-2 border-b border-white/12">
+                  <span className="text-[11.5px] font-semibold text-white">
+                    后台传输进度
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-200 font-mono-num">
+                    {activeTransfers.length} 进行中
+                  </span>
+                </div>
+                <div className="max-h-[260px] overflow-y-auto no-scrollbar divide-y divide-white/8">
+                  {activeTransfers.map((t) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(t.progress || 0)));
+                    const bytes = formatTaskBytes(t);
+                    const speed = formatTaskSpeed(t);
+                    return (
+                      <div key={t.id} className="px-3 py-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTransferOpen(false);
+                              if (onInspectTask) onInspectTask(t.id);
+                              else onOpenTasks();
+                            }}
+                            className="text-left text-white/92 hover:text-sky-200 truncate font-medium cursor-pointer flex-1 min-w-0"
+                            title="查看详情"
+                          >
+                            {t.title}
+                          </button>
+                          <span className="shrink-0 text-[10.5px] font-mono-num text-sky-300">
+                            {pct > 0 ? `${pct}%` : '处理中'}
+                          </span>
+                          {t.canCancel && (
+                            <button
+                              type="button"
+                              aria-label={`终止 ${t.title}`}
+                              title="终止任务"
+                              onClick={() => {
+                                void request(
+                                  `/api/harbordesk/tasks/${encodeURIComponent(t.id)}/cancel`,
+                                  { method: 'POST', body: '{}' },
+                                ).catch(() => {});
+                              }}
+                              className="text-white/55 hover:text-rose-300 shrink-0 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="h-[4px] rounded-full bg-white/14 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-500 transition-[width] duration-300 ${
+                              pct > 0 ? '' : 'hd-progress-indeterminate'
+                            }`}
+                            style={pct > 0 ? { width: `${pct}%` } : undefined}
+                          />
+                        </div>
+                        {(bytes || speed) && (
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono-num text-white/60">
+                            <span>{bytes}</span>
+                            <span>{speed}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="px-2.5 py-2 border-t border-white/12">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransferOpen(false);
+                      onOpenTasks();
+                    }}
+                    className="w-full h-7 rounded-[7px] bg-white/12 hover:bg-white/20 text-[11px] font-medium text-white transition-colors cursor-pointer"
+                  >
+                    打开任务中心
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {isDemo && (
           <span className="hidden lg:inline-flex items-center h-[28px] px-2.5 rounded-[9px] text-[10.5px] font-medium text-amber-200 bg-amber-500/25 border border-amber-300/35 backdrop-blur-xl">
             演示模式
@@ -214,12 +405,22 @@ export function DesktopTopBar({
                     ) : (
                       recentTasks.map((t) => {
                         const isRun = t.status === 'queued' || t.status === 'running';
+                        const pct = Math.max(0, Math.min(100, Math.round(t.progress || 0)));
+                        const speed = formatTaskSpeed(t);
                         return (
                           <div key={t.id} className="px-3 py-2.5 space-y-1.5">
                             <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="text-white/92 truncate font-medium">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPopoverOpen(false);
+                                  if (onInspectTask) onInspectTask(t.id);
+                                  else onOpenTasks();
+                                }}
+                                className="text-left text-white/92 hover:text-sky-200 truncate font-medium cursor-pointer min-w-0 flex-1"
+                              >
                                 {t.title}
-                              </span>
+                              </button>
                               <span
                                 className={`shrink-0 text-[10px] font-mono-num ${
                                   t.status === 'success'
@@ -231,15 +432,26 @@ export function DesktopTopBar({
                                         : 'text-white/55'
                                 }`}
                               >
-                                {TASK_STATUS_LABEL[t.status] ?? t.status}
+                                {isRun && pct > 0
+                                  ? `${pct}%`
+                                  : (TASK_STATUS_LABEL[t.status] ?? t.status)}
                               </span>
                             </div>
                             {isRun && (
-                              <div className="h-[3px] rounded-full bg-white/14 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-500 transition-[width] duration-300"
-                                  style={{ width: `${Math.max(4, Math.min(100, t.progress || 10))}%` }}
-                                />
+                              <div className="space-y-1">
+                                <div className="h-[3px] rounded-full bg-white/14 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-500 transition-[width] duration-300 ${
+                                      pct > 0 ? '' : 'hd-progress-indeterminate'
+                                    }`}
+                                    style={pct > 0 ? { width: `${Math.max(4, pct)}%` } : undefined}
+                                  />
+                                </div>
+                                {speed && (
+                                  <div className="text-[10px] font-mono-num text-white/55 text-right">
+                                    {speed}
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>

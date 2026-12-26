@@ -1234,11 +1234,13 @@ export default function App() {
           snapshot={snapshot}
           storagePools={storagePools}
           activeTaskCount={activeTaskCount}
+          tasks={tasks}
           authUser={authUser}
           avatarVer={avatarVer}
           avatarMissing={avatarMissing}
           onAvatarError={() => setAvatarMissing(true)}
           onNavigate={(id) => openApp(id)}
+          onInspectTask={(taskId) => setActiveModalTaskId(taskId)}
           onOpenSearch={() => setSearchOpen(true)}
           onLogout={() => void handleLogout()}
         >
@@ -1332,6 +1334,7 @@ export default function App() {
         onTaskClick={handleTaskClick}
         onTaskClose={closeWindow}
         onOpenTasks={() => openApp('tasks')}
+        onInspectTask={(taskId) => setActiveModalTaskId(taskId)}
         onOpenSettings={() => openApp('settings')}
         onToggleWidget={() => setWidgetOpen((v) => !v)}
         onOpenSearch={() => setSearchOpen(true)}

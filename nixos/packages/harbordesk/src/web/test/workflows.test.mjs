@@ -32,8 +32,9 @@ function component(name) {
     module,
     module.exports,
   );
-  cache.set(name, module.exports[name]);
-  return module.exports[name];
+  const exportName = name.includes('/') ? name.split('/').pop() : name;
+  cache.set(name, module.exports[exportName]);
+  return module.exports[exportName];
 }
 beforeEach(async () => {
   dom = new JSDOM(
@@ -1012,4 +1013,196 @@ test('FilesView path bar supports breadcrumbs, history back/forward, and inline 
     input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
   assert.deepEqual(mountChanges, ['2']);
+});
+
+test('transfer modal supports breadcrumb browsing, direct path editing, self-dir guard and task launch', async () => {
+  const requests = [];
+  const dispatched = [];
+  const onTask = (e) => dispatched.push(e.detail);
+  window.addEventListener('harbordesk:task', onTask);
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    requests.push({ url: u, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+    if (u.startsWith('/api/files?')) {
+      const qs = new URL(u, 'http://nas.test').searchParams;
+      const m = qs.get('mountId');
+      const p = qs.get('path');
+      if (m === '1' && p === 'downloads') {
+        return Response.json({
+          items: [
+            { name: 'folderA', relPath: 'downloads/folderA', isDir: true },
+            { name: 'archive', relPath: 'downloads/archive', isDir: true },
+            { name: 'movie.mkv', relPath: 'downloads/movie.mkv', isDir: false },
+          ],
+          hasMore: false,
+          nextOffset: 3,
+        });
+      }
+      if (m === '1' && p === 'downloads/archive') {
+        return Response.json({
+          items: [{ name: '2026', relPath: 'downloads/archive/2026', isDir: true }],
+          hasMore: false,
+          nextOffset: 1,
+        });
+      }
+      if (m === '2' && p === 'photos') {
+        return Response.json({ items: [], hasMore: false, nextOffset: 0 });
+      }
+      return Response.json({ items: [], hasMore: false, nextOffset: 0 });
+    }
+    if (u === '/api/files/move') {
+      return Response.json({ task: { id: 'tx-123' } }, { status: 202 });
+    }
+    return Response.json({});
+  };
+  let closed = false;
+  try {
+    await render('FileActionModal', {
+      mode: 'transfer',
+      initialMove: true,
+      files: [{ id: '1::downloads/folderA', mount: '1', name: 'folderA', relPath: 'downloads/folderA', kind: 'dir', perm: 'RW' }],
+      mounts: [
+        { id: '1', name: 'storage', type: 'local', access: 'rw' },
+        { id: '2', name: 'backup', type: 'local', access: 'rw' },
+      ],
+      mountId: '1',
+      folder: 'downloads',
+      onClose: () => { closed = true; },
+      onDone: noop,
+    });
+    const breadcrumb = document.querySelector('nav[aria-label="目标路径面包屑"]');
+    assert.ok(breadcrumb.textContent.includes('storage'));
+    assert.ok(breadcrumb.textContent.includes('downloads'));
+    // Source directory being moved cannot be entered as its own target
+    const selfBtn = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('folderA'));
+    assert.equal(selfBtn.disabled, true);
+    assert.match(selfBtn.textContent, /不可移入自身/);
+    // Drill into sibling folder
+    await click('archive');
+    assert.ok(document.querySelector('nav[aria-label="目标路径面包屑"]').textContent.includes('archive'));
+    assert.ok([...document.querySelectorAll('button')].some((b) => b.textContent.trim() === '2026'));
+    // Go up one level
+    await act(async () => document.querySelector('button[aria-label="上一级目录"]').click());
+    assert.ok(!document.querySelector('nav[aria-label="目标路径面包屑"]').textContent.includes('archive'));
+    // Edit path and cancel with Escape without closing modal
+    await act(async () => document.querySelector('button[aria-label="编辑目标路径"]').click());
+    const input = document.querySelector('input[aria-label="目标路径"]');
+    assert.equal(input.value, '/storage/downloads');
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    assert.equal(closed, false);
+    assert.ok(document.querySelector('[role="dialog"]'));
+    // Edit path to switch mount and submit move
+    await act(async () => document.querySelector('button[aria-label="编辑目标路径"]').click());
+    const input2 = document.querySelector('input[aria-label="目标路径"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input2, '/backup/photos');
+      input2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    assert.equal(document.querySelector('select[aria-label="目标挂载卷"]').value, '2');
+    await click('确认');
+    const moveReq = requests.find((r) => r.url === '/api/files/move');
+    assert.deepEqual(moveReq.body, {
+      srcMountId: 1,
+      paths: ['downloads/folderA'],
+      dstMountId: 2,
+      dstPath: 'photos',
+    });
+    assert.deepEqual(dispatched, [{ id: 'task:tx-123' }]);
+    assert.equal(closed, true);
+  } finally {
+    window.removeEventListener('harbordesk:task', onTask);
+  }
+});
+
+test('TaskDialog shows progress bar, bytes and speed for transfer tasks', async (t) => {
+  const previous = globalThis.EventSource;
+  t.after(() => { globalThis.EventSource = previous; });
+  const sources = [];
+  globalThis.EventSource = class {
+    constructor() { sources.push(this); }
+    addEventListener(_, fn) { this.receive = fn; }
+    close() {}
+  };
+  await render('TaskDialog', { taskId: 'task:tx-1', onClose: noop, onOpenTaskCenter: noop });
+  await act(async () => {
+    sources[0].receive({
+      data: JSON.stringify({
+        id: 'task:tx-1',
+        source: 'files',
+        type: 'move',
+        title: '移动 7 项到 storage',
+        status: 'running',
+        createdAt: '2026-12-26T10:00:00Z',
+        progress: 42,
+        doneBytes: 42 * 1024 * 1024,
+        totalBytes: 100 * 1024 * 1024,
+        speedBps: 10 * 1024 * 1024,
+        output: '/media',
+        canCancel: true,
+      }),
+    });
+  });
+  const bar = document.querySelector('[role="progressbar"]');
+  assert.ok(bar);
+  assert.equal(bar.getAttribute('aria-valuenow'), '42');
+  assert.match(document.body.textContent, /42%/);
+  assert.match(document.body.textContent, /42\.0 MB \/ 100\.0 MB/);
+  assert.match(document.body.textContent, /10\.0 MB\/s/);
+  assert.match(document.body.textContent, /在后台继续/);
+});
+
+test('DesktopTopBar displays background transfer progress pill and popover controls', async () => {
+  const inspected = [];
+  await render('desktop/DesktopTopBar', {
+    menuOpen: false,
+    isDemo: false,
+    widgetOpen: false,
+    activeTaskCount: 1,
+    tasks: [
+      {
+        id: 'task:tx-9',
+        source: 'files',
+        type: 'copy',
+        title: '复制 3 项到 backup',
+        status: 'running',
+        createdAt: '2026-12-26T10:00:00Z',
+        progress: 65,
+        doneBytes: 65 * 1024 * 1024,
+        totalBytes: 100 * 1024 * 1024,
+        speedBps: 20 * 1024 * 1024,
+        canCancel: true,
+      },
+    ],
+    windows: [],
+    focusedWinId: null,
+    authUser: { id: 1, username: 'sean', role: 'admin' },
+    avatarVer: 1,
+    avatarMissing: true,
+    onAvatarError: noop,
+    onToggleMenu: noop,
+    onShowDesktop: noop,
+    onTaskClick: noop,
+    onTaskClose: noop,
+    onOpenTasks: noop,
+    onInspectTask: (id) => inspected.push(id),
+    onOpenSettings: noop,
+    onToggleWidget: noop,
+    onOpenSearch: noop,
+    onLogout: noop,
+  });
+  const pill = document.querySelector('button[aria-label="后台传输进度"]');
+  assert.ok(pill);
+  assert.match(pill.textContent, /65%/);
+  await act(async () => pill.click());
+  const region = document.querySelector('[role="region"][aria-label="后台传输任务"]');
+  assert.ok(region);
+  assert.match(region.textContent, /65\.0 MB \/ 100\.0 MB/);
+  assert.match(region.textContent, /20\.0 MB\/s/);
+  await click('复制 3 项到 backup');
+  assert.deepEqual(inspected, ['task:tx-9']);
 });

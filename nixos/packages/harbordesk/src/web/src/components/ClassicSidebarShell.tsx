@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
   Box,
+  FolderInput,
   FolderOpen,
   HardDrive,
   ListChecks,
@@ -14,7 +15,9 @@ import {
   Settings,
   Terminal,
   X,
+  XCircle,
 } from 'lucide-react';
+import { request } from '../api';
 import type {
   AuthUser,
   DemoSnapshot,
@@ -23,6 +26,13 @@ import type {
 } from '../types';
 import { formatBytes } from '../lib/format';
 import { BrandLogo } from './BrandLogo';
+import {
+  formatTaskBytes,
+  formatTaskSpeed,
+  isTaskActive,
+  isTransferTask,
+  type WorkspaceTask,
+} from './TaskCenter';
 import type { StoragePoolEntry } from './desktop/SystemWidget';
 
 interface ClassicSidebarShellProps {
@@ -33,11 +43,13 @@ interface ClassicSidebarShellProps {
   snapshot: DemoSnapshot | null;
   storagePools: StoragePoolEntry[];
   activeTaskCount: number;
+  tasks?: WorkspaceTask[];
   authUser: AuthUser | null;
   avatarVer: number;
   avatarMissing: boolean;
   onAvatarError: () => void;
   onNavigate: (page: PageId) => void;
+  onInspectTask?: (taskId: string) => void;
   onOpenSearch: () => void;
   onLogout: () => void;
   children: ReactNode;
@@ -92,15 +104,20 @@ export function ClassicSidebarShell({
   snapshot,
   storagePools,
   activeTaskCount,
+  tasks = [],
   authUser,
   avatarVer,
   avatarMissing,
   onAvatarError,
   onNavigate,
+  onInspectTask,
   onOpenSearch,
   onLogout,
   children,
 }: ClassicSidebarShellProps) {
+  const activeTransfers = tasks.filter(
+    (t) => isTaskActive(t.status) && isTransferTask(t),
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
@@ -399,6 +416,84 @@ export function ClassicSidebarShell({
             )}
           </div>
         </header>
+
+        {!isDemo && activeTransfers.length > 0 && (
+          <div
+            role="region"
+            aria-label="后台传输进度"
+            className="flex items-center gap-3 px-4 py-1.5 border-b border-[var(--border)] bg-[var(--accent-soft)]/55 text-xs shrink-0"
+          >
+            <FolderInput className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 animate-pulse" />
+            <button
+              type="button"
+              onClick={() => {
+                const target = activeTransfers[0];
+                if (onInspectTask) onInspectTask(target.id);
+                else navigate('tasks');
+              }}
+              className="font-medium text-[var(--fg)] hover:text-[var(--accent)] truncate max-w-[200px] cursor-pointer text-left"
+              title="查看传输详情"
+            >
+              {activeTransfers.length > 1
+                ? `${activeTransfers.length} 项传输进行中`
+                : activeTransfers[0].title}
+            </button>
+            <div
+              role="progressbar"
+              aria-label="后台传输总进度"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                activeTransfers[0].progress > 0
+                  ? Math.round(activeTransfers[0].progress)
+                  : undefined
+              }
+              className="flex-1 min-w-[80px] max-w-[240px] h-1.5 rounded-full bg-[var(--surface)]/80 border border-[var(--border)] overflow-hidden"
+            >
+              <div
+                className={`h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-400 transition-[width] duration-300 ${
+                  activeTransfers[0].progress > 0 ? '' : 'hd-progress-indeterminate'
+                }`}
+                style={
+                  activeTransfers[0].progress > 0
+                    ? { width: `${Math.min(100, Math.round(activeTransfers[0].progress))}%` }
+                    : undefined
+                }
+              />
+            </div>
+            <span className="font-mono-num text-[11px] font-semibold text-[var(--accent)] shrink-0">
+              {activeTransfers[0].progress > 0
+                ? `${Math.min(100, Math.round(activeTransfers[0].progress))}%`
+                : '处理中'}
+            </span>
+            {formatTaskBytes(activeTransfers[0]) && (
+              <span className="hidden sm:inline font-mono-num text-[11px] text-[var(--fg-2)] shrink-0">
+                {formatTaskBytes(activeTransfers[0])}
+              </span>
+            )}
+            {formatTaskSpeed(activeTransfers[0]) && (
+              <span className="hidden md:inline font-mono-num text-[11px] text-[var(--fg-2)] shrink-0">
+                {formatTaskSpeed(activeTransfers[0])}
+              </span>
+            )}
+            {activeTransfers.length === 1 && activeTransfers[0].canCancel && (
+              <button
+                type="button"
+                aria-label="终止传输"
+                title="终止传输"
+                onClick={() => {
+                  void request(
+                    `/api/harbordesk/tasks/${encodeURIComponent(activeTransfers[0].id)}/cancel`,
+                    { method: 'POST', body: '{}' },
+                  ).catch(() => {});
+                }}
+                className="ml-auto text-[var(--fg-2)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           {children}

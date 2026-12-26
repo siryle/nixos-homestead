@@ -552,12 +552,47 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 			}
 		}
 		totalItems := int64(len(pairs))
+		allLocal := true
+		for _, pr := range pairs {
+			isLocalBoth := (pr.srcMount.Kind == store.MountKindLocal || pr.srcMount.Kind == "") &&
+				(dstMount.Kind == store.MountKindLocal || dstMount.Kind == "")
+			if !isLocalBoth {
+				allLocal = false
+				break
+			}
+		}
+		var itemSizes []int64
+		var grandTotal int64
+		if allLocal {
+			itemSizes = make([]int64, len(pairs))
+			for i, pr := range pairs {
+				sz := fsops.CalcSize(pr.srcFull)
+				itemSizes[i] = sz
+				grandTotal += sz
+			}
+			if grandTotal > 0 {
+				update(0, grandTotal)
+			}
+		}
+		var completedBytes int64
 		for idx, pr := range pairs {
 			isLocalBoth := (pr.srcMount.Kind == store.MountKindLocal || pr.srcMount.Kind == "") &&
 				(dstMount.Kind == store.MountKindLocal || dstMount.Kind == "")
 
 			if isLocalBoth {
 				base := path.Base(pr.srcRel)
+				itemBase := completedBytes
+				itemUpdate := update
+				if allLocal && grandTotal > 0 {
+					itemUpdate = func(done, _ int64) {
+						cur := itemBase + done
+						tot := grandTotal
+						if cur > tot {
+							tot = cur
+						}
+						update(cur, tot)
+					}
+				}
 				dFull, err := fsops.WithUniqueDest(filepath.Join(dstDirFull, base), func(candidate string) error {
 					rel := path.Join(dstDirRel, filepath.Base(candidate))
 					if _, _, err := fsops.SafeJoin(dstMount.Path, rel); err != nil {
@@ -567,12 +602,18 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 						return os.ErrPermission
 					}
 					if move {
-						return fsops.MovePath(ctx, pr.srcFull, candidate, update)
+						return fsops.MovePath(ctx, pr.srcFull, candidate, itemUpdate)
 					}
-					return fsops.CopyPath(ctx, pr.srcFull, candidate, update)
+					return fsops.CopyPath(ctx, pr.srcFull, candidate, itemUpdate)
 				})
 				if err != nil {
 					return err
+				}
+				if allLocal && grandTotal > 0 {
+					completedBytes += itemSizes[idx]
+					update(completedBytes, grandTotal)
+				} else {
+					update(int64(idx+1), totalItems)
 				}
 				if move {
 					s.Indexer.DeleteSubtree(pr.srcMount.ID, pr.srcRel)
