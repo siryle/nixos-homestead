@@ -738,6 +738,20 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 			} else if strings.Contains(sub, "diag") {
 				action, actionLabel = "diag", "网络诊断"
 			}
+		case strings.HasPrefix(sub, "system"):
+			resource, resLabel = "system", "系统维护"
+			switch {
+			case strings.Contains(sub, "upgrade"):
+				action, actionLabel = "upgrade", "升级 NixOS"
+			case strings.Contains(sub, "rollback"):
+				action, actionLabel = "rollback", "回滚 NixOS"
+			case strings.Contains(sub, "gc"):
+				action, actionLabel = "gc", "清理旧世代"
+			case strings.Contains(sub, "power"):
+				action, actionLabel = "power", "电源操作"
+			case strings.Contains(sub, "diff"):
+				action, actionLabel = "diff", "对比世代差异"
+			}
 		case strings.HasPrefix(sub, "disks"):
 			if strings.Contains(sub, "mergerfs") {
 				resource, resLabel = "mergerfs", "mergerfs 联合池"

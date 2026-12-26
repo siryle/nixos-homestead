@@ -475,6 +475,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/host/network/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostNetwork)))
 	mux.Handle("/api/host/disks", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostDisks)))
 	mux.Handle("/api/host/disks/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostDisks)))
+	mux.Handle("/api/host/system", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostSystem)))
+	mux.Handle("/api/host/system/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostSystem)))
 
 	if s.fsHandler != nil {
 		// In-process FileShelf API & WebDAV (supports /api/auth/*, /api/files/*, /dav/*, etc.)

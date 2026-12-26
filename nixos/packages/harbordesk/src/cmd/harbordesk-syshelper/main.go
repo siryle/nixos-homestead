@@ -34,6 +34,9 @@ func main() {
 	socketGroup := flag.String("group", envOr("HARBORDESK_SYSHELPER_GROUP", ""), "Unix socket group allowed to connect (empty keeps root/default group)")
 	stateDir := flag.String("state-dir", envOr("HARBORDESK_SYSHELPER_STATE_DIR", syshelper.DefaultStateDir), "Persistent state directory (root-owned)")
 	extraProtect := flag.String("protect-paths", envOr("HARBORDESK_SYSHELPER_PROTECT_PATHS", defaultProtectPaths), "Comma-separated critical paths whose backing disks cannot be wiped (explicit empty string disables extra paths)")
+	flakeRoot := flag.String("flake-root", envOr("HARBORDESK_FLAKE_ROOT", syshelper.DefaultFlakeRoot), "Absolute path to the NixOS git flake repository root")
+	flakeAttr := flag.String("flake-attr", envOr("HARBORDESK_FLAKE_ATTR", syshelper.DefaultFlakeAttr), "NixOS configuration attribute name inside flake-root/nixos")
+	systemAction := flag.String("system-action", envOr("HARBORDESK_SYSTEM_ACTION", ""), "Absolute path to fixed allowlisted harbordesk-nixos-action wrapper script")
 	mountAll := flag.Bool("mount-all", false, "Mount all UUID entries recorded in storage.json and exit")
 	exportBackup := flag.String("export-backup", "", "Export root-owned syshelper state (storage.json, smb.conf) as JSON to path or '-' for stdout")
 	flag.Parse()
@@ -51,6 +54,9 @@ func main() {
 		SocketPath:   *socketPath,
 		SocketGroup:  *socketGroup,
 		StateDir:     *stateDir,
+		FlakeRoot:    *flakeRoot,
+		FlakeAttr:    *flakeAttr,
+		SystemAction: *systemAction,
 		ExtraProtect: protectList,
 	})
 	if err != nil {

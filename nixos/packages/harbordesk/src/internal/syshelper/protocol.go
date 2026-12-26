@@ -9,6 +9,14 @@ const (
 	ManagedSMBBakRel   = "samba/smb.conf.bak"
 	StorageStateRel    = "storage.json"
 	NetworkBackupRel   = "network-backup"
+	SystemJobStateRel  = "nixos-job.json"
+	SystemJobLogRel    = "nixos-job.log"
+	SystemPowerRel     = "power-pending.json"
+	SystemJobUnit      = "harbordesk-nixos-job"
+	SystemPowerUnit    = "harbordesk-power"
+	DefaultFlakeRoot   = "/etc/nixos/nixos-homestead"
+	DefaultFlakeAttr   = "homeserver"
+	MaxSystemLogLines  = 200
 	FallbackSMBConf    = "/run/homelab/smb.conf"
 	StaticSMBConf      = "/etc/samba/smb.conf"
 	NetworkRollbackSec = 60
@@ -404,4 +412,105 @@ type MountEntry struct {
 	Source string
 	Target string
 	FSType string
+}
+
+// ---- NixOS System / Generations / Power ----
+
+type SystemGitInfo struct {
+	IsRepo       bool     `json:"isRepo"`
+	Branch       string   `json:"branch,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	CommitDate   string   `json:"commitDate,omitempty"`
+	LastMessage  string   `json:"lastMessage,omitempty"`
+	RemoteURL    string   `json:"remoteUrl,omitempty"`
+	Dirty        bool     `json:"dirty"`
+	ChangedFiles []string `json:"changedFiles,omitempty"`
+}
+
+type SystemGeneration struct {
+	Number        int    `json:"number"`
+	Date          string `json:"date"`
+	NixOSVersion  string `json:"nixosVersion,omitempty"`
+	KernelVersion string `json:"kernelVersion,omitempty"`
+	ConfigRev     string `json:"configRev,omitempty"`
+	Current       bool   `json:"current"`
+	StorePath     string `json:"storePath,omitempty"`
+}
+
+type SystemJobState struct {
+	ID          string   `json:"id,omitempty"`
+	Mode        string   `json:"mode,omitempty"`
+	Status      string   `json:"status"` // idle | running | success | error
+	Stage       string   `json:"stage,omitempty"`
+	StartedAt   string   `json:"startedAt,omitempty"`
+	FinishedAt  string   `json:"finishedAt,omitempty"`
+	ExitCode    *int     `json:"exitCode,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	TargetGen   int      `json:"targetGen,omitempty"`
+	ResultPath  string   `json:"resultPath,omitempty"`
+	DiffSummary string   `json:"diffSummary,omitempty"`
+	LogTail     []string `json:"logTail,omitempty"`
+	Unit        string   `json:"unit,omitempty"`
+}
+
+type SystemPowerState struct {
+	Pending       bool   `json:"pending"`
+	Action        string `json:"action,omitempty"` // reboot | poweroff
+	ExecuteAtUnix int64  `json:"executeAtUnix,omitempty"`
+	RemainingSec  int    `json:"remainingSec,omitempty"`
+}
+
+type SystemOverview struct {
+	Hostname        string             `json:"hostname"`
+	NixOSVersion    string             `json:"nixosVersion,omitempty"`
+	KernelVersion   string             `json:"kernelVersion,omitempty"`
+	UptimeSec       int64              `json:"uptimeSec"`
+	ActiveGen       int                `json:"activeGen"`
+	RootTotalBytes  uint64             `json:"rootTotalBytes"`
+	RootUsedBytes   uint64             `json:"rootUsedBytes"`
+	RootFreeBytes   uint64             `json:"rootFreeBytes"`
+	FlakeRoot       string             `json:"flakeRoot"`
+	FlakeAttr       string             `json:"flakeAttr"`
+	Git             SystemGitInfo      `json:"git"`
+	Generations     []SystemGeneration `json:"generations"`
+	Job             SystemJobState     `json:"job"`
+	Power           SystemPowerState   `json:"power"`
+	Tools           map[string]bool    `json:"tools"`
+	HelperConnected bool               `json:"helperConnected"`
+	ActionReady     bool               `json:"actionReady"`
+	Notice          string             `json:"notice,omitempty"`
+}
+
+type SystemUpgradeRequest struct {
+	Mode    string `json:"mode"` // pull | update | build | pull_build | pull_switch | update_switch | switch
+	Confirm string `json:"confirm,omitempty"`
+}
+
+type SystemRollbackRequest struct {
+	Generation int    `json:"generation,omitempty"` // 0 = previous (--rollback)
+	Confirm    string `json:"confirm"`
+}
+
+type SystemDiffRequest struct {
+	From int `json:"from"`
+	To   int `json:"to,omitempty"` // 0 = current
+}
+
+type SystemDiffResult struct {
+	From     int    `json:"from"`
+	To       int    `json:"to"`
+	FromPath string `json:"fromPath"`
+	ToPath   string `json:"toPath"`
+	Tool     string `json:"tool"`
+	Output   string `json:"output"`
+}
+
+type SystemGCRequest struct {
+	OlderThanDays int    `json:"olderThanDays"`
+	Confirm       string `json:"confirm"`
+}
+
+type SystemPowerRequest struct {
+	Action  string `json:"action"` // reboot | poweroff | cancel
+	Confirm string `json:"confirm,omitempty"`
 }

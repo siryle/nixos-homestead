@@ -11,6 +11,9 @@ type Config struct {
 	SocketPath   string
 	SocketGroup  string
 	StateDir     string
+	FlakeRoot    string
+	FlakeAttr    string
+	SystemAction string
 	ExtraProtect []string
 }
 

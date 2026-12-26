@@ -1,0 +1,70 @@
+//go:build linux
+
+package syshelper
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestSystemValidationGuards(t *testing.T) {
+	s := &Service{cfg: Config{StateDir: t.TempDir()}}
+	ctx := context.Background()
+
+	if _, err := s.systemUpgrade(ctx, SystemUpgradeRequest{Mode: "rm-rf"}); err == nil {
+		t.Fatal("expected unsupported upgrade mode to be rejected")
+	}
+	if _, err := s.systemUpgrade(ctx, SystemUpgradeRequest{Mode: "pull_switch"}); err == nil {
+		t.Fatal("expected switch mode without confirm=SWITCH to be rejected")
+	}
+	if _, err := s.systemRollback(ctx, SystemRollbackRequest{Generation: 1}); err == nil {
+		t.Fatal("expected rollback without confirm=ROLLBACK to be rejected")
+	}
+	if _, err := s.systemRollback(ctx, SystemRollbackRequest{Generation: 999999, Confirm: "ROLLBACK"}); err == nil {
+		t.Fatal("expected rollback to nonexistent generation to be rejected")
+	}
+	if _, err := s.systemGC(ctx, SystemGCRequest{OlderThanDays: 30}); err == nil {
+		t.Fatal("expected gc without confirm=GC to be rejected")
+	}
+	if _, err := s.systemGC(ctx, SystemGCRequest{OlderThanDays: 0, Confirm: "GC"}); err == nil {
+		t.Fatal("expected gc with 0 days to be rejected")
+	}
+	if _, err := s.systemGC(ctx, SystemGCRequest{OlderThanDays: 400, Confirm: "GC"}); err == nil {
+		t.Fatal("expected gc with >365 days to be rejected")
+	}
+	if _, err := s.systemPower(ctx, SystemPowerRequest{Action: "reboot"}); err == nil {
+		t.Fatal("expected reboot without confirm=REBOOT to be rejected")
+	}
+	if _, err := s.systemPower(ctx, SystemPowerRequest{Action: "poweroff"}); err == nil {
+		t.Fatal("expected poweroff without confirm=POWEROFF to be rejected")
+	}
+	if _, err := s.systemPower(ctx, SystemPowerRequest{Action: "hibernate"}); err == nil {
+		t.Fatal("expected unsupported power action to be rejected")
+	}
+	if _, err := s.systemDiffGenerations(ctx, SystemDiffRequest{From: 0}); err == nil {
+		t.Fatal("expected diff with from=0 to be rejected")
+	}
+}
+
+func TestSystemJobStatusDetectsDeadUnit(t *testing.T) {
+	dir := t.TempDir()
+	s := &Service{cfg: Config{StateDir: dir}}
+	raw, _ := json.Marshal(SystemJobState{
+		ID:        "job-dead",
+		Mode:      "build",
+		Status:    "running",
+		Stage:     "build",
+		StartedAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
+	})
+	if err := os.WriteFile(s.systemJobStatePath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// With no active harbordesk-nixos-job.service, status must flip to error.
+	got := s.systemJobStatus(context.Background())
+	if got.Status != "error" {
+		t.Fatalf("expected dead running job to report error, got %q", got.Status)
+	}
+}

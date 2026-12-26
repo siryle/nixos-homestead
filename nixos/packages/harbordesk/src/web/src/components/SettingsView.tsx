@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  Ban,
+import { ArrowUpCircle, Ban,
   Check,
   HardDrive,
   LayoutGrid,
@@ -47,8 +46,9 @@ import { UsersPanel } from './UsersPanel';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { RestartWorkbenchButton } from './RestartWorkbenchButton';
+import { SystemUpdateView } from './SystemUpdateView';
 
-type SettingsTab = 'general' | 'appearance' | 'resources' | 'system';
+type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'updates';
 
 interface SettingsViewProps {
   live?: boolean;
@@ -155,7 +155,8 @@ export function SettingsView({
       initialTab === 'general' ||
       initialTab === 'appearance' ||
       (initialTab === 'resources' && isAdmin) ||
-      (initialTab === 'system' && live)
+      (initialTab === 'system' && live) ||
+      (initialTab === 'updates' && isAdmin)
     ) {
       setTab(initialTab);
     }
@@ -206,6 +207,9 @@ export function SettingsView({
     ['resources', '存储与容器', HardDrive],
     ...(live
       ? ([['system', isAdmin ? '用户与备份' : '我的账户', ShieldCheck]] as const)
+      : []),
+    ...(isAdmin
+      ? ([['updates', '系统更新与电源', ArrowUpCircle]] as const)
       : []),
   ];
 
@@ -869,6 +873,11 @@ export function SettingsView({
                 </>
               )}
             </div>
+          )}
+
+          {/* Tab 4: NixOS Updates, Rollback, GC & Power */}
+          {tab === 'updates' && isAdmin && (
+            <SystemUpdateView onToast={onToast} />
           )}
         </div>
       </div>

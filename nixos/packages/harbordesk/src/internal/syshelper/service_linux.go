@@ -25,9 +25,12 @@ import (
 const maxConcurrentConns = 16
 
 type Config struct {
-	SocketPath  string
-	SocketGroup string
-	StateDir    string
+	SocketPath   string
+	SocketGroup  string
+	StateDir     string
+	FlakeRoot    string
+	FlakeAttr    string
+	SystemAction string
 	// ExtraProtect holds critical paths whose backing disks cannot be wiped.
 	// When nil, NewService applies built-in defaults; pass a non-nil empty slice
 	// ([]string{}) to explicitly disable extra path protection.
@@ -39,6 +42,7 @@ type Service struct {
 	smbMu         sync.Mutex
 	netMu         sync.Mutex
 	diskMu        sync.Mutex
+	sysMu         sync.Mutex
 	rbMu          sync.Mutex
 	rollbackTimer *time.Timer
 	rollbackState NetRollbackState
@@ -409,6 +413,53 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		defer s.diskMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s disks.mergerfs.unmount id=%s remove=%v", req.Actor, peer, p.ID, p.Remove)
 		return s.mergerfsUnmount(ctx, p)
+	// NixOS System / Rollback / GC / Power
+	case "system.overview":
+		return s.systemOverview(ctx)
+	case "system.job":
+		return s.systemJobStatus(ctx), nil
+	case "system.upgrade":
+		var p SystemUpgradeRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.sysMu.Lock()
+		defer s.sysMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s system.upgrade mode=%s", req.Actor, peer, p.Mode)
+		return s.systemUpgrade(ctx, p)
+	case "system.rollback":
+		var p SystemRollbackRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.sysMu.Lock()
+		defer s.sysMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s system.rollback gen=%d", req.Actor, peer, p.Generation)
+		return s.systemRollback(ctx, p)
+	case "system.diff":
+		var p SystemDiffRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		return s.systemDiffGenerations(ctx, p)
+	case "system.gc":
+		var p SystemGCRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.sysMu.Lock()
+		defer s.sysMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s system.gc days=%d", req.Actor, peer, p.OlderThanDays)
+		return s.systemGC(ctx, p)
+	case "system.power":
+		var p SystemPowerRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.sysMu.Lock()
+		defer s.sysMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s system.power action=%s", req.Actor, peer, p.Action)
+		return s.systemPower(ctx, p)
 	default:
 		return nil, fmt.Errorf("不支持的操作: %s", req.Action)
 	}
@@ -443,6 +494,7 @@ func (s *Service) capabilities() Capabilities {
 		"smbd", "testparm", "pdbedit", "smbpasswd", "smbstatus", "smbcontrol",
 		"nmcli", "ip", "ss", "smartctl", "lsblk", "findmnt", "blkid",
 		"sgdisk", "sfdisk", "mkfs.ext4", "mkfs.xfs", "mount", "umount", "systemd-mount", "systemd-run", "mergerfs", "fusermount3",
+		"nix", "nixos-rebuild", "nvd", "git", "systemctl", "nix-collect-garbage",
 	} {
 		tools[name] = findTool(name) != ""
 	}

@@ -481,3 +481,146 @@ export function unmountMergerFSPool(id: string, remove = false): Promise<{ unmou
     body: JSON.stringify({ id, remove }),
   });
 }
+
+// ---- NixOS System / Generations / Power ----
+
+export interface HostSystemGitInfo {
+  isRepo: boolean;
+  branch?: string;
+  commit?: string;
+  commitDate?: string;
+  lastMessage?: string;
+  remoteUrl?: string;
+  dirty: boolean;
+  changedFiles?: string[];
+}
+
+export interface HostSystemGeneration {
+  number: number;
+  date: string;
+  nixosVersion?: string;
+  kernelVersion?: string;
+  configRev?: string;
+  current: boolean;
+  storePath?: string;
+}
+
+export interface HostSystemJobState {
+  id?: string;
+  mode?: string;
+  status: 'idle' | 'running' | 'success' | 'error';
+  stage?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  exitCode?: number;
+  error?: string;
+  targetGen?: number;
+  resultPath?: string;
+  diffSummary?: string;
+  logTail?: string[];
+  unit?: string;
+}
+
+export interface HostSystemPowerState {
+  pending: boolean;
+  action?: 'reboot' | 'poweroff';
+  executeAtUnix?: number;
+  remainingSec?: number;
+}
+
+export interface HostSystemOverview {
+  hostname: string;
+  nixosVersion?: string;
+  kernelVersion?: string;
+  uptimeSec: number;
+  activeGen: number;
+  rootTotalBytes: number;
+  rootUsedBytes: number;
+  rootFreeBytes: number;
+  flakeRoot: string;
+  flakeAttr: string;
+  git: HostSystemGitInfo;
+  generations: HostSystemGeneration[];
+  job: HostSystemJobState;
+  power: HostSystemPowerState;
+  tools: Record<string, boolean>;
+  helperConnected: boolean;
+  actionReady: boolean;
+  notice?: string;
+}
+
+export interface HostSystemDiffResult {
+  from: number;
+  to: number;
+  fromPath: string;
+  toPath: string;
+  tool: string;
+  output: string;
+}
+
+export type HostUpgradeMode =
+  | 'pull'
+  | 'update'
+  | 'build'
+  | 'pull_build'
+  | 'pull_switch'
+  | 'update_switch'
+  | 'switch';
+
+export function fetchSystemOverview(): Promise<HostSystemOverview> {
+  return request('/api/host/system/overview');
+}
+
+export function fetchSystemJob(): Promise<HostSystemJobState> {
+  return request('/api/host/system/job');
+}
+
+export function startSystemUpgrade(
+  mode: HostUpgradeMode,
+  confirm?: string,
+): Promise<HostSystemJobState> {
+  return request('/api/host/system/upgrade', {
+    method: 'POST',
+    body: JSON.stringify({ mode, confirm }),
+  });
+}
+
+export function diffSystemGenerations(
+  from: number,
+  to = 0,
+): Promise<HostSystemDiffResult> {
+  return request('/api/host/system/generations/diff', {
+    method: 'POST',
+    body: JSON.stringify({ from, to }),
+  });
+}
+
+export function startSystemRollback(
+  generation: number,
+  confirm: string,
+): Promise<HostSystemJobState> {
+  return request('/api/host/system/rollback', {
+    method: 'POST',
+    body: JSON.stringify({ generation, confirm }),
+  });
+}
+
+export function startSystemGC(
+  olderThanDays: number,
+  confirm: string,
+): Promise<HostSystemJobState> {
+  return request('/api/host/system/gc', {
+    method: 'POST',
+    body: JSON.stringify({ olderThanDays, confirm }),
+  });
+}
+
+export function sendSystemPower(
+  action: 'reboot' | 'poweroff' | 'cancel',
+  confirm?: string,
+): Promise<HostSystemPowerState> {
+  return request('/api/host/system/power', {
+    method: 'POST',
+    body: JSON.stringify({ action, confirm }),
+  });
+}
