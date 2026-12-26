@@ -410,10 +410,10 @@ export function SettingsView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(
                     [
-                      ['desktop', '桌面多窗口', '壁纸、悬浮任务栏、可拖拽/吸附多窗口与右侧挂件', LayoutGrid],
-                      ['sidebar', '经典侧栏', '左侧固定菜单栏 + 顶部横向子菜单，专注单页操作', PanelLeft],
+                      ['desktop', '桌面多窗口', LayoutGrid],
+                      ['sidebar', '经典侧栏', PanelLeft],
                     ] as const
-                  ).map(([mode, label, desc, Icon]) => {
+                  ).map(([mode, label, Icon]) => {
                     const active = layoutMode === mode;
                     return (
                       <button
@@ -421,7 +421,7 @@ export function SettingsView({
                         type="button"
                         aria-pressed={active}
                         onClick={() => onLayoutModeChange?.(mode)}
-                        className={`flex items-start gap-3 p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
+                        className={`flex items-center gap-3 p-3.5 min-h-[66px] rounded-xl border text-left cursor-pointer transition-all ${
                           active
                             ? 'border-[var(--selected-border)] bg-[var(--accent-soft)]'
                             : 'border-[var(--border)] bg-[var(--surface-2)]/45 hover:bg-[var(--hover)]'
@@ -436,14 +436,9 @@ export function SettingsView({
                         >
                           <Icon className="w-4 h-4" />
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[var(--fg)] flex items-center gap-1.5">
-                            {label}
-                            {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-                          </div>
-                          <div className="text-[11px] text-[var(--fg-3)] mt-0.5 leading-relaxed">
-                            {desc}
-                          </div>
+                        <div className="min-w-0 flex-1 text-xs font-semibold text-[var(--fg)] flex items-center gap-1.5">
+                          {label}
+                          {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
                         </div>
                       </button>
                     );
