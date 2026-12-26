@@ -9,7 +9,7 @@ let
   socketDir = "/run/harbordesk-syshelper";
   socketPath = "${socketDir}/helper.sock";
   flakeRoot = "/etc/nixos/nixos-homestead";
-  flakeAttr = "homeserver";
+  flakeAttr = cfg.flakeAttr or "homeserver";
   ssd = host.ssdData or { enable = false; mountPoint = "/srv/data-ssd"; };
 
   protectPaths = lib.concatStringsSep "," (

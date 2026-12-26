@@ -8,6 +8,7 @@
     let
       system = "x86_64-linux";
       host = import ./hosts/homeserver/settings.nix;
+      hostProd = import ./hosts/homeserver-prod/settings.nix;
       pkgs = import nixpkgs { inherit system; };
       harbordesk = pkgs.callPackage ./packages/harbordesk { };
     in
@@ -16,6 +17,12 @@
         inherit system;
         specialArgs = { inherit host; };
         modules = [ ./hosts/homeserver ];
+      };
+
+      nixosConfigurations.homeserver-prod = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { host = hostProd; };
+        modules = [ ./hosts/homeserver-prod ];
       };
 
       nixosConfigurations.installer = nixpkgs.lib.nixosSystem {

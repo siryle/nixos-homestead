@@ -7,9 +7,10 @@
 ## 1. 当前实机部署现状
 
 - **配置仓库路径**：`/etc/nixos/nixos-homestead`（Git 仓库，远端 `https://gitea.331213.xyz:7999/sean/nixos-homestead.git`，跟踪 `main` 分支）
-- **本机差异保护**：
-  - `nixos/hosts/homeserver/hardware-configuration.nix`：未跟踪，仅保存在目标机
-  - `nixos/hosts/homeserver/settings.nix`：仓库内含模板，实机通过 `git update-index --skip-worktree nixos/hosts/homeserver/settings.nix` 保护本机 IP、磁盘 UUID 与 SSH 公钥（`git status -uno` 保持为空）
+- **实机配置管理（`homeserver-prod`）**：
+  - `nixos/hosts/homeserver-prod/settings.nix` 与 `nixos/hosts/homeserver-prod/hardware-configuration.nix` 直接纳入 Git 版本控制，无本地覆盖冲突，**无需 `skip-worktree`**。
+  - `nixos/hosts/homeserver/` 保留为通用模板，继续供离线 ISO 安装器使用。
+  - `harbordesk.flakeAttr = "homeserver-prod"` 让 HarborDesk UI 与 `harbordesk-syshelper` 自动针对 `#homeserver-prod` 执行构建与切换。
 - **HarborDesk Web 管理入口**：`http://10.10.10.10:8090` → **控制面板 → 系统更新与电源**
 - **底层执行机制**：所有升级、回滚、GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元执行白名单包装脚本 `harbordesk-nixos-action`，任务状态与日志持久化在 `/srv/storage/appdata/harbordesk/syshelper/nixos-job.{json,log}`，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断任务。
 - **关键前提提醒**：[nixos/flake.nix](../nixos/flake.nix) 当前锁定了具体的 `nixpkgs` commit SHA（`1fbe61b5b2...`），而不是滚动分支 `nixos-26.11`。因此直接在 UI 点「更新 `flake.lock` 并切换」**不会**拉取更新的 `nixpkgs` 提交。
@@ -34,7 +35,7 @@
 
 ```bash
 sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homestead pull --ff-only
-sudo nixos-rebuild switch --no-write-lock-file --flake path:/etc/nixos/nixos-homestead/nixos#homeserver
+sudo nixos-rebuild switch --no-write-lock-file --flake path:/etc/nixos/nixos-homestead/nixos#homeserver-prod
 ```
 
 ### 升级后核实
@@ -173,9 +174,9 @@ chown -R root:root /etc/nixos/nixos-homestead
 '
 ```
 
-### Q2：`git pull --ff-only` 提示 `settings.nix` 冲突而中止
+### Q2：若其他机器仍沿用模板 `nixos/hosts/homeserver/settings.nix` 并标记 `skip-worktree`
 
-因为实机 `settings.nix` 标记了 `skip-worktree`，当上游修改了仓库模板中的 `settings.nix` 时，`git pull --ff-only` 会安全中止而不会覆盖本机 IP/UUID/公钥。人工处理步骤：
+`10.10.10.10` 已迁至独立的 `nixos/hosts/homeserver-prod/`，正常情况下不再遇到此冲突。如果其他机器沿用模板并设了 `skip-worktree`，当上游改动模板时可按如下步骤人工合并：
 
 ```bash
 cd /etc/nixos/nixos-homestead
