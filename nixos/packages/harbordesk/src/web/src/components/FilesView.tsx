@@ -848,6 +848,90 @@ export function FilesView({
     }
   }
 
+  const viewControls = (
+    <div className="flex items-center gap-2 text-xs text-[var(--fg-3)] shrink-0">
+      {page === 'files' && (
+        <button
+          type="button"
+          onClick={() => setPreferences((current) => ({ ...current, showHidden: !current.showHidden }))}
+          title={showHidden ? '隐藏点文件' : '显示隐藏文件'}
+          aria-label={showHidden ? '隐藏点文件' : '显示隐藏文件'}
+          aria-pressed={showHidden}
+          className="h-8 w-8 rounded-[9px] grid place-items-center hover:bg-[var(--hover)] cursor-pointer transition-colors"
+        >
+          {showHidden ? (
+            <Eye className="w-3.5 h-3.5 text-[var(--accent)]" />
+          ) : (
+            <EyeOff className="w-3.5 h-3.5" />
+          )}
+        </button>
+      )}
+      <select
+        aria-label="文件排序"
+        className="h-8 bg-[var(--surface)] border border-[var(--border)] rounded-[9px] px-2.5 text-xs text-[var(--fg-2)] shadow-[var(--shadow-sm)] outline-none cursor-pointer"
+        value={sort}
+        onChange={(e) => {
+          const nextSort = e.target.value as FileSort;
+          setPreferences((current) => ({ ...current, sort: nextSort }));
+        }}
+      >
+        <option value="name">按名称</option>
+        <option value="time">按时间</option>
+        <option value="size">按大小</option>
+        <option value="ctime">按创建日期</option>
+        <option value="atime">按最近访问时间</option>
+      </select>
+      {page === 'files' && (
+        <span
+          className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0"
+          aria-hidden="true"
+        />
+      )}
+      <div className="inline-flex p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] h-8 items-center">
+        <button
+          type="button"
+          onClick={() => setPreferences((current) => ({ ...current, viewMode: 'grid' }))}
+          aria-label="网格视图"
+          aria-pressed={viewMode === 'grid'}
+          className={`h-7 w-7 rounded-[7px] grid place-items-center cursor-pointer transition-colors ${
+            viewMode === 'grid'
+              ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
+              : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+          }`}
+        >
+          <Grid2x2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setPreferences((current) => ({ ...current, viewMode: 'list' }))}
+          aria-label="列表视图"
+          aria-pressed={viewMode === 'list'}
+          className={`h-7 w-7 rounded-[7px] grid place-items-center cursor-pointer transition-colors ${
+            viewMode === 'list'
+              ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
+              : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+          }`}
+        >
+          <List className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={() => setPreferences((current) => ({ ...current, inspectorOpen: !current.inspectorOpen }))}
+        aria-label="文件信息面板"
+        aria-pressed={inspectorOpen}
+        title="文件信息面板"
+        className={`h-8 w-8 rounded-[9px] border grid place-items-center cursor-pointer transition-colors ${
+          inspectorOpen
+            ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--selected-border)]'
+            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:bg-[var(--hover)]'
+        }`}
+      >
+        <PanelRight className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
   return (
     <div
       className="flex flex-col h-full min-h-0"
@@ -919,28 +1003,40 @@ export function FilesView({
             className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0 hidden sm:block"
             aria-hidden="true"
           />
-          <button
-            type="button"
-            onClick={() =>
-              live
-                ? setAction({ mode: 'upload', files: [] })
-                : onToast('演示模式不上传真实文件')
-            }
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
-          >
-            <Upload className="w-3.5 h-3.5" /> 上传
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              live
-                ? setAction({ mode: 'create', files: [] })
-                : onToast('演示模式不支持新建真实文件')
-            }
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" /> 新建
-          </button>
+          {page === 'files' ? (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  live
+                    ? setAction({ mode: 'upload', files: [] })
+                    : onToast('演示模式不上传真实文件')
+                }
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
+              >
+                <Upload className="w-3.5 h-3.5" /> 上传
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  live
+                    ? setAction({ mode: 'create', files: [] })
+                    : onToast('演示模式不支持新建真实文件')
+                }
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建
+              </button>
+            </>
+          ) : (
+            <>
+              {viewControls}
+              <span
+                className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0 hidden sm:block"
+                aria-hidden="true"
+              />
+            </>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1028,13 +1124,12 @@ export function FilesView({
             退出多选
           </button>
         </div>
-      ) : (
+      ) : page === 'files' ? (
         <div
-          aria-label={page === 'files' ? '路径导航栏' : '文件视图栏'}
+          aria-label="路径导航栏"
           className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface)]/60 shrink-0"
         >
-          {page === 'files' ? (
-            <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
               <div className="inline-flex items-center h-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] overflow-hidden shrink-0">
                 <button
                   type="button"
@@ -1189,91 +1284,10 @@ export function FilesView({
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="flex-1" />
-          )}
 
-          <div className="flex items-center gap-2 text-xs text-[var(--fg-3)] shrink-0">
-            {page === 'files' && (
-              <button
-                type="button"
-                onClick={() => setPreferences((current) => ({ ...current, showHidden: !current.showHidden }))}
-                title={showHidden ? '隐藏点文件' : '显示隐藏文件'}
-                aria-label={showHidden ? '隐藏点文件' : '显示隐藏文件'}
-                aria-pressed={showHidden}
-                className="h-8 w-8 rounded-[9px] grid place-items-center hover:bg-[var(--hover)] cursor-pointer transition-colors"
-              >
-                {showHidden ? (
-                  <Eye className="w-3.5 h-3.5 text-[var(--accent)]" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-            <select
-              aria-label="文件排序"
-              className="h-8 bg-[var(--surface)] border border-[var(--border)] rounded-[9px] px-2.5 text-xs text-[var(--fg-2)] shadow-[var(--shadow-sm)] outline-none cursor-pointer"
-              value={sort}
-              onChange={(e) => {
-                const nextSort = e.target.value as FileSort;
-                setPreferences((current) => ({ ...current, sort: nextSort }));
-              }}
-            >
-              <option value="name">按名称</option>
-              <option value="time">按时间</option>
-              <option value="size">按大小</option>
-              <option value="ctime">按创建日期</option>
-              <option value="atime">按最近访问时间</option>
-            </select>
-            <span
-              className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="inline-flex p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] h-8 items-center">
-              <button
-                type="button"
-                onClick={() => setPreferences((current) => ({ ...current, viewMode: 'grid' }))}
-                aria-label="网格视图"
-                aria-pressed={viewMode === 'grid'}
-                className={`h-7 w-7 rounded-[7px] grid place-items-center cursor-pointer transition-colors ${
-                  viewMode === 'grid'
-                    ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
-                    : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
-                }`}
-              >
-                <Grid2x2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreferences((current) => ({ ...current, viewMode: 'list' }))}
-                aria-label="列表视图"
-                aria-pressed={viewMode === 'list'}
-                className={`h-7 w-7 rounded-[7px] grid place-items-center cursor-pointer transition-colors ${
-                  viewMode === 'list'
-                    ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
-                    : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPreferences((current) => ({ ...current, inspectorOpen: !current.inspectorOpen }))}
-              aria-label="文件信息面板"
-              aria-pressed={inspectorOpen}
-              title="文件信息面板"
-              className={`h-8 w-8 rounded-[9px] border grid place-items-center cursor-pointer transition-colors ${
-                inspectorOpen
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--selected-border)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:bg-[var(--hover)]'
-              }`}
-            >
-              <PanelRight className="w-4 h-4" />
-            </button>
-          </div>
+          {viewControls}
         </div>
-      )}
+      ) : null}
 
       {loading && (
         <p role="status" className="px-6 py-3 text-xs">
