@@ -403,8 +403,9 @@ export function SettingsView({
 
           {/* Tab 2: Appearance & Desktop */}
           {tab === 'appearance' && (
-            <div className="space-y-5 max-w-3xl">
-              <section className="rounded-[14px] hd-card p-5 space-y-4">
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-stretch">
+              <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
                 <div>
                   <h2 className="text-sm font-semibold m-0">界面布局</h2>
                   <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
@@ -455,7 +456,7 @@ export function SettingsView({
                 </div>
               </section>
 
-              <section className="rounded-[14px] hd-card p-5 space-y-4">
+              <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
                 <div>
                   <h2 className="text-sm font-semibold m-0">主题模式</h2>
                   <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
@@ -477,7 +478,7 @@ export function SettingsView({
                         type="button"
                         aria-pressed={active}
                         onClick={() => onThemeChange?.(mode)}
-                        className={`flex items-center justify-center gap-2 h-11 rounded-xl border text-xs font-medium cursor-pointer transition-all ${
+                        className={`flex items-center justify-center gap-2 min-h-[66px] h-full rounded-xl border text-xs font-medium cursor-pointer transition-all ${
                           active
                             ? 'border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                             : 'border-[var(--border)] bg-[var(--surface-2)]/55 text-[var(--fg-2)] hover:bg-[var(--hover)]'
@@ -490,6 +491,7 @@ export function SettingsView({
                   })}
                 </div>
               </section>
+              </div>
 
               <section className={`rounded-[14px] hd-card p-5 space-y-4 ${layoutMode === 'sidebar' ? 'opacity-65' : ''}`}>
                 <div>
@@ -505,7 +507,7 @@ export function SettingsView({
                     除默认柔光绸面外，其余预设均为纯 CSS 渐变，零额外图片开销
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   {WALLPAPER_PRESETS.map((wp) => {
                     const active = wallpaper === wp.id;
                     return (
@@ -514,14 +516,14 @@ export function SettingsView({
                         type="button"
                         aria-pressed={active}
                         onClick={() => onWallpaperChange?.(wp.id)}
-                        className={`flex items-center gap-3 p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                        className={`flex items-center xl:flex-col xl:items-stretch gap-3 p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
                           active
                             ? 'border-[var(--selected-border)] bg-[var(--accent-soft)]'
                             : 'border-[var(--border)] bg-[var(--surface-2)]/45 hover:bg-[var(--hover)]'
                         }`}
                       >
                         <div
-                          className="w-16 h-11 rounded-lg border border-white/15 shrink-0 bg-cover bg-center"
+                          className="w-16 h-11 xl:w-full xl:h-24 rounded-lg border border-white/15 shrink-0 bg-cover bg-center"
                           style={
                             wp.image
                               ? { backgroundImage: `url(${wp.image})` }
