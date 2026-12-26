@@ -406,12 +406,7 @@ export function SettingsView({
             <div className="space-y-5">
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-stretch">
               <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold m-0">界面布局</h2>
-                  <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
-                    在桌面多窗口工作台与经典左侧栏单页布局之间切换，切换后自动保留当前所在页面
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">界面布局</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(
                     [
@@ -457,12 +452,7 @@ export function SettingsView({
               </section>
 
               <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold m-0">主题模式</h2>
-                  <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
-                    选择界面明暗配色；更改会自动保存并同步到窗口与浏览器主题色
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">主题模式</h2>
                 <div className="grid grid-cols-3 gap-3">
                   {(
                     [
@@ -494,19 +484,14 @@ export function SettingsView({
               </div>
 
               <section className={`rounded-[14px] hd-card p-5 space-y-4 ${layoutMode === 'sidebar' ? 'opacity-65' : ''}`}>
-                <div>
-                  <h2 className="text-sm font-semibold m-0">
-                    桌面壁纸
-                    {layoutMode === 'sidebar' && (
-                      <span className="ml-2 text-[11px] font-normal text-[var(--fg-3)]">
-                        （仅桌面多窗口模式下生效）
-                      </span>
-                    )}
-                  </h2>
-                  <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
-                    除默认柔光绸面外，其余预设均为纯 CSS 渐变，零额外图片开销
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">
+                  桌面壁纸
+                  {layoutMode === 'sidebar' && (
+                    <span className="ml-2 text-[11px] font-normal text-[var(--fg-3)]">
+                      （仅桌面多窗口模式下生效）
+                    </span>
+                  )}
+                </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   {WALLPAPER_PRESETS.map((wp) => {
                     const active = wallpaper === wp.id;
@@ -535,9 +520,6 @@ export function SettingsView({
                             {wp.name}
                             {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
                           </div>
-                          <div className="text-[11px] text-[var(--fg-3)] truncate mt-0.5">
-                            {wp.desc}
-                          </div>
                         </div>
                       </button>
                     );
@@ -546,12 +528,7 @@ export function SettingsView({
               </section>
 
               <section className="rounded-[14px] hd-card p-5 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold m-0">重置桌面布局</h2>
-                  <p className="text-[11.5px] text-[var(--fg-3)] m-0 mt-0.5">
-                    恢复默认桌面图标排列顺序、显示被移除的快捷方式并展开右侧系统状态挂件
-                  </p>
-                </div>
+                <h2 className="text-sm font-semibold m-0">重置桌面布局</h2>
                 <button
                   type="button"
                   onClick={() => {
