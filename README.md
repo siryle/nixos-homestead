@@ -3,7 +3,7 @@
 `nixos-homestead` 是独立的 NixOS 家庭服务器项目：系统和服务配置放入 Git，应用数据保留在独立数据盘。
 本地项目目录为 `D:\Gitea\nixos-homestead`。
 
-目标硬件为 **x86_64、16GB 内存、UEFI**。目前处于规划阶段，还没有真实分区信息。
+目标硬件为 **x86_64、16GB 内存、UEFI**。实机 `10.10.10.10` 已部署并纳入 Git 管理（`nixos/hosts/homeserver-prod/`）。
 系统盘与数据盘是不同的物理磁盘；数据盘必须保留。
 
 ## 当前方案
@@ -24,6 +24,7 @@ HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（v1.2.0 经典侧�
 ## 从哪里开始
 
 先读 [迁移设计](docs/NIXOS_MIGRATION.md)，安装时再按 [NixOS 安装与运维说明](docs/NIXOS_SETUP.md) 操作。
+实机日常升级、系统升级、回滚与 GC 见 [实机升级与维护手册](docs/NIXOS_UPGRADE.md)。
 配置已在 VMware 中完成一次端到端验证，详见 [验证记录](docs/VMWARE_VALIDATION.md)。
 
 主要配置位于：
@@ -33,8 +34,12 @@ nixos/
   flake.nix
   hosts/homeserver/
     default.nix
-    settings.nix               # 管理员、数据盘和服务设置
-    hardware-configuration.nix  # 在目标机器生成，当前尚不存在
+    settings.nix               # 通用模板（供离线 ISO 使用）
+    hardware-configuration.nix # 在目标机器生成
+  hosts/homeserver-prod/       # 实机 10.10.10.10 生产配置（已纳入 Git）
+    default.nix
+    settings.nix               # 含 harbordesk.flakeAttr = "homeserver-prod"
+    hardware-configuration.nix
   modules/
     base.nix
     net-fallback.nix           # 换主板网卡改名时的单线回退（双网卡安全）
@@ -42,6 +47,7 @@ nixos/
     samba.nix
     containers.nix             # Docker 服务与 network_mode: host 端口自动放行
     harbordesk.nix             # HarborDesk 原生 systemd 服务模块
+    harbordesk-syshelper.nix   # 特权助手与 NixOS 升级/回滚/GC/电源包装脚本
   packages/
     harbordesk/
       default.nix              # 从源码构建前端和两个 Go 程序

@@ -206,3 +206,19 @@ sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homest
 sudo tail -n 100 /srv/storage/appdata/harbordesk/syshelper/nixos-job.log
 sudo cat /srv/storage/appdata/harbordesk/syshelper/nixos-job.json
 ```
+
+---
+
+## 8. 实机迁移记录（2026-12-26）
+
+### 10.10.10.10 迁移至 Git 仓库与 `homeserver-prod`
+
+1. **源码构建与全仓审查修复（`712c72b`）**：切换到从 `nixos/packages/harbordesk/src/` 构建 HarborDesk v1.2.0，移除旧预编译二进制；补齐离线 ISO 的 `harbordesk-syshelper.nix` 闭包、`bindsTo` 热插拔联动与 systemd 加固，并开启 Go 离线单测。
+2. **UI 系统维护功能上线 & 切换为 Git 仓库（`0865d57`、`9d5c68e`、`5a4a5b8`）**：
+   - 上线 HarborDesk「控制面板 → 系统更新与电源」（`git pull` / `flake update`、`nvd` 差异对比、一键回滚、GC 清理、延迟可取消关机/重启）。
+   - 将 `10.10.10.10` 的 `/etc/nixos/nixos-homestead` 切换为 Git 仓库（`main` 分支）。
+   - 发现并修复跨平台 CRLF/LF 导致的 `npmDepsHash` 不一致问题（`.gitattributes` 固定 `package-lock.json`、`go.mod`、`go.sum` 为 `eol=lf`）。
+   - 完成 UI 实机走查与 3 项打磨，并验证 HarborDesk 自身 `pull_switch` 流水线无痛自升级（`Gen #35 → #36`）。
+3. **拆分为独立主机配置 `homeserver-prod`（`fff3ae2`、`Gen #37`）**：
+   - 将 `10.10.10.10` 的实际 `settings.nix` 与 `hardware-configuration.nix` 纳入 `nixos/hosts/homeserver-prod/` 管理，`harbordesk.flakeAttr = "homeserver-prod"`；保留 `nixos/hosts/homeserver/` 作为离线 ISO 通用模板。
+   - 在 `10.10.10.10` 移除 `skip-worktree` 并完成迁移切换，核实 `git status --porcelain` 为空、`harbordesk-syshelper` 指向 `-flake-attr homeserver-prod`、全部 10 个核心服务为 `active`、HarborDesk 健康检查通过。

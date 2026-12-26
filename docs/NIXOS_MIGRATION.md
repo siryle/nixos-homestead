@@ -3,7 +3,7 @@
 ## 已确定的范围
 
 - 主系统为 NixOS，CPU 为 x86_64，内存为 16GB，使用 UEFI 启动。
-- 目前还是规划阶段，目标机器暂时无法开机，没有可用的真实硬件扫描结果。
+- 实机 `10.10.10.10` 已完成部署并纳入 `nixos/hosts/homeserver-prod/` 管理（见 [实机升级与维护手册](NIXOS_UPGRADE.md)）。
 - 系统盘与数据盘属于不同物理磁盘。系统分区允许重装，数据分区必须保留。
 - 保留 SSH、Samba、Docker，并使用 HarborDesk Linux 原生实现替代 Dockge；不保留 mdserver-web，不需要为面板部署 Debian 虚拟机。
 - 数据盘 UUID 和布局待实机确认；暂不启用 mergerfs。
