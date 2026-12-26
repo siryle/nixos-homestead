@@ -316,11 +316,6 @@ export function SettingsView({
                     <div className="settings-status-disks">
                       {hardware?.disks?.length ? hardware.disks.map(d=><StatusCell key={d.device} label={'硬盘 · '+d.device+(d.kind ? ' ('+d.kind+')' : '')}><span title={d.model}>{d.model || '—'}</span><div className="settings-status-metrics"><span>容量 <b>{formatDiskCapacity(d.sizeBytes)}</b></span><span>温度 <b>{formatTempC(d.tempC)}</b></span></div></StatusCell>) : <StatusCell label="硬盘">—<div className="settings-status-metrics"><span>容量 <b>—</b></span><span>温度 <b>—</b></span></div></StatusCell>}
                     </div>
-                    <StatusDivider>工作台入口与转码</StatusDivider>
-                    <div className="settings-status-entry">
-                      <StatusCell label="管理入口">{status ? (status.webHost || '127.0.0.1') + ':' + (status.webPort || '8090') : '—'}</StatusCell>
-                      <StatusCell label="媒体转码">{status ? status.ffmpeg ? 'FFmpeg 已就绪' : '未安装 FFmpeg' : '—'}</StatusCell>
-                    </div>
                   </>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

@@ -204,20 +204,16 @@ html, body, #root {
 .hd-page-title > button { padding: 0; font: inherit; letter-spacing: inherit; }
 
 .settings-runtime { container: runtime / inline-size; }
-.settings-status-hosts, .settings-status-hardware, .settings-status-disks,
-.settings-status-entry { display: grid; gap: 8px; min-width: 0; }
+.settings-status-hosts, .settings-status-hardware, .settings-status-disks { display: grid; gap: 8px; min-width: 0; }
 .settings-status-hosts { grid-template-columns: minmax(0,.65fr) minmax(0,1.05fr) minmax(0,1.25fr) minmax(0,.75fr) minmax(0,1.3fr); }
 .settings-status-hardware { grid-template-columns: minmax(0,1.75fr) minmax(0,.75fr) minmax(0,1fr); }
 .settings-status-disks { grid-template-columns: repeat(2,minmax(0,1fr)); }
-.settings-status-entry { grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); }
 .settings-status-cell { min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); padding: 9px 11px; }
 .settings-status-value { margin-top: 4px; font-size: 12px; line-height: 1.6; font-weight: 400; color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .settings-status-metrics { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; color: var(--fg-3); font: 11px/1.6 var(--font-sans, sans-serif); }
 .settings-status-metrics b { font-weight: 400; color: var(--fg); }
 .settings-status-fans { flex-direction: column; margin-top: 0; gap: 4px; }
 
-.settings-status-entry .settings-status-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.settings-status-entry .settings-status-value { margin-top: 0; }
 @container runtime (max-width: 660px) {
   .settings-status-hosts { grid-template-columns: repeat(6,minmax(0,1fr)); }
   .settings-status-hosts > :nth-child(-n+3) { grid-column: span 2; }
@@ -232,7 +228,7 @@ html, body, #root {
 @container runtime (max-width: 440px) {
   .settings-status-hosts > :nth-child(n) { grid-column: span 3; }
   .settings-status-hosts > :last-child { grid-column: span 6; }
-  .settings-status-disks, .settings-status-entry { grid-template-columns: minmax(0,1fr); }
+  .settings-status-disks { grid-template-columns: minmax(0,1fr); }
 }
 
 .font-mono-num {
