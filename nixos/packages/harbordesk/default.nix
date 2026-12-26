@@ -24,7 +24,7 @@ let
     inherit version;
     src = source;
     sourceRoot = "source/web";
-    npmDepsHash = "sha256-7rLOHGo/mvowlJEZItR+iL7ZVIr8R04LskTwc6NFJKc=";
+    npmDepsHash = "sha256-X74r85qHHKpXZu415ZrvrsnyWXpyffwfSOwXzpwFfew=";
     preBuild = ''
       chmod -R u+w ../internal/webui
       mkdir -p ../internal/webui/dist
