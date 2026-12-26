@@ -872,7 +872,7 @@ export function FilesView({
         <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
       {/* FileShelf Top Header */}
       <header className="hd-topbar hd-page-header">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <h1 className="hd-page-title">
             <button
               type="button"
@@ -885,10 +885,13 @@ export function FilesView({
               {page === 'files' ? (mounts.find((m) => m.id === mount)?.name ?? '文件空间') : title}
             </button>
           </h1>
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium font-mono-num bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)] shrink-0">
+            {visibleFiles.length} 项
+          </span>
         </div>
 
-        {page !== 'files' && (
-          <label className="flex items-center gap-1.5 h-8 px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] w-56 transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-solid)]">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <label className="flex items-center gap-1.5 h-8 px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] w-52 sm:w-56 transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-solid)]">
             <Search className="w-3.5 h-3.5 shrink-0" />
             <input
               value={query}
@@ -912,210 +915,50 @@ export function FilesView({
                 : 'Ctrl K'}
             </button>
           </label>
-        )}
-      </header>
-
-      {/* Explorer Path / Address Bar + Right Search */}
-      {page === 'files' && (
-        <div
-          aria-label="路径导航栏"
-          className="flex flex-wrap items-center gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface)]/60 shrink-0"
-        >
-          <div className="inline-flex items-center h-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] overflow-hidden shrink-0">
-            <button
-              type="button"
-              disabled={navIdx <= 0}
-              onClick={() => goHistory(-1)}
-              aria-label="后退"
-              title="后退"
-              className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span
-              className="w-px h-4 bg-[var(--border-strong)] shrink-0"
-              aria-hidden="true"
-            />
-            <button
-              type="button"
-              disabled={navIdx >= navHistory.length - 1}
-              onClick={() => goHistory(1)}
-              aria-label="前进"
-              title="前进"
-              className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
+          <span
+            className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0 hidden sm:block"
+            aria-hidden="true"
+          />
           <button
             type="button"
-            onClick={() => setRevision((n) => n + 1)}
-            aria-label="刷新目录"
-            title="刷新目录"
-            className="h-8 w-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] grid place-items-center shrink-0 cursor-pointer transition-colors"
+            onClick={() =>
+              live
+                ? setAction({ mode: 'upload', files: [] })
+                : onToast('演示模式不上传真实文件')
+            }
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
           >
-            <RotateCw
-              className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-            />
+            <Upload className="w-3.5 h-3.5" /> 上传
           </button>
-
-          <div
-            className={`flex-1 min-w-[200px] h-8 rounded-[10px] border bg-[var(--surface-solid)] px-2.5 flex items-center gap-1 transition-all ${
-              editingPath
-                ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
-                : 'border-[var(--border-strong)] hover:border-[var(--fg-3)]/50 cursor-text'
-            }`}
-            onClick={(e) => {
-              if (editingPath) return;
-              if (e.target === e.currentTarget) beginEditPath();
+          <button
+            type="button"
+            onClick={() =>
+              live
+                ? setAction({ mode: 'create', files: [] })
+                : onToast('演示模式不支持新建真实文件')
+            }
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" /> 新建
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMultiMode((v) => !v);
+              setChecked([]);
             }}
+            className={`h-8 px-3 rounded-[10px] border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              multiMode
+                ? 'bg-[var(--accent-soft)] border-[var(--selected-border)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] hover:bg-[var(--hover)]'
+            }`}
           >
-            {editingPath ? (
-              <input
-                ref={pathInputRef}
-                type="text"
-                aria-label="编辑路径"
-                value={pathDraft}
-                onChange={(e) => setPathDraft(e.target.value)}
-                onBlur={() => setEditingPath(false)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitEditPath();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setEditingPath(false);
-                  }
-                }}
-                className="flex-1 min-w-0 h-full bg-transparent outline-none text-[13px] font-medium text-[var(--fg)] selection:bg-[var(--accent-soft)] selection:text-[var(--fg)]"
-              />
-            ) : (
-              <>
-                <nav
-                  aria-label="面包屑路径"
-                  className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
-                >
-                  <button
-                    type="button"
-                    onClick={() => navigateLocation(mount, '')}
-                    className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap hover:bg-[var(--hover)] cursor-pointer transition-colors shrink-0 ${
-                      subFolder ? 'text-[var(--fg-2)]' : 'text-[var(--fg)]'
-                    }`}
-                  >
-                    {activeMountObj?.name ?? '根目录'}
-                  </button>
-                  {subFolder
-                    .split('/')
-                    .filter(Boolean)
-                    .map((part, i, parts) => {
-                      const targetPath = parts.slice(0, i + 1).join('/');
-                      const isLast = i === parts.length - 1;
-                      return (
-                        <div
-                          key={targetPath}
-                          className="flex items-center gap-0.5 shrink-0"
-                        >
-                          <ChevronRight
-                            className="w-3.5 h-3.5 text-[var(--fg-3)] shrink-0"
-                            aria-hidden="true"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => navigateLocation(mount, targetPath)}
-                            className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap truncate max-w-[180px] hover:bg-[var(--hover)] cursor-pointer transition-colors ${
-                              isLast ? 'text-[var(--fg)]' : 'text-[var(--fg-2)]'
-                            }`}
-                          >
-                            {part}
-                          </button>
-                        </div>
-                      );
-                    })}
-                </nav>
-                <div
-                  className="flex-1 h-full min-w-[24px] cursor-text"
-                  title="点击编辑路径"
-                  onClick={beginEditPath}
-                />
-              </>
-            )}
-
-            <button
-              type="button"
-              disabled={!live || !subFolder || starBusy}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.stopPropagation();
-                void toggleCurrentFolderStar();
-              }}
-              aria-label={isCurrentFolderStarred ? '取消收藏目录' : '收藏当前目录'}
-              title={
-                !live
-                  ? '演示模式暂不支持收藏目录'
-                  : !subFolder
-                    ? '进入子目录后可收藏'
-                    : isCurrentFolderStarred
-                      ? '取消收藏当前目录'
-                      : '收藏当前目录'
-              }
-              className={`h-6 w-6 rounded-[6px] grid place-items-center shrink-0 transition-colors ${
-                isCurrentFolderStarred
-                  ? 'text-amber-400 hover:bg-amber-400/10 cursor-pointer'
-                  : !live || !subFolder
-                    ? 'text-[var(--fg-3)] opacity-45 cursor-not-allowed'
-                    : 'text-[var(--fg-3)] hover:text-amber-500 hover:bg-[var(--hover)] cursor-pointer'
-              }`}
-            >
-              <Star
-                className="w-4 h-4"
-                fill="currentColor"
-                strokeWidth={isCurrentFolderStarred ? 1.5 : 1}
-              />
-            </button>
-          </div>
-
-          <label className="flex items-center gap-1.5 h-8 px-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] w-56 shrink-0 transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-solid)]">
-            <Search className="w-3.5 h-3.5 shrink-0" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="秒搜文件…"
-              className="w-full min-w-0 bg-transparent outline-none text-xs text-[var(--fg)]"
-            />
-            <button
-              type="button"
-              title={live ? '打开全局搜索' : '快捷键搜索'}
-              onClick={(e) => {
-                if (!live) return;
-                e.preventDefault();
-                window.dispatchEvent(new Event('harbordesk:search'));
-              }}
-              className="text-[10px] font-mono-num px-1.5 py-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--card-bg)] text-[var(--fg-2)] whitespace-nowrap shrink-0 hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer transition-colors"
-            >
-              {typeof navigator !== 'undefined' &&
-              /Mac|iPhone|iPad/i.test(navigator.platform || '')
-                ? '⌘K'
-                : 'Ctrl K'}
-            </button>
-          </label>
-        </div>
-      )}
-
-      {loading && (
-        <p role="status" className="px-6 py-3 text-xs">
-          正在加载目录…
-        </p>
-      )}
-      {loadError && (
-        <div role="alert" className="px-6 py-3 text-xs text-[var(--danger)]">
-          {loadError}
-          <button className="ml-3" onClick={() => setRevision((n) => n + 1)}>
-            重试
+            多选
           </button>
         </div>
-      )}
-      {/* Category pill bar / Multi-select bar */}
+      </header>
+
+      {/* Merged Navigation & View Toolbar / Multi-select bar */}
       {multiMode ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] shrink-0"
@@ -1187,52 +1030,170 @@ export function FilesView({
         </div>
       ) : (
         <div
-          aria-label="文件操作栏"
-          className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] shrink-0"
+          aria-label={page === 'files' ? '路径导航栏' : '文件视图栏'}
+          className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface)]/60 shrink-0"
         >
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() =>
-                live
-                  ? setAction({ mode: 'upload', files: [] })
-                  : onToast('演示模式不上传真实文件')
-              }
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
-            >
-              <Upload className="w-3.5 h-3.5" /> 上传
-            </button>
+          {page === 'files' ? (
+            <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+              <div className="inline-flex items-center h-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] overflow-hidden shrink-0">
+                <button
+                  type="button"
+                  disabled={navIdx <= 0}
+                  onClick={() => goHistory(-1)}
+                  aria-label="后退"
+                  title="后退"
+                  className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span
+                  className="w-px h-4 bg-[var(--border-strong)] shrink-0"
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  disabled={navIdx >= navHistory.length - 1}
+                  onClick={() => goHistory(1)}
+                  aria-label="前进"
+                  title="前进"
+                  className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                live
-                  ? setAction({ mode: 'create', files: [] })
-                  : onToast('演示模式不支持新建真实文件')
-              }
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" /> 新建
-            </button>
+              <button
+                type="button"
+                onClick={() => setRevision((n) => n + 1)}
+                aria-label="刷新目录"
+                title="刷新目录"
+                className="h-8 w-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] grid place-items-center shrink-0 cursor-pointer transition-colors"
+              >
+                <RotateCw
+                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMultiMode((v) => !v);
-                setChecked([]);
-              }}
-              className={`h-8 px-3 rounded-[10px] border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                multiMode
-                  ? 'bg-[var(--accent-soft)] border-[var(--selected-border)] text-[var(--accent)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] hover:bg-[var(--hover)]'
-              }`}
-            >
-              多选
-            </button>
-          </div>
+              <div
+                className={`flex-1 min-w-[160px] h-8 rounded-[10px] border bg-[var(--surface-solid)] px-2.5 flex items-center gap-1 transition-all ${
+                  editingPath
+                    ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
+                    : 'border-[var(--border-strong)] hover:border-[var(--fg-3)]/50 cursor-text'
+                }`}
+                onClick={(e) => {
+                  if (editingPath) return;
+                  if (e.target === e.currentTarget) beginEditPath();
+                }}
+              >
+                {editingPath ? (
+                  <input
+                    ref={pathInputRef}
+                    type="text"
+                    aria-label="编辑路径"
+                    value={pathDraft}
+                    onChange={(e) => setPathDraft(e.target.value)}
+                    onBlur={() => setEditingPath(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitEditPath();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingPath(false);
+                      }
+                    }}
+                    className="flex-1 min-w-0 h-full bg-transparent outline-none text-[13px] font-medium text-[var(--fg)] selection:bg-[var(--accent-soft)] selection:text-[var(--fg)]"
+                  />
+                ) : (
+                  <>
+                    <nav
+                      aria-label="面包屑路径"
+                      className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => navigateLocation(mount, '')}
+                        className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap hover:bg-[var(--hover)] cursor-pointer transition-colors shrink-0 ${
+                          subFolder ? 'text-[var(--fg-2)]' : 'text-[var(--fg)]'
+                        }`}
+                      >
+                        {activeMountObj?.name ?? '根目录'}
+                      </button>
+                      {subFolder
+                        .split('/')
+                        .filter(Boolean)
+                        .map((part, i, parts) => {
+                          const targetPath = parts.slice(0, i + 1).join('/');
+                          const isLast = i === parts.length - 1;
+                          return (
+                            <div
+                              key={targetPath}
+                              className="flex items-center gap-0.5 shrink-0"
+                            >
+                              <ChevronRight
+                                className="w-3.5 h-3.5 text-[var(--fg-3)] shrink-0"
+                                aria-hidden="true"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => navigateLocation(mount, targetPath)}
+                                className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap truncate max-w-[180px] hover:bg-[var(--hover)] cursor-pointer transition-colors ${
+                                  isLast ? 'text-[var(--fg)]' : 'text-[var(--fg-2)]'
+                                }`}
+                              >
+                                {part}
+                              </button>
+                            </div>
+                          );
+                        })}
+                    </nav>
+                    <div
+                      className="flex-1 h-full min-w-[24px] cursor-text"
+                      title="点击编辑路径"
+                      onClick={beginEditPath}
+                    />
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!live || !subFolder || starBusy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleCurrentFolderStar();
+                  }}
+                  aria-label={isCurrentFolderStarred ? '取消收藏目录' : '收藏当前目录'}
+                  title={
+                    !live
+                      ? '演示模式暂不支持收藏目录'
+                      : !subFolder
+                        ? '进入子目录后可收藏'
+                        : isCurrentFolderStarred
+                          ? '取消收藏当前目录'
+                          : '收藏当前目录'
+                  }
+                  className={`h-6 w-6 rounded-[6px] grid place-items-center shrink-0 transition-colors ${
+                    isCurrentFolderStarred
+                      ? 'text-amber-400 hover:bg-amber-400/10 cursor-pointer'
+                      : !live || !subFolder
+                        ? 'text-[var(--fg-3)] opacity-45 cursor-not-allowed'
+                        : 'text-[var(--fg-3)] hover:text-amber-500 hover:bg-[var(--hover)] cursor-pointer'
+                  }`}
+                >
+                  <Star
+                    className="w-4 h-4"
+                    fill="currentColor"
+                    strokeWidth={isCurrentFolderStarred ? 1.5 : 1}
+                  />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1" />
+          )}
 
           <div className="flex items-center gap-2 text-xs text-[var(--fg-3)] shrink-0">
-            <span className="font-mono-num">{visibleFiles.length} 项</span>
             {page === 'files' && (
               <button
                 type="button"
@@ -1240,7 +1201,7 @@ export function FilesView({
                 title={showHidden ? '隐藏点文件' : '显示隐藏文件'}
                 aria-label={showHidden ? '隐藏点文件' : '显示隐藏文件'}
                 aria-pressed={showHidden}
-                className="h-7 w-7 rounded-lg grid place-items-center hover:bg-[var(--hover)] cursor-pointer transition-colors"
+                className="h-8 w-8 rounded-[9px] grid place-items-center hover:bg-[var(--hover)] cursor-pointer transition-colors"
               >
                 {showHidden ? (
                   <Eye className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -1251,7 +1212,7 @@ export function FilesView({
             )}
             <select
               aria-label="文件排序"
-              className="h-7 bg-transparent border border-[var(--border)] rounded-lg px-2 text-xs text-[var(--fg-2)] outline-none cursor-pointer"
+              className="h-8 bg-[var(--surface)] border border-[var(--border)] rounded-[9px] px-2.5 text-xs text-[var(--fg-2)] shadow-[var(--shadow-sm)] outline-none cursor-pointer"
               value={sort}
               onChange={(e) => {
                 const nextSort = e.target.value as FileSort;
@@ -1268,7 +1229,7 @@ export function FilesView({
               className="w-px h-4 bg-[var(--border-strong)] mx-0.5 shrink-0"
               aria-hidden="true"
             />
-            <div className="inline-flex p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)]">
+            <div className="inline-flex p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] h-8 items-center">
               <button
                 type="button"
                 onClick={() => setPreferences((current) => ({ ...current, viewMode: 'grid' }))}
@@ -1311,6 +1272,20 @@ export function FilesView({
               <PanelRight className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {loading && (
+        <p role="status" className="px-6 py-3 text-xs">
+          正在加载目录…
+        </p>
+      )}
+      {loadError && (
+        <div role="alert" className="px-6 py-3 text-xs text-[var(--danger)]">
+          {loadError}
+          <button className="ml-3" onClick={() => setRevision((n) => n + 1)}>
+            重试
+          </button>
         </div>
       )}
 
