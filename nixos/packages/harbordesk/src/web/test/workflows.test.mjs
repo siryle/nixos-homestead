@@ -370,7 +370,7 @@ test('system settings present one workbench, identity and configuration database
   await click('常规与状态');
   assert.match(document.body.textContent, /路径与配置库/);
   assert.match(document.body.textContent, /harbordesk\.db/);
-  assert.match(document.body.textContent, /127\.0\.0\.1:8090/);
+  assert.ok(!/工作台入口与转码|127\.0\.0\.1:8090/.test(document.body.textContent));
   assert.ok(!/FileShelf|StackPier|Linky|16601/.test(document.body.textContent));
 });
 
