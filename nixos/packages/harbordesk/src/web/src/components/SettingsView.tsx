@@ -405,7 +405,7 @@ export function SettingsView({
           {tab === 'appearance' && (
             <div className="space-y-5">
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-stretch">
-              <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
+              <section className="rounded-[14px] hd-card p-5 flex flex-col justify-between gap-4">
                 <h2 className="text-sm font-semibold m-0">界面布局</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(
@@ -446,7 +446,7 @@ export function SettingsView({
                 </div>
               </section>
 
-              <section className="rounded-[14px] hd-card p-5 space-y-4 flex flex-col justify-between">
+              <section className="rounded-[14px] hd-card p-5 flex flex-col justify-between gap-4">
                 <h2 className="text-sm font-semibold m-0">主题模式</h2>
                 <div className="grid grid-cols-3 gap-3">
                   {(
@@ -478,7 +478,7 @@ export function SettingsView({
               </section>
               </div>
 
-              <section className={`rounded-[14px] hd-card p-5 space-y-4 ${layoutMode === 'sidebar' ? 'opacity-65' : ''}`}>
+              <section className={`rounded-[14px] hd-card p-5 flex flex-col gap-4 ${layoutMode === 'sidebar' ? 'opacity-65' : ''}`}>
                 <h2 className="text-sm font-semibold m-0">
                   桌面壁纸
                   {layoutMode === 'sidebar' && (
