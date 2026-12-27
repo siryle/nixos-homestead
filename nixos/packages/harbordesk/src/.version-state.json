@@ -1,6 +1,6 @@
 {
-  "version": "1.2.6",
-  "hash": "0f26d1816e4f167d09d3febe23027929e9718c6d67c894578706b2d12c8efbce",
+  "version": "1.2.7",
+  "hash": "196a9c290dd7b094fd70b863ab2f8973a72df10aeac850c902e9f68434d931f1",
   "files": {
     "Makefile": "7348811aa6ba7e8061380a9ae35bbc5241ab8e8d6ef4ed0433833b0dfe76239d",
     "cmd/harbordesk-syshelper/main.go": "2d31fbc87f9e0f74918cce05511e759b8fb58334dd1b25fbba3571ec5da503fc",
@@ -151,7 +151,7 @@
     "web/src/components/FileContextModal.tsx": "b5f79497116a46031c6ed19b8a5c15cd9f60d3d47c2ea10e3f5af179498094b7",
     "web/src/components/FileIcons.tsx": "a3ec2c8aa337d375018de07c69ecdfb227fba196ac90c011d950e79157156dc0",
     "web/src/components/FileSearchModal.tsx": "1c8f92bcd5f352e977928968bb8b8a536234f43c88843f4a8f42887cb36cbb1c",
-    "web/src/components/FilesView.tsx": "0f60f93d22bc721477b9439bec437a4d4ceee853c39d5706ee7846a336a92ca8",
+    "web/src/components/FilesView.tsx": "a3b06b2a543265a8d907ea70d67318da583b9e5a6dd5bfbaf0bb7b7f29ab0775",
     "web/src/components/HostOverviewStrip.tsx": "8dad9271c8d7b38b08d51ef167684b3b26feeeea1e39e2c122c9be99a73280c4",
     "web/src/components/ImagesPanel.tsx": "8dc463d5ff7b823117c468b98c470ce42a370051623b9e5e6aa9b4c69956eba3",
     "web/src/components/LiveContainersPanel.tsx": "007556190453d3fb399d89bd4961fcf9c6baa77da0e4a9dfa22975a190e45bb2",

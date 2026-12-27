@@ -528,6 +528,60 @@ export function FilesView({
     </nav>
   );
 
+  const visibleFiles = files
+    .filter((f) => {
+      if (page === 'starred') {
+        if (!f.starred) return false;
+      } else if (page === 'recent') {
+        // show all as recent sample
+      } else if (page === 'shares' || page === 'trash') {
+        return false;
+      } else {
+        if (f.mount !== mount) return false;
+        if (f.folder !== subFolder) return false;
+      }
+      if (
+        query.trim() &&
+        !f.name.toLowerCase().includes(query.trim().toLowerCase())
+      )
+        return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if ((a.kind === 'dir') !== (b.kind === 'dir'))
+        return a.kind === 'dir' ? -1 : 1;
+      const mul = sortDir === 'asc' ? 1 : -1;
+      if (sort === 'size')
+        return ((a.sizeBytes ?? 0) - (b.sizeBytes ?? 0)) * mul;
+      if (sort === 'time') {
+        const ta = Date.parse(a.modifiedAt ?? '');
+        const tb = Date.parse(b.modifiedAt ?? '');
+        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+      }
+      if (sort === 'ctime') {
+        const ta = Date.parse(a.createdAt ?? '');
+        const tb = Date.parse(b.createdAt ?? '');
+        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+      }
+      if (sort === 'atime') {
+        const ta = Date.parse(a.accessAt ?? '');
+        const tb = Date.parse(b.accessAt ?? '');
+        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
+    });
+
+  // Keep all hooks above early returns for shares/trash views (Rules of Hooks).
+  const listResetKey = `${mount}::${subFolder}::${page}::${query}::${sort}::${sortDir}::${viewMode}`;
+  const listVirtual = useVirtualList(visibleFiles, {
+    rowHeight: 40,
+    overscan: 8,
+    threshold: 80,
+    enabled: viewMode === 'list' && page !== 'shares' && page !== 'trash',
+    resetKey: listResetKey,
+  });
+  const listColSpan = countVisibleListColumns(visibleCols);
+
   if (page === 'shares') {
     return (
       <div className="hd-win-body-layout">
@@ -678,57 +732,6 @@ export function FilesView({
       </div>
     );
   }
-
-  const visibleFiles = files
-    .filter((f) => {
-      if (page === 'starred') {
-        if (!f.starred) return false;
-      } else if (page === 'recent') {
-        // show all as recent sample
-      } else {
-        if (f.mount !== mount) return false;
-        if (f.folder !== subFolder) return false;
-      }
-      if (
-        query.trim() &&
-        !f.name.toLowerCase().includes(query.trim().toLowerCase())
-      )
-        return false;
-      return true;
-    })
-    .sort((a, b) => {
-      if ((a.kind === 'dir') !== (b.kind === 'dir'))
-        return a.kind === 'dir' ? -1 : 1;
-      const mul = sortDir === 'asc' ? 1 : -1;
-      if (sort === 'size')
-        return ((a.sizeBytes ?? 0) - (b.sizeBytes ?? 0)) * mul;
-      if (sort === 'time') {
-        const ta = Date.parse(a.modifiedAt ?? '');
-        const tb = Date.parse(b.modifiedAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      if (sort === 'ctime') {
-        const ta = Date.parse(a.createdAt ?? '');
-        const tb = Date.parse(b.createdAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      if (sort === 'atime') {
-        const ta = Date.parse(a.accessAt ?? '');
-        const tb = Date.parse(b.accessAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
-    });
-
-  const listResetKey = `${mount}::${subFolder}::${page}::${query}::${sort}::${sortDir}::${viewMode}`;
-  const listVirtual = useVirtualList(visibleFiles, {
-    rowHeight: 40,
-    overscan: 8,
-    threshold: 80,
-    enabled: viewMode === 'list',
-    resetKey: listResetKey,
-  });
-  const listColSpan = countVisibleListColumns(visibleCols);
 
   function toggleColumnSort(col: FileSort) {
     setPreferences((current) => ({

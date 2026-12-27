@@ -1078,3 +1078,55 @@ test('StackCard renders clickable title with update/blacklist indicators and mod
     env.restore();
   }
 });
+
+test('FilesView switches between files, trash, and shares without Rules-of-Hooks crash', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const { FilesView } = await loadModule('../src/components/FilesView.tsx');
+    const baseProps = {
+      live: false,
+      mounts: [{ id: 'data', name: '数据', type: 'local', path: '/data', used: '1 GB', total: '10 GB', perm: 'RW' }],
+      files: [],
+      shares: [],
+      trash: [{ id: 't1', name: 'deleted.png', mount: 'data', size: '12 KB', deleted: '2026-12-27' }],
+      initialMount: 'data',
+      onAction: async () => 'ok',
+      onOpenStackEditor: () => {},
+      onToast: () => {},
+    };
+    await act(async () => {
+      root.render(React.createElement(FilesView, { ...baseProps, page: 'files' }));
+      await flush();
+    });
+    const clickNav = (label) =>
+      Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+    const trashBtn = clickNav('回收站');
+    assert.ok(trashBtn, 'Trash nav button must exist');
+    await act(async () => {
+      trashBtn.click();
+      await flush();
+    });
+    assert.match(document.body.textContent, /deleted\.png/);
+
+    const sharesBtn = clickNav('外链分享');
+    assert.ok(sharesBtn, 'Shares nav button must exist');
+    await act(async () => {
+      sharesBtn.click();
+      await flush();
+    });
+    assert.match(document.body.textContent, /外链分享/);
+
+    const dataBtn = clickNav('数据');
+    assert.ok(dataBtn, 'Mount nav button must exist');
+    await act(async () => {
+      dataBtn.click();
+      await flush();
+    });
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
