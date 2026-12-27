@@ -266,6 +266,21 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     assert.match(document.body.textContent, /NVMe 温度偏高/);
     assert.match(document.body.textContent, /timeout/);
 
+    const eventsHeading = Array.from(document.querySelectorAll('h2')).find(
+      (h) => h.textContent?.trim() === '订阅事件',
+    );
+    assert.ok(eventsHeading);
+    const eventsSection = eventsHeading.closest('section');
+    assert.ok(eventsSection);
+    assert.match(eventsSection.className, /\bflex-col\b/);
+    assert.match(eventsSection.className, /\bgap-3\b/);
+    assert.doesNotMatch(eventsSection.className, /\bspace-y-3\b/);
+    const eventsGrid = eventsHeading.nextElementSibling;
+    assert.ok(eventsGrid);
+    assert.match(eventsGrid.className, /\blg:grid-cols-4\b/);
+    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 7);
+    assert.doesNotMatch(eventsSection.textContent, /硬盘健康状态异常|超过上方阈值|可用空间低于/);
+
     const secretInput = document.querySelector('input[aria-label="Webhook Secret"]');
     assert.ok(secretInput);
     assert.equal(secretInput.value, '');

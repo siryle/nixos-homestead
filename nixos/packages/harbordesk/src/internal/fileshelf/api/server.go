@@ -27,7 +27,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.2.3"
+const Version = "1.2.4"
 
 type ctxKey string
 

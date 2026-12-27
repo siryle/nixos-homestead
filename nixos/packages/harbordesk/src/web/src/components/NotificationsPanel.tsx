@@ -147,14 +147,14 @@ const DEFAULT_SETTINGS: NotificationSettings = {
   },
 };
 
-const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string, string])[] = [
-  ['smart', 'SMART 异常', '硬盘健康状态异常或出现坏道警告'],
-  ['temp', '温度过高', '硬盘温度超过上方阈值'],
-  ['diskSpace', '磁盘空间不足', '存储卷可用空间低于上方百分比阈值'],
-  ['container', '容器崩溃/不健康', '容器异常退出或健康检查失败'],
-  ['backup', '备份失败', '定时配置或工作台备份任务出错'],
-  ['imageUpdate', '镜像更新失败', '定时镜像拉取或应用栈升级出错'],
-  ['nixosUpgrade', 'NixOS 升级/回滚完成', '系统构建、切换或回滚任务结束'],
+const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string])[] = [
+  ['smart', 'SMART 异常'],
+  ['temp', '温度过高'],
+  ['diskSpace', '磁盘空间不足'],
+  ['container', '容器崩溃/不健康'],
+  ['backup', '备份失败'],
+  ['imageUpdate', '镜像更新失败'],
+  ['nixosUpgrade', 'NixOS 升级/回滚完成'],
 ];
 
 function normalizeTlsMode(raw?: string): NotificationSmtpConfig['tlsMode'] {
@@ -709,13 +709,13 @@ export function NotificationsPanel({
       </section>
 
       {/* Event Subscriptions */}
-      <section className="rounded-[14px] hd-card p-5 space-y-3">
+      <section className="rounded-[14px] hd-card p-5 flex flex-col gap-3">
         <h2 className="text-sm font-semibold m-0">订阅事件</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {EVENT_ITEMS.map(([key, label, desc]) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {EVENT_ITEMS.map(([key, label]) => (
             <label
               key={key}
-              className="flex items-start gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 hover:bg-[var(--hover)]/60 cursor-pointer transition-colors"
+              className="flex items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 hover:bg-[var(--hover)]/60 cursor-pointer transition-colors"
             >
               <input
                 type="checkbox"
@@ -728,12 +728,9 @@ export function NotificationsPanel({
                     events: { ...prev.events, [key]: e.target.checked },
                   }));
                 }}
-                className="mt-0.5 accent-[var(--accent)]"
+                className="shrink-0 accent-[var(--accent)]"
               />
-              <span className="min-w-0">
-                <span className="block font-medium text-[var(--fg)]">{label}</span>
-                <span className="block text-[11px] text-[var(--fg-3)] mt-0.5">{desc}</span>
-              </span>
+              <span className="min-w-0 font-medium text-[var(--fg)] leading-snug">{label}</span>
             </label>
           ))}
         </div>
