@@ -478,12 +478,17 @@ export async function runLiveAction(
       const id = String(payload.id ?? '');
       const [mountId, ...rest] = id.split('::');
       const relPath = rest.join('::');
+      const encoding =
+        typeof payload.encoding === 'string' && payload.encoding
+          ? payload.encoding
+          : undefined;
       await apiReq('/api/files/content', {
         method: 'PUT',
         body: JSON.stringify({
           mountId: Number(mountId),
           path: relPath,
           content: String(payload.content ?? ''),
+          ...(encoding ? { encoding } : {}),
         }),
       });
       return '文件已保存到挂载卷';

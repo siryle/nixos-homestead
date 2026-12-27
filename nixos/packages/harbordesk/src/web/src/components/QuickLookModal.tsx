@@ -67,6 +67,19 @@ function isPreviewableArchive(name: string): boolean {
   return /\.(zip|tar\.gz|tgz|tar)$/i.test(name);
 }
 
+const TEXT_ENCODING_OPTIONS: readonly (readonly [string, string])[] = [
+  ['auto', '自动'],
+  ['utf-8', 'UTF-8'],
+  ['utf-8-bom', 'UTF-8 BOM'],
+  ['gb18030', 'GB18030'],
+  ['big5', 'Big5'],
+  ['shift_jis', 'Shift_JIS'],
+  ['euc-kr', 'EUC-KR'],
+  ['utf-16le', 'UTF-16LE'],
+  ['utf-16be', 'UTF-16BE'],
+  ['windows-1252', 'Windows-1252'],
+];
+
 interface QuickLookModalProps {
   item: DemoFile;
   mounts?: DemoMount[];
@@ -75,7 +88,7 @@ interface QuickLookModalProps {
   siblings: DemoFile[];
   onClose: () => void;
   onSelect: (next: DemoFile) => void;
-  onSave: (id: string, content: string) => Promise<void>;
+  onSave: (id: string, content: string, encoding?: string) => Promise<void>;
   onOpenStackEditor: (stackName: string, compose?: string) => void;
   onToast: (msg: string) => void;
 }
@@ -93,6 +106,9 @@ export function QuickLookModal({
   onToast,
 }: QuickLookModalProps) {
   const [content, setContent] = useState(item.content ?? '');
+  const [textEncoding, setTextEncoding] = useState('utf-8');
+  const [textEncodingLabel, setTextEncodingLabel] = useState('UTF-8');
+  const [forcedEncoding, setForcedEncoding] = useState('auto');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState(false);
@@ -133,6 +149,9 @@ export function QuickLookModal({
     setLoading(false);
     setEditing(false);
     setMdSourceMode(false);
+    setForcedEncoding('auto');
+    setTextEncoding('utf-8');
+    setTextEncodingLabel('UTF-8');
     setZoom(100);
     setConfirmDiscardOpen(false);
     setArchiveEntries([]);
@@ -153,12 +172,23 @@ export function QuickLookModal({
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
-    void request<{ content: string }>(
-      '/api/files/content?' + liveFileQuery(item),
-      { signal: controller.signal },
-    )
+    const encodingParam =
+      forcedEncoding !== 'auto'
+        ? '&encoding=' + encodeURIComponent(forcedEncoding)
+        : '';
+    void request<{
+      content: string;
+      encoding?: string;
+      encodingLabel?: string;
+    }>('/api/files/content?' + liveFileQuery(item) + encodingParam, {
+      signal: controller.signal,
+    })
       .then((data) => {
-        if (!controller.signal.aborted) setContent(data.content);
+        if (controller.signal.aborted) return;
+        setContent(data.content);
+        const enc = data.encoding || 'utf-8';
+        setTextEncoding(enc);
+        setTextEncodingLabel(data.encodingLabel || enc.toUpperCase());
       })
       .catch((e) => {
         if (!controller.signal.aborted) setLoadError(e.message);
@@ -167,7 +197,7 @@ export function QuickLookModal({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [item.id, item.rawUrl, isText]);
+  }, [item.id, item.rawUrl, isText, forcedEncoding]);
 
   useEffect(() => {
     if (!item.rawUrl || !isArchive) return;
@@ -225,7 +255,7 @@ export function QuickLookModal({
   const save = useCallback(async () => {
     setSaving(true);
     try {
-      await onSave(item.id, draft);
+      await onSave(item.id, draft, textEncoding);
       setContent(draft);
       setEditing(false);
     } catch (e) {
@@ -233,7 +263,7 @@ export function QuickLookModal({
     } finally {
       setSaving(false);
     }
-  }, [onSave, item.id, draft]);
+  }, [onSave, item.id, draft, textEncoding]);
 
   useDialogFocus(dialogRef, requestClose);
 
@@ -565,9 +595,28 @@ export function QuickLookModal({
                 <span>
                   行 {position.line}, 列 {position.column} · {lines.length} 行
                 </span>
-                <span>
-                  {detectCodeLanguageLabel(item.name) ?? extLabel} ·{' '}
-                  {content.includes('\r\n') ? 'CRLF' : 'LF'} · UTF-8
+                <span className="inline-flex items-center gap-1.5">
+                  <span>
+                    {detectCodeLanguageLabel(item.name) ?? extLabel} ·{' '}
+                    {content.includes('\r\n') ? 'CRLF' : 'LF'} ·
+                  </span>
+                  {item.rawUrl ? (
+                    <select
+                      aria-label="文本编码"
+                      disabled={editing || saving || loading}
+                      value={forcedEncoding}
+                      onChange={(e) => setForcedEncoding(e.target.value)}
+                      className="bg-transparent text-slate-300 border border-white/15 rounded px-1.5 py-0.5 text-[11px] outline-none cursor-pointer disabled:opacity-60 hover:bg-white/10"
+                    >
+                      {TEXT_ENCODING_OPTIONS.map(([id, label]) => (
+                        <option key={id} value={id} className="bg-slate-900 text-slate-100">
+                          {id === 'auto' ? `自动 (${textEncodingLabel})` : label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span>{textEncodingLabel}</span>
+                  )}
                 </span>
               </div>
             </div>

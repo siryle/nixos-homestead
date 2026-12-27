@@ -1663,8 +1663,8 @@ export function FilesView({
             setSelectedId(next.id);
             setQuickLookId(next.id);
           }}
-          onSave={async (id, content) => {
-            await onAction('file.save', { id, content });
+          onSave={async (id, content, encoding) => {
+            await onAction('file.save', { id, content, encoding });
             setLiveFiles((current) =>
               current.map((f) => (f.id === id ? { ...f, content } : f)),
             );

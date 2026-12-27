@@ -175,6 +175,7 @@ const textLimit = 4 << 20
 func (s *Server) handleReadText(w http.ResponseWriter, r *http.Request) {
 	mountID := parseMountID(r.URL.Query().Get("mountId"))
 	relPath := r.URL.Query().Get("path")
+	requestedEncoding := r.URL.Query().Get("encoding")
 	m, _, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
 	if code != 0 {
 		writeError(w, code, msg)
@@ -185,11 +186,18 @@ func (s *Server) handleReadText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	content, encID, encLabel, err := decodeTextBytes(raw, requestedEncoding)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"content": string(raw),
-		"size":    sz,
-		"modTime": modTime,
+		"content":       content,
+		"size":          sz,
+		"modTime":       modTime,
+		"encoding":      encID,
+		"encodingLabel": encLabel,
 	})
 }
 
@@ -217,9 +225,10 @@ func (s *Server) handleParseVSDX(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSaveText(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		MountID int64  `json:"mountId"`
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		MountID  int64  `json:"mountId"`
+		Path     string `json:"path"`
+		Content  string `json:"content"`
+		Encoding string `json:"encoding,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*textLimit+(64<<10))).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -229,16 +238,21 @@ func (s *Server) handleSaveText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "文本不能超过 4 MiB")
 		return
 	}
+	encoded, err := encodeTextBytes(req.Content, req.Encoding)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, true)
 	if code != 0 {
 		writeError(w, code, msg)
 		return
 	}
-	if err := s.Storage.WriteText(r.Context(), m, cleanRel, []byte(req.Content)); err != nil {
+	if err := s.Storage.WriteText(r.Context(), m, cleanRel, encoded); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, int64(len(req.Content)), time.Now().Unix())
+	s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, int64(len(encoded)), time.Now().Unix())
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
