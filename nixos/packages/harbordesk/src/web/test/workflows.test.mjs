@@ -967,6 +967,92 @@ const fileViewProps = {
   shares: [], trash: [], onMountChange: noop, onAction: async () => {}, onToast: noop, onOpenStackEditor: noop,
 };
 
+test('share address settings save and clear the external origin and refresh existing shares', async (t) => {
+  let stored = 'https://share.example.com:8443';
+  const writes = [], toasts = [];
+  let refreshes = 0;
+  const onRefresh = () => refreshes++;
+  window.addEventListener('harbordesk:snapshot-refresh', onRefresh);
+  t.after(() => window.removeEventListener('harbordesk:snapshot-refresh', onRefresh));
+  globalThis.fetch = async (url, init = {}) => {
+    assert.equal(url, '/api/harbordesk/settings/sharing');
+    if (init.method === 'PUT') {
+      writes.push(JSON.parse(init.body));
+      stored = writes.at(-1).baseUrl;
+    }
+    return Response.json({ baseUrl: stored });
+  };
+  await render('FilesView', { ...fileViewProps, page: 'shares', live: true, onToast: message => toasts.push(message) });
+  await click('分享地址设置');
+  assert.equal(document.querySelector('input[aria-label="外网分享地址"]').value, stored);
+  assert.match(document.querySelector('[role=dialog]').textContent, /https:\/\/share.example.com:8443\/s\/…/);
+  await changePort('外网分享地址', 'https://files.example.com:9443');
+  await act(async () => document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  assert.deepEqual(writes, [{ baseUrl: 'https://files.example.com:9443' }]);
+  assert.equal(document.querySelector('[role=dialog]'), null);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(toasts, ['分享地址已保存']);
+  await click('分享地址设置');
+  assert.equal(document.querySelector('input[aria-label="外网分享地址"]').value, stored);
+  await changePort('外网分享地址', '');
+  assert.match(document.querySelector('[role=dialog]').textContent, /http:\/\/nas.test\/s\/…/);
+  await act(async () => document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  assert.deepEqual(writes.at(-1), { baseUrl: '' });
+  assert.equal(refreshes, 2);
+});
+
+test('share address failed loads cannot overwrite settings and failed saves retain the form', async () => {
+  let reads = 0, writes = 0;
+  globalThis.fetch = async (_url, init = {}) => {
+    if (init.method === 'PUT') {
+      writes++;
+      return Response.json({ error: '地址格式无效' }, { status: 400 });
+    }
+    if (++reads === 1) return Response.json({ error: '读取失败' }, { status: 503 });
+    return Response.json({ baseUrl: 'https://share.example.com:8443' });
+  };
+  await render('ShareAddressButton', { onToast: noop });
+  await click('分享地址设置');
+  assert.match(document.querySelector('[role=alert]').textContent, /读取失败/);
+  assert.equal([...document.querySelectorAll('button')].find(b => b.textContent.trim() === '保存地址').disabled, true);
+  await act(async () => document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(writes, 0);
+  await click('重新加载');
+  await changePort('外网分享地址', 'https://other.example.com/path');
+  await act(async () => document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  assert.equal(writes, 1);
+  assert.match(document.querySelector('[role=alert]').textContent, /地址格式无效/);
+  assert.equal(document.querySelector('input[aria-label="外网分享地址"]').value, 'https://other.example.com/path');
+});
+
+test('new share links and existing share lists display and copy the same external URL', async (t) => {
+  const copied = [];
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async value => copied.push(value) } } });
+  t.after(() => {
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+    else delete globalThis.navigator;
+  });
+  const url = 'https://share.example.com:8443/s/test-token';
+  globalThis.fetch = async () => Response.json({ share: { token: 'test-token', url } });
+  await render('FileActionModal', {
+    mode: 'share', files: [fileViewProps.files[0]], mounts: fileViewProps.mounts,
+    mountId: '1', folder: '', onClose: noop, onDone: noop,
+  });
+  await click('确认');
+  const link = document.querySelector('[role=dialog] a');
+  assert.equal(link.textContent, url);
+  assert.equal(link.href, url);
+  await click('复制链接');
+  assert.deepEqual(copied, [url]);
+  await render('FilesView', { ...fileViewProps, page: 'shares', live: true, shares: [
+    { id: '1', name: 'shared.txt', code: '公开', expiry: '永久有效', mode: '可下载', url },
+  ] });
+  assert.match(document.body.textContent, /https:\/\/share.example.com:8443\/s\/test-token/);
+  await click('复制');
+  assert.deepEqual(copied, [url, url]);
+});
+
 async function remountFileView(props = fileViewProps) {
   await act(async () => root.unmount());
   root = createRoot(document.getElementById('root'));

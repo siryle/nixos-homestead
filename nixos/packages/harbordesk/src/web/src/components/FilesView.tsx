@@ -54,6 +54,7 @@ import { ActionDialog } from './ManagementUI';
 import { FileContextModal } from './FileContextModal';
 import { FileGlyph } from './FileIcons';
 import { QuickLookModal } from './QuickLookModal';
+import { ShareAddressButton } from './ShareAddressButton';
 
 interface FilesViewProps {
   live?: boolean;
@@ -582,9 +583,12 @@ export function FilesView({
                 {shares.length} 个分享
               </span>
             </div>
-            <span className="text-xs text-[var(--fg-2)]">
-              支持提取码 · 有效期 · 仅预览 · 115 直链
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-[var(--fg-2)]">
+                支持提取码 · 有效期 · 仅预览 · 115 直链
+              </span>
+              {live && <ShareAddressButton onToast={onToast} />}
+            </div>
           </header>
           <div className="p-6 overflow-auto">
             <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">

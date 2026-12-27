@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { request } from '../api';
 import { formatBytes } from '../lib/format';
+import { resolveShareURL } from '../lib/shareLinks';
 import type { DemoFile, DemoMount } from '../types';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
@@ -318,7 +319,7 @@ export function FileActionModal({
         }
       } else {
         const file = files[0];
-        const result = await request<{ share: { token: string } }>(
+        const result = await request<{ share: { token: string; url?: string } }>(
           '/api/shares',
           {
             method: 'POST',
@@ -331,7 +332,7 @@ export function FileActionModal({
             }),
           },
         );
-        setShareUrl(`${location.origin}/s/${result.share.token}`);
+        setShareUrl(resolveShareURL(result.share));
         onDone();
         return;
       }
@@ -980,7 +981,7 @@ export function FileActionModal({
                 <button
                   type="button"
                   className={`ml-2 h-8 ${buttonClass}`}
-                  onClick={() => void navigator.clipboard.writeText(shareUrl)}
+                  onClick={() => void navigator.clipboard.writeText(shareUrl).catch(() => setError('复制失败，请手动复制链接'))}
                 >
                   复制链接
                 </button>

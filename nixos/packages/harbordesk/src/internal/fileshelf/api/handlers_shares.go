@@ -20,6 +20,18 @@ func shareUnlockCookie(token string) string {
 	return "fs_share_" + token
 }
 
+type shareResponse struct {
+	*store.Share
+	URL string `json:"url"`
+}
+
+func (s *Server) shareBaseURL() (string, error) {
+	if s.ShareBaseURL == nil {
+		return "", nil
+	}
+	return s.ShareBaseURL()
+}
+
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	list, err := s.DB.ListShares(u.ID, u.Role == "admin")
@@ -27,7 +39,16 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"shares": list})
+	baseURL, err := s.shareBaseURL()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取分享地址失败: "+err.Error())
+		return
+	}
+	shares := make([]shareResponse, len(list))
+	for i := range list {
+		shares[i] = shareResponse{Share: &list[i], URL: baseURL + "/s/" + list[i].Token}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": shares})
 }
 
 func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +99,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		allowDl = *req.AllowDownload
 	}
 
+	baseURL, err := s.shareBaseURL()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取分享地址失败: "+err.Error())
+		return
+	}
 	sh, err := s.DB.CreateShare(&store.Share{
 		Token:         token,
 		UserID:        currentUser(r).ID,
@@ -93,7 +119,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"share": sh})
+	writeJSON(w, http.StatusOK, map[string]any{"share": shareResponse{Share: sh, URL: baseURL + "/s/" + sh.Token}})
 }
 
 func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {

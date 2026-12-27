@@ -10,6 +10,12 @@ HarborDesk 将 **FileShelf** 与 **StackPier** 作为内部功能库运行在同
 - **健康与就绪探针**：`/healthz`（存活检查）与 `/readyz`（就绪检查）。
 - 账号创建、密码修改和目录权限管理统一位于 **设置 → 用户与权限**。
 
+## 外网分享地址
+
+使用外部反向代理发布 HarborDesk 时，在 **文件空间 → 外链分享 → 分享地址设置** 中填写完整外网地址，例如 `https://share.example.com:8443`。支持 HTTP、HTTPS、自定义端口及 IPv6 地址；地址不含路径、查询参数或片段，反向代理需将该域名根路径转发到 HarborDesk。
+
+保存后立即用于新建分享弹窗和已有分享列表中的链接显示、跳转及复制，分享令牌和有效期保持不变。留空则使用浏览器当前访问地址。设置保存在统一数据库的 `workspace_documents.sharing` 文档中，包含在完整工作台备份内；管理 API 为 `GET/PUT /api/harbordesk/settings/sharing`（仅管理员），请求和响应格式为 `{"baseUrl":"https://share.example.com:8443"}`。
+
 ## 统一数据目录结构（按用途划分）
 
 以默认原生部署目录 `/var/lib/harbordesk` 为例：

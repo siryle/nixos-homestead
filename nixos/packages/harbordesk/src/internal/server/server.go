@@ -141,6 +141,7 @@ type Server struct {
 	logs            *workspaceLogs
 	backgroundWG    sync.WaitGroup
 	managementDoc   *workspace.Document
+	sharingDoc      *workspace.Document
 	managementMu    sync.Mutex
 	terminalsMu     sync.Mutex
 	terminals       map[*websocket.Conn]struct{}
@@ -201,6 +202,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initManagement(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化管理端口：%w", err)
+	}
+	if err := s.initSharing(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化分享地址：%w", err)
 	}
 	if err := s.initStackPier(absData, absStacks); err != nil {
 		s.Close()

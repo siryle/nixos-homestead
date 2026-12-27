@@ -33,18 +33,19 @@ const ctxUserKey ctxKey = "user"
 const ctxAccessKey ctxKey = "access"
 
 type Server struct {
-	Cfg         *config.Config
-	DB          *store.DB
-	Auth        *auth.Service
-	Storage     *storage.Manager
-	Uploads     *fsops.UploadManager
-	Tasks       *tasks.Manager
-	Indexer     *index.Indexer
-	Preview     *preview.Service
-	WebDAV      *webdav.Server
-	WebFS       fs.FS
-	setupMu     sync.Mutex
-	authLimiter *auth.AttemptLimiter
+	Cfg          *config.Config
+	DB           *store.DB
+	Auth         *auth.Service
+	Storage      *storage.Manager
+	Uploads      *fsops.UploadManager
+	Tasks        *tasks.Manager
+	Indexer      *index.Indexer
+	Preview      *preview.Service
+	WebDAV       *webdav.Server
+	WebFS        fs.FS
+	ShareBaseURL func() (string, error)
+	setupMu      sync.Mutex
+	authLimiter  *auth.AttemptLimiter
 }
 
 func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {

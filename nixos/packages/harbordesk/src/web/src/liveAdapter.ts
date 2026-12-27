@@ -1,4 +1,5 @@
 import { formatBytes, formatTime } from './lib/format';
+import { resolveShareURL } from './lib/shareLinks';
 import type {
   AuthUser,
   DemoAutomation,
@@ -208,7 +209,7 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         code: s.hasPassword ? '需提取码' : '公开',
         expiry: s.expiresAt ? formatTime(s.expiresAt) : '永久有效',
         mode: s.allowDownload === false ? '仅预览' : '可下载',
-        url: `${window.location.origin}/s/${token}`,
+        url: resolveShareURL({ token, url: typeof s.url === 'string' ? s.url : undefined }),
       };
     });
   } catch {

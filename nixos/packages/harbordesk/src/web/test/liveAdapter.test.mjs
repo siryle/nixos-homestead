@@ -52,6 +52,20 @@ test('mixed file deletion only marks explicitly confirmed remote files permanent
   assert.deepEqual(calls.map(c => c.body.paths), [['local.txt'], ['remote.txt']]);
 });
 
+test('share snapshots use the configured public address and retain current-origin fallback', async () => {
+  fixtures['/api/shares'] = { shares: [
+    { id: 1, name: 'public.txt', token: 'public-token', url: 'https://share.example.com:8443/s/public-token' },
+    { id: 2, name: 'relative.txt', token: 'relative-token', url: '/s/relative-token' },
+    { id: 3, name: 'legacy.txt', token: 'legacy-token' },
+  ] };
+  const { snapshot } = await loadLiveSnapshot({ id: 1, username: 'admin', role: 'admin' });
+  assert.deepEqual(snapshot.shares.map(share => share.url), [
+    'https://share.example.com:8443/s/public-token',
+    'http://nas.test/s/relative-token',
+    'http://nas.test/s/legacy-token',
+  ]);
+});
+
 test('Docker resource actions use the supported singular routes and confirmation fields', async () => {
   for (const type of ['volume.create','volume.remove','network.create','network.remove']) await runLiveAction(type, {name:'e2e-test'});
   assert.deepEqual(calls.map(c=>c.url), ['/api/docker/resources/volume','/api/docker/resources/volume/remove','/api/docker/resources/network','/api/docker/resources/network/remove']);

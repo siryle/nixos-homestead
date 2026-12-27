@@ -19,7 +19,7 @@ func (s *Server) workspaceSettings(w http.ResponseWriter, r *http.Request) {
 			"management": map[string]string{"host": s.cfg.Host, "port": s.cfg.Port, "source": "workspace"},
 			"identity":   map[string]string{"provider": "HarborDesk", "users": "/api/admin/users"},
 			"storage":    map[string]string{"database": filepath.Join(s.cfg.DataDir, "harbordesk.db"), "dataDir": s.cfg.DataDir, "stacksDir": s.cfg.StacksDir},
-			"sections":   []string{"management", "automation"},
+			"sections":   []string{"management", "sharing", "automation"},
 		})
 		return
 	}
@@ -30,6 +30,9 @@ func (s *Server) workspaceSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var target http.Handler
 	switch section {
+	case "sharing":
+		s.sharingSettings(w, r)
+		return
 	case "management":
 		s.managementSettings(w, r)
 		return
