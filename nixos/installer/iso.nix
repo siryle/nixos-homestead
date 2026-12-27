@@ -108,7 +108,7 @@ in
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   boot.supportedFilesystems = [ "xfs" "ext4" "vfat" ];
 
-  image.fileName = "nixos-homestead-installer-26.11-x86_64.iso";
+  image.baseName = lib.mkForce "nixos-homestead-installer-26.11-x86_64";
 
   isoImage = {
     volumeID = "NIXOS_HOMESTEAD_26_11";
@@ -126,7 +126,7 @@ in
   };
 
   # Bundle build-time helpers needed for offline nixos-install reconfiguration
-  # (generating hardware-specific etc/units/initrd/smb.conf/sshd check).
+  # (generating hardware-specific etc/units/initrd/smb.conf/sshd/wrappers checks).
   system.extraDependencies = with pkgs; [
     stdenvNoCC
     bash
@@ -144,6 +144,19 @@ in
     envsubst
     getconf
     diffutils
+    libcap-text-verifier
+    shellcheck-minimal
+    nukeReferences
+    cpio
+    kmod
+    kmod.dev
+    makeWrapper
+    dieHook
+    zstd
+    xz
+    findXMLCatalogs
+    nixos-install-tools
+    refSystem.config.boot.kernelPackages.kernel.modules
   ];
 
   environment.systemPackages = with pkgs; [
@@ -164,8 +177,8 @@ in
   # Auto-launch the interactive installer once on tty1 after boot.
   # Keeps the YES wipe confirmation and interactive password prompts for safety.
   programs.bash.loginShellInit = lib.mkAfter ''
-    if [ "$(tty 2>/dev/null || true)" = "/dev/tty1" ] && [ ! -e /run/homelab-install-started ]; then
-      touch /run/homelab-install-started
+    if [ "$(tty 2>/dev/null || true)" = "/dev/tty1" ] && [ ! -e "/tmp/homelab-install-started-$UID" ]; then
+      touch "/tmp/homelab-install-started-$UID"
       sudo homelab-install || echo "[homelab-install] Exited. Run 'sudo homelab-install' to retry."
     fi
   '';

@@ -213,7 +213,22 @@ html, body, #root {
 .settings-status-value { margin-top: 4px; font-size: 12px; line-height: 1.6; font-weight: 400; color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .settings-status-metrics { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; color: var(--fg-3); font: 11px/1.6 var(--font-sans, sans-serif); }
 .settings-status-metrics b { font-weight: 400; color: var(--fg); }
-.settings-status-fans { flex-direction: column; margin-top: 0; gap: 4px; }
+.settings-status-fans {
+  display: grid;
+  grid-template-columns: minmax(2.2em, max-content) minmax(4.6ch, max-content) auto;
+  column-gap: 6px;
+  row-gap: 4px;
+  margin-top: 0;
+  align-items: baseline;
+}
+.settings-status-fan-row { display: contents; }
+.settings-status-fan-label { white-space: nowrap; }
+.settings-status-fan-rpm {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.settings-status-fan-unit { color: var(--fg); white-space: nowrap; }
 
 @container runtime (max-width: 660px) {
   .settings-status-hosts { grid-template-columns: repeat(6,minmax(0,1fr)); }

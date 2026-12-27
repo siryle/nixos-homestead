@@ -304,7 +304,19 @@ export function SettingsView({
                         {workspace?.info?.usedMemory == null ? '—' : formatHostBytes(workspace.info.usedMemory)} / {workspace?.info?.totalMemory ? formatHostBytes(workspace.info.totalMemory) : '—'}
                         <div className="settings-status-metrics"><span>占用 <b>{workspace?.info?.usedMemory != null && workspace.info.totalMemory > 0 ? Math.round(100 * workspace.info.usedMemory / workspace.info.totalMemory) + '%' : '—'}</b></span></div>
                       </StatusCell>
-                      <StatusCell label="风扇转速">{hardware?.fans?.length ? <div className="settings-status-metrics settings-status-fans">{hardware.fans.map((f,i)=><span key={i}>{shortFanLabel(f.label)} <b>{f.rpm} RPM</b></span>)}</div> : '—'}</StatusCell>
+                      <StatusCell label="风扇转速">
+                        {hardware?.fans?.length ? (
+                          <div className="settings-status-metrics settings-status-fans">
+                            {hardware.fans.map((f, i) => (
+                              <span key={i} className="settings-status-fan-row">
+                                <span className="settings-status-fan-label">{shortFanLabel(f.label)}</span>{' '}
+                                <b className="settings-status-fan-rpm">{f.rpm}</b>{' '}
+                                <span className="settings-status-fan-unit">RPM</span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : '—'}
+                      </StatusCell>
                     </div>
                     <div className="settings-status-disks">
                       {hardware?.disks?.length ? hardware.disks.map(d=><StatusCell key={d.device} label={'硬盘 · '+d.device+(d.kind ? ' ('+d.kind+')' : '')}><span title={d.model}>{d.model || '—'}</span><div className="settings-status-metrics"><span>容量 <b>{formatDiskCapacity(d.sizeBytes)}</b></span><span>温度 <b>{formatTempC(d.tempC)}</b></span></div></StatusCell>) : <StatusCell label="硬盘">—<div className="settings-status-metrics"><span>容量 <b>—</b></span><span>温度 <b>—</b></span></div></StatusCell>}

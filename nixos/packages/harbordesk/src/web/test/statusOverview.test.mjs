@@ -128,6 +128,16 @@ test('SettingsView merges Docker metrics with Docker right of OS and shows hardw
   assert.match(adminText, /42 °C/);
   assert.match(adminText, /CPU 1180 RPM/);
   assert.match(adminText, /系统 920 RPM/);
+  const fanRows = [...document.querySelectorAll('.settings-status-fan-row')];
+  assert.equal(fanRows.length, 2);
+  assert.deepEqual(
+    fanRows.map((row) => [
+      row.querySelector('.settings-status-fan-label')?.textContent,
+      row.querySelector('.settings-status-fan-rpm')?.textContent,
+      row.querySelector('.settings-status-fan-unit')?.textContent,
+    ]),
+    [['CPU', '1180', 'RPM'], ['系统', '920', 'RPM']],
+  );
   assert.match(adminText, /Samsung SSD 980 PRO 1TB/);
   assert.match(adminText, /1 TB/);
   assert.match(adminText, /38 °C/);
