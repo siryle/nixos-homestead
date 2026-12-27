@@ -13,7 +13,7 @@
 - 支持通过定制**离线版**安装 ISO（`nixos/installer/iso.nix`）直接安装：启动后 `tty1` 自动拉起 `homelab-install` 向导（保留 `YES` 清盘确认与交互设密码），内置项目模板、HarborDesk、预构建 `homeserver` 闭包与 `nixpkgs` 源码，支持 `--offline` 优先离线安装。
 - 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`）。`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时允许。
 - 数据盘配置 udev 热插拔（`ACTION=="add"`）与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
-- Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
+- Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；默认启用局域网自动发现（`Avahi` mDNS `<hostName>.local` 与 `samba-wsdd` Windows 网络发现，均通过 `homestead.samba.discovery` 控制且仅在 `trustedInterfaces` 放行 UDP `5353`/`3702` 与 TCP `5357`）以及 `vfs_recycle` 回收站（`homestead.samba.recycle`，默认目录 `.smb_recycle`、保留 `30` 天并每日自动清理）。Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
 - HarborDesk 默认监听 `0.0.0.0:80` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口；数据与配置默认位于 `/srv/storage/system/harbordesk`（可通过 `harbordesk.dataDir` 自定义，旧路径 `/srv/storage/appdata/harbordesk` 不会自动迁移，启动时若检测到旧库会输出迁移提示），默认挂载整块主数据盘 `storage:/srv/storage:rw`（无需预先存在 `data`/`media`/`public` 子目录；可通过 `harbordesk.defaultMounts` 自定义；FileShelf 索引会自动跳过 `appdata`、`system`、`cache`、`backups`、`lost+found`、`@eaDir`、`$RECYCLE.BIN`、`syshelper` 及 `dataDir`，Samba 亦禁止导出 `system/` 与 HarborDesk 数据目录）。可选 `harbordesk.cookieSecure = true`（HTTPS 场景）、`harbordesk.trustedProxies`（反向代理信任列表）与 `hardware.lecooEcHwmon = true`（仅 Lecoo MINI PRO-AHP 主机构建风扇 RPM 内核模块）。
 - v1.1.9 已移除 Linky，原有 `7999` 反代、DDNS 和证书自动续期不再由 HarborDesk 提供；旧配置中的 `enableProxy` / `proxyPort` 不再生效。此前通过该端口发布的站点需使用其独立服务入口。
 

@@ -995,3 +995,300 @@ test('FileSearchModal includes 快捷键速查 command entry', async () => {
     env.restore();
   }
 });
+
+test('StorageAnalyzerPanel fetches analysis, renders summary and categories, switches tabs, and navigates on click', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const requestedUrls = [];
+    const navigated = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      requestedUrls.push(u);
+      if (u.startsWith('/api/files/storage/analyze')) {
+        return new Response(
+          JSON.stringify({
+            mountId: 0,
+            indexedFiles: 1234,
+            indexedDirs: 56,
+            totalBytes: 10 * 1024 ** 3,
+            byKind: [
+              { kind: 'vid', count: 10, bytes: 6 * 1024 ** 3 },
+              { kind: 'img', count: 200, bytes: 2 * 1024 ** 3 },
+              { kind: 'audio', count: 50, bytes: 512 * 1024 ** 2 },
+              { kind: 'archive', count: 5, bytes: 512 * 1024 ** 2 },
+              { kind: 'pdf', count: 20, bytes: 512 * 1024 ** 2 },
+              { kind: 'other', count: 949, bytes: 512 * 1024 ** 2 },
+            ],
+            topDirs: [
+              { mountId: 1, relPath: 'movies/4k', bytes: 5 * 1024 ** 3, fileCount: 8 },
+            ],
+            largestFiles: [
+              {
+                mountId: 1,
+                relPath: 'movies/4k/demo.mkv',
+                name: 'demo.mkv',
+                kind: 'vid',
+                size: 3 * 1024 ** 3,
+                mtime: 1735286400,
+              },
+            ],
+            duplicateCandidates: [
+              {
+                size: 512 * 1024 ** 2,
+                count: 2,
+                reclaimableBytes: 512 * 1024 ** 2,
+                files: [
+                  { mountId: 1, relPath: 'backup/copy-a.tar', name: 'copy-a.tar' },
+                  { mountId: 2, relPath: 'archive/copy-b.tar', name: 'copy-b.tar' },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { StorageAnalyzerPanel } = await loadModule(
+      '../src/components/StorageAnalyzerPanel.tsx',
+    );
+    await act(async () => {
+      root.render(
+        React.createElement(StorageAnalyzerPanel, {
+          mounts: [
+            { id: '1', name: '媒体库', type: 'local', path: '/mnt/media', access: 'rw', note: '' },
+            { id: '2', name: '归档盘', type: 'local', path: '/mnt/archive', access: 'rw', note: '' },
+          ],
+          onNavigate: (m, p) => navigated.push({ m, p }),
+        }),
+      );
+      await flush();
+      await flush();
+    });
+
+    assert.ok(requestedUrls.some((u) => u.startsWith('/api/files/storage/analyze?mountId=0')));
+    const mountSelect = document.querySelector('select[aria-label="筛选挂载卷"]');
+    assert.ok(mountSelect);
+    assert.ok(!mountSelect.className.includes('w-full'), 'mount select must not include w-full');
+
+    const text = document.body.textContent ?? '';
+    for (const expected of ['1,234', '56', '10.00 GB', '512.0 MB', '视频', '图片', '音频', '压缩包', '文档/代码', '其他', 'movies/4k']) {
+      assert.ok(text.includes(expected), `expected summary/category text "${expected}"`);
+    }
+
+    // Click directory row to navigate
+    const dirBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('movies/4k'),
+    );
+    assert.ok(dirBtn);
+    await act(async () => dirBtn.click());
+    assert.deepEqual(navigated[0], { m: '1', p: 'movies/4k' });
+
+    // Switch to 大文件 Top 50 tab and click file row
+    const filesTab = Array.from(document.querySelectorAll('button[role="tab"]')).find((b) =>
+      b.textContent?.includes('大文件 Top 50'),
+    );
+    assert.ok(filesTab);
+    await act(async () => filesTab.click());
+    const fileBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('demo.mkv'),
+    );
+    assert.ok(fileBtn);
+    await act(async () => fileBtn.click());
+    assert.deepEqual(navigated[1], { m: '1', p: 'movies/4k' });
+
+    // Switch to 重复文件候选 tab and click duplicate file row
+    const dupsTab = Array.from(document.querySelectorAll('button[role="tab"]')).find((b) =>
+      b.textContent?.includes('重复文件候选'),
+    );
+    assert.ok(dupsTab);
+    await act(async () => dupsTab.click());
+    const dupBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('copy-b.tar'),
+    );
+    assert.ok(dupBtn);
+    await act(async () => dupBtn.click());
+    assert.deepEqual(navigated[2], { m: '2', p: 'archive' });
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('MetricsHistoryPanel fetches 24h metrics, switches to 6h, renders SVG paths, and handles null sensors gracefully', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const requestedUrls = [];
+    let nullSensors = false;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      requestedUrls.push(u);
+      if (u.startsWith('/api/harbordesk/metrics/history?')) {
+        return new Response(
+          JSON.stringify({
+            hours: u.includes('hours=6') ? 6 : 24,
+            intervalSec: 60,
+            points: [
+              {
+                at: 1735286400,
+                cpuPct: 18.5,
+                memPct: 44.2,
+                load1: 0.42,
+                cpuTempC: nullSensors ? null : 42,
+                diskTempC: nullSensors ? null : 36,
+                fan1Rpm: nullSensors ? null : 1200,
+                fan2Rpm: nullSensors ? null : 980,
+              },
+              {
+                at: 1735286460,
+                cpuPct: 26.0,
+                memPct: 46.8,
+                load1: 0.55,
+                cpuTempC: nullSensors ? null : 45,
+                diskTempC: nullSensors ? null : 37,
+                fan1Rpm: nullSensors ? null : 1350,
+                fan2Rpm: nullSensors ? null : 1020,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { MetricsHistoryPanel } = await loadModule(
+      '../src/components/MetricsHistoryPanel.tsx',
+    );
+    await act(async () => {
+      root.render(React.createElement(MetricsHistoryPanel));
+      await flush();
+      await flush();
+    });
+
+    assert.ok(requestedUrls.some((u) => u.endsWith('/api/harbordesk/metrics/history?hours=24')));
+    assert.equal(document.querySelectorAll('svg[role="img"]').length, 3);
+    assert.ok(document.querySelectorAll('svg[role="img"] path').length >= 6);
+    assert.ok((document.body.textContent ?? '').includes('性能与温度趋势'));
+    assert.ok((document.body.textContent ?? '').includes('1350 RPM'));
+
+    // Switch to 6 小时 and return null sensor values
+    nullSensors = true;
+    const range6Btn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '6 小时',
+    );
+    assert.ok(range6Btn);
+    await act(async () => {
+      range6Btn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok(requestedUrls.some((u) => u.endsWith('/api/harbordesk/metrics/history?hours=6')));
+    const text = document.body.textContent ?? '';
+    assert.ok(text.includes('暂无温度传感器数据'));
+    assert.ok(text.includes('暂无风扇转速数据'));
+    assert.equal(document.querySelectorAll('svg[role="img"]').length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('FilesView switches to 空间分析 without Rules-of-Hooks crash and switches back to mount', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('/api/files/storage/analyze')) {
+        return new Response(
+          JSON.stringify({
+            mountId: 0,
+            indexedFiles: 42,
+            indexedDirs: 7,
+            totalBytes: 1024 * 1024 * 100,
+            byKind: [{ kind: 'doc', count: 42, bytes: 1024 * 1024 * 100 }],
+            topDirs: [{ mountId: 1, relPath: 'docs', bytes: 1024 * 1024 * 100, fileCount: 42 }],
+            largestFiles: [],
+            duplicateCandidates: [],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+
+    const { FilesView } = await loadModule('../src/components/FilesView.tsx');
+    const mounts = [
+      { id: '1', name: '主存储', type: 'local', path: '/mnt/main', access: 'rw', note: '' },
+    ];
+    const files = [
+      {
+        id: '1::readme.txt',
+        mount: '1',
+        folder: '',
+        name: 'readme.txt',
+        kind: 'text',
+        cat: 'code',
+        size: '1 KB',
+        mtime: '2026-12-27 08:00',
+        perm: 'RW',
+      },
+    ];
+    await act(async () => {
+      root.render(
+        React.createElement(FilesView, {
+          live: false,
+          page: 'files',
+          mount: '1',
+          mounts,
+          onMountChange: () => {},
+          files,
+          shares: [],
+          trash: [],
+          onAction: async () => {},
+          onToast: () => {},
+          onOpenStackEditor: () => {},
+        }),
+      );
+      await flush();
+    });
+
+    assert.ok((document.body.textContent ?? '').includes('readme.txt'));
+
+    // Click 空间分析 sidebar item
+    const storageNavBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+      b.textContent?.includes('空间分析'),
+    );
+    assert.ok(storageNavBtn, 'FilesView sidebar should include 空间分析');
+    await act(async () => {
+      storageNavBtn.click();
+      await flush();
+      await flush();
+    });
+
+    assert.ok((document.body.textContent ?? '').includes('已索引文件'));
+    assert.ok((document.body.textContent ?? '').includes('100.0 MB'));
+
+    // Switch back to mount via sidebar
+    const mountNavBtn = Array.from(document.querySelectorAll('nav button')).find((b) =>
+      b.textContent?.includes('主存储'),
+    );
+    assert.ok(mountNavBtn, 'FilesView sidebar should include 主存储 mount');
+    await act(async () => {
+      mountNavBtn.click();
+      await flush();
+    });
+
+    assert.ok((document.body.textContent ?? '').includes('readme.txt'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

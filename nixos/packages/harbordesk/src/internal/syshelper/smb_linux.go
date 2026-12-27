@@ -16,10 +16,74 @@ import (
 	"time"
 )
 
+const defaultSMBRecycleDir = ".smb_recycle"
+
 var (
 	sysClassNetDir      = "/sys/class/net"
 	fallbackSMBConfPath = FallbackSMBConf
 )
+
+func smbRecycleLines(dirName string) []string {
+	dir := strings.TrimSpace(dirName)
+	if dir == "" || dir == "." || dir == ".." {
+		dir = defaultSMBRecycleDir
+	}
+	return []string{
+		"vfs objects = recycle",
+		"recycle:repository = " + dir,
+		"recycle:keeptree = yes",
+		"recycle:versions = yes",
+		"recycle:touch = yes",
+		"recycle:exclude = *.tmp,*.temp,*.part,*.crdownload,~*",
+		"recycle:exclude_dir = " + dir + ",.fileshelf_trash",
+	}
+}
+
+// injectSMBRecycleConfig appends default vfs_recycle settings to each share
+// stanza that does not already define custom vfs objects.
+func injectSMBRecycleConfig(content, dirName string) string {
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	recycle := smbRecycleLines(dirName)
+	var out []string
+	currentSection := ""
+	hasVFS := false
+
+	flushShare := func() {
+		if currentSection != "" && !strings.EqualFold(currentSection, "global") && !hasVFS {
+			trailingBlanks := 0
+			for i := len(out) - 1; i >= 0 && strings.TrimSpace(out[i]) == ""; i-- {
+				trailingBlanks++
+			}
+			insertAt := len(out) - trailingBlanks
+			tail := append([]string(nil), out[insertAt:]...)
+			out = append(out[:insertAt], recycle...)
+			out = append(out, tail...)
+		}
+		hasVFS = false
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			flushShare()
+			currentSection = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			out = append(out, line)
+			continue
+		}
+		if currentSection != "" && !strings.EqualFold(currentSection, "global") &&
+			!strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, ";") {
+			if k, _, ok := strings.Cut(trimmed, "="); ok {
+				key := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(k)), " "))
+				if key == "vfs objects" {
+					hasVFS = true
+				}
+			}
+		}
+		out = append(out, line)
+	}
+	flushShare()
+	return strings.Join(out, "\n") + "\n"
+}
 
 func (s *Service) managedSMBPath() string {
 	return filepath.Join(s.cfg.StateDir, ManagedSMBConfRel)
@@ -212,6 +276,7 @@ func (s *Service) writeAndApplySMBConfig(ctx context.Context, cfg SMBConfig) (SM
 	if err != nil {
 		return SMBStatus{}, err
 	}
+	rendered = injectSMBRecycleConfig(rendered, defaultSMBRecycleDir)
 	// Validate via testparm BEFORE creating/chowning share directories or touching the managed file.
 	tmp, err := os.CreateTemp(filepath.Dir(s.managedSMBPath()), ".smbcheck-*")
 	if err != nil {

@@ -100,6 +100,8 @@ ip -br link
 - `admin.uid`、`admin.gid`：与 1.8T 盘原有文件归属匹配的值（先只读挂载执行 `ls -ln /srv/storage` 查看；Unraid 常见为 `99:100`）。
 - `samba.trustedInterfaces`：实际局域网接口名。
 - `samba.shares`：默认为 `data`、`media`、`public`（相对 `storage.mountPoint`）。
+- `samba.discovery`：默认启用 `Avahi`（mDNS `<hostName>.local`）与 `samba-wsdd`（Windows 网络自动发现），可通过 `enable` / `avahi` / `wsdd` 开关。
+- `samba.recycle`：默认启用 `vfs_recycle` 回收站（`dirName = ".smb_recycle"`，`retentionDays = 30`），每日定时清理过期文件。
 - `storage.enable = true`。
 - 若已划分副数据分区（如 512G 系统盘剩余 `p4`），再填写 `ssdData.uuid`、`ssdData.fsType` 并将 `ssdData.enable = true`。
 
@@ -130,8 +132,10 @@ sudo smbpasswd -a <用户名>
 ```
 
 用户名随 `admin.name` 调整。Samba 账号数据库与 Linux 登录密码独立。
-使用服务器 IP 直接访问 `data`、`media`、`public` 共享（均要求 `admin.name` 登录，含 `public`）；当前没有启用旧版 NetBIOS 发现服务。
-例如 Windows 访问 `\\服务器IP\data`、`\\服务器IP\media`、`\\服务器IP\public`。
+使用服务器 IP、mDNS 主机名（如 `homeserver.local`）或局域网自动发现访问 `data`、`media`、`public` 共享（均要求 `admin.name` 登录，含 `public`）。
+默认已启用 `Avahi`（mDNS 广播 `_smb._tcp` 与 HarborDesk `_http._tcp`）和 `samba-wsdd`（Windows 文件资源管理器“网络”自动发现），仅在 `samba.trustedInterfaces` 上放行 UDP `5353`、`3702` 和 TCP `5357`；可通过 `homestead.samba.discovery.{enable,avahi,wsdd}` 控制。
+同时默认启用 Samba `vfs_recycle` 回收站（`homestead.samba.recycle.{enable,retentionDays,dirName}`，默认在每个共享下保留 `.smb_recycle/` 30 天并由 `homelab-smb-recycle-cleanup.timer` 每日自动清理过期文件与空子目录）。
+例如 Windows 访问 `\\服务器IP\data`、`\\homeserver.local\media` 或直接在“网络”中双击服务器图标。
 
 浏览器可直接访问 `http://<服务器IP>`（`harbordesk.host = "0.0.0.0"`）。若将 `harbordesk.host` 改回 `127.0.0.1`，可在管理电脑建立 SSH 隧道访问：
 

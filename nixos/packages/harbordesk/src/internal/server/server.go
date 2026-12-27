@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.2.8"
+const Version = "1.2.9"
 
 type Config struct {
 	Host             string
@@ -152,6 +152,7 @@ type Server struct {
 	instanceID      string
 	hostMu          sync.Mutex
 	host            *hostRuntime
+	metricsCPU      cpuSampleState
 }
 
 func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
@@ -211,6 +212,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initNotifications(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化通知系统：%w", err)
+	}
+	if err := s.initMetricsHistory(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化监控历史：%w", err)
 	}
 	if err := s.initStackPier(absData, absStacks); err != nil {
 		s.Close()
@@ -408,7 +413,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(3)
+		s.backgroundWG.Add(4)
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runSmartPatrol(ctx)
@@ -420,6 +425,10 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runResourceAlertPatrol(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runMetricsRecorder(ctx)
 		}()
 	}
 }
@@ -474,6 +483,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.HandleFunc("/api/harbordesk/status", s.handleStatus)
 	mux.Handle("/api/harbordesk/hardware", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHardware)))
+	mux.Handle("/api/harbordesk/metrics/history", s.requireUnifiedAdmin(http.HandlerFunc(s.handleMetricsHistory)))
 	if s.cfg.Demo {
 		mux.HandleFunc("/api/harbordesk/demo/state", s.handleDemoState)
 		mux.HandleFunc("/api/harbordesk/demo/action", s.handleDemoAction)

@@ -16,6 +16,7 @@ import {
   List,
   MoreVertical,
   PanelRight,
+  PieChart,
   Plus,
   RotateCcw,
   Search,
@@ -63,6 +64,9 @@ import {
 } from './files/fileViewHelpers';
 import { QuickLookModal } from './QuickLookModal';
 import { ShareAddressButton } from './ShareAddressButton';
+import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
+
+type FilesSection = PageId | 'storage';
 
 interface FilesViewProps {
   live?: boolean;
@@ -97,12 +101,12 @@ export function FilesView({
   onToast,
   onOpenStackEditor,
 }: FilesViewProps) {
-  const [localPage, setLocalPage] = useState<PageId>(pageProp);
+  const [localPage, setLocalPage] = useState<FilesSection>(pageProp);
   useEffect(() => {
     setLocalPage(pageProp);
   }, [pageProp]);
   const page = localPage;
-  const switchSection = (next: PageId) => {
+  const switchSection = (next: FilesSection) => {
     setLocalPage(next);
     setQuickLookId(null);
     setChecked([]);
@@ -110,7 +114,9 @@ export function FilesView({
     if (next === 'files') {
       setSubFolder('');
     }
-    onPageChange?.(next);
+    if (next !== 'storage') {
+      onPageChange?.(next);
+    }
   };
   const [subFolder, setSubFolder] = useState(initialFolder);
   const [navState, setNavState] = useState<{
@@ -496,6 +502,17 @@ export function FilesView({
           </>
         )}
       </button>
+      <button
+        type="button"
+        onClick={() => switchSection('storage')}
+        aria-current={page === 'storage' ? 'page' : undefined}
+        className={`hd-win-nav-item ${page === 'storage' ? 'is-active' : ''}`}
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <PieChart className="w-4 h-4 shrink-0" />
+          <span className="truncate">空间分析</span>
+        </span>
+      </button>
 
       {mounts.length > 0 && (
         <>
@@ -534,7 +551,7 @@ export function FilesView({
         if (!f.starred) return false;
       } else if (page === 'recent') {
         // show all as recent sample
-      } else if (page === 'shares' || page === 'trash') {
+      } else if (page === 'shares' || page === 'trash' || page === 'storage') {
         return false;
       } else {
         if (f.mount !== mount) return false;
@@ -577,7 +594,7 @@ export function FilesView({
     rowHeight: 40,
     overscan: 8,
     threshold: 80,
-    enabled: viewMode === 'list' && page !== 'shares' && page !== 'trash',
+    enabled: viewMode === 'list' && page !== 'shares' && page !== 'trash' && page !== 'storage',
     resetKey: listResetKey,
   });
   const listColSpan = countVisibleListColumns(visibleCols);
@@ -728,6 +745,34 @@ export function FilesView({
               }
             />
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'storage') {
+    return (
+      <div className="hd-win-body-layout">
+        {filesSidebar}
+        <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+          <header className="hd-topbar hd-page-header">
+            <h1 className="hd-page-title">空间分析</h1>
+          </header>
+          <div className="flex-1 min-h-0 overflow-auto p-6">
+            <StorageAnalyzerPanel
+              mounts={mounts}
+              onToast={onToast}
+              onNavigate={(nextMountId, folderPath) => {
+                setLocalPage('files');
+                onPageChange?.('files');
+                if (onNavigateToFolder) {
+                  onNavigateToFolder(nextMountId, folderPath);
+                } else {
+                  navigateLocation(nextMountId, folderPath);
+                }
+              }}
+            />
+          </div>
         </div>
       </div>
     );

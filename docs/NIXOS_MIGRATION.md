@@ -17,7 +17,7 @@
 | --- | --- |
 | 启动、网络、SSH、用户、防火墙 | NixOS 原生模块 |
 | 数据盘 | 主盘 `/srv/storage`（1.8T XFS）与可选副盘 `/srv/data-ssd`（512G 盘剩余 `p4`）均按真实分区 UUID 挂载，保留已有文件系统 |
-| Samba | NixOS 原生服务，按 `samba.shares` 共享主盘 `data/`、`media/`、`public/`（需 `admin` 登录，不共享 `ssdData`） |
+| Samba | NixOS 原生服务，按 `samba.shares` 共享主盘 `data/`、`media/`、`public/`（需 `admin` 登录，不共享 `ssdData`），默认启用 `Avahi` / `samba-wsdd` 发现与 `vfs_recycle` 回收站 |
 | Docker 引擎 | NixOS 模块（`modules/containers.nix`） |
 | HarborDesk 原生服务 | 自定义包与 NixOS systemd 模块（`packages/harbordesk`、`modules/harbordesk.nix`） |
 | 应用 Compose 栈 | 由 HarborDesk 内嵌的 StackPier 管理，每个栈保持唯一配置来源 |
@@ -86,8 +86,9 @@ HarborDesk 直接以原生进程运行在宿主机，Compose 中的绑定挂载�
 SSH 按 `admin.allowPasswordAuth` 控制普通用户密码登录；`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时才允许。
 管理员保留正常登录 shell，sudo 使用目标机器上设置的管理员密码。
 
-Samba 只监听指定局域网接口与回环接口，只开放该接口上的 TCP 445，要求 SMB3 和加密。
+Samba 只监听指定局域网接口与回环接口，默认在该接口上开放 TCP `445`（SMB3 + 加密），并在启用 `homestead.samba.discovery` 时额外放行 `Avahi`（mDNS `homeserver.local`，UDP `5353`）与 `samba-wsdd`（Windows 网络自动发现，UDP `3702` / TCP `5357`）。
 使用明确的管理员账号登录，无匿名共享；Samba 密码在目标机上交互创建。
+所有托管共享默认启用 `vfs_recycle` 回收站（`homestead.samba.recycle`，默认目录 `.smb_recycle`，保留 `30` 天，由 `homelab-smb-recycle-cleanup.timer` 每日清理过期文件及空子目录）；HarborDesk 通过 `syshelper` 生成托管 `smb.conf` 时也会保留相同 `vfs_recycle` 配置。
 
 HarborDesk 工作台默认监听 `0.0.0.0:80`，并在 `samba.trustedInterfaces`（实际局域网网卡）上放行 TCP `80`（`v1.1.9` 起已移除 Linky 反代及 `7999` 端口）。
 HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容器，因此只向可信管理员提供账号。

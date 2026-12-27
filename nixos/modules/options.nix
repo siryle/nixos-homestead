@@ -39,11 +39,21 @@ let
       "fsType"
       "mountPoint"
     ];
-    samba = [
-      "enable"
-      "trustedInterfaces"
-      "shares"
-    ];
+    samba = {
+      enable = null;
+      trustedInterfaces = null;
+      shares = null;
+      discovery = [
+        "enable"
+        "avahi"
+        "wsdd"
+      ];
+      recycle = [
+        "enable"
+        "retentionDays"
+        "dirName"
+      ];
+    };
     docker = [
       "autoAllowHostNetwork"
     ];
@@ -287,6 +297,46 @@ in
         default = { };
         description = "Map of SMB share names to relative directories under storage.mountPoint.";
       };
+
+      discovery = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable LAN auto-discovery services (Avahi mDNS and samba-wsdd) when Samba is enabled.";
+        };
+
+        avahi = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable Avahi mDNS publishing for <hostName>.local, SMB, and HarborDesk on trustedInterfaces.";
+        };
+
+        wsdd = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable samba-wsdd (Web Services Dynamic Discovery) for Windows Network Explorer discovery on trustedInterfaces.";
+        };
+      };
+
+      recycle = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable Samba vfs_recycle bin on all managed SMB shares with daily retention cleanup.";
+        };
+
+        retentionDays = mkOption {
+          type = types.ints.positive;
+          default = 30;
+          description = "Delete recycled files older than this number of days during daily cleanup.";
+        };
+
+        dirName = mkOption {
+          type = types.strMatching "^[A-Za-z0-9._-]+$";
+          default = ".smb_recycle";
+          description = "Directory name inside each SMB share used to store deleted files via vfs_recycle.";
+        };
+      };
     };
 
     docker = {
@@ -517,6 +567,12 @@ in
           || !(lib.any (seg: seg == "." || seg == "..") (lib.splitString "/" config.homestead.harbordesk.dataDir));
         message = "homestead.harbordesk.dataDir must not contain '.' or '..' path segments.";
       }
+      {
+        assertion =
+          config.homestead.samba.recycle.dirName != "."
+          && config.homestead.samba.recycle.dirName != "..";
+        message = "homestead.samba.recycle.dirName must not be '.' or '..'.";
+      }
     ] ++ lib.optionals config.homestead.maintenance.smartd.enable [
       {
         assertion = config.homestead.maintenance.smartd.tempInfo < config.homestead.maintenance.smartd.tempCrit;
@@ -571,6 +627,16 @@ in
         enable = mapHost [ "samba" "enable" ];
         trustedInterfaces = mapHost [ "samba" "trustedInterfaces" ];
         shares = mapHost [ "samba" "shares" ];
+        discovery = {
+          enable = mapHost [ "samba" "discovery" "enable" ];
+          avahi = mapHost [ "samba" "discovery" "avahi" ];
+          wsdd = mapHost [ "samba" "discovery" "wsdd" ];
+        };
+        recycle = {
+          enable = mapHost [ "samba" "recycle" "enable" ];
+          retentionDays = mapHost [ "samba" "recycle" "retentionDays" ];
+          dirName = mapHost [ "samba" "recycle" "dirName" ];
+        };
       };
 
       docker = {

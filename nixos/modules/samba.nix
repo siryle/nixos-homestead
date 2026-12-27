@@ -6,9 +6,23 @@ let
   shares = cfg.samba.shares;
   shareNames = builtins.attrNames shares;
   sharePaths = lib.mapAttrs (_: rel: "${cfg.storage.mountPoint}/${rel}") shares;
+  discoveryEnabled = cfg.samba.discovery.enable;
+  recycleEnabled = cfg.samba.recycle.enable;
+  recycleDirName = cfg.samba.recycle.dirName;
+  recycleRetentionDays = cfg.samba.recycle.retentionDays;
+  storageMount = cfg.storage.mountPoint;
   validRelPath = rel:
     builtins.isString rel
     && builtins.match "[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*" rel != null;
+  recycleStanza = lib.optionalAttrs recycleEnabled {
+    "vfs objects" = "recycle";
+    "recycle:repository" = "${recycleDirName}";
+    "recycle:keeptree" = "yes";
+    "recycle:versions" = "yes";
+    "recycle:touch" = "yes";
+    "recycle:exclude" = "*.tmp,*.temp,*.part,*.crdownload,~*";
+    "recycle:exclude_dir" = "${recycleDirName},.fileshelf_trash";
+  };
   shareStanzas = lib.mapAttrs (_: path: {
     inherit path;
     browseable = "yes";
@@ -17,7 +31,26 @@ let
     "valid users" = cfg.admin.name;
     "create mask" = "0660";
     "directory mask" = "0770";
-  }) sharePaths;
+  } // recycleStanza) sharePaths;
+  recycleCleanupScript = pkgs.writeShellScript "homelab-smb-recycle-cleanup" ''
+    set -eu
+    mount_point=${lib.escapeShellArg storageMount}
+    if ! ${pkgs.util-linux}/bin/mountpoint --quiet -- "$mount_point"; then
+      exit 0
+    fi
+    dir_name=${lib.escapeShellArg recycleDirName}
+    if [ -z "$dir_name" ] || [ "$dir_name" = "." ] || [ "$dir_name" = ".." ]; then
+      echo "Invalid recycle dirName: $dir_name" >&2
+      exit 1
+    fi
+    for share_path in ${lib.concatStringsSep " " (map lib.escapeShellArg (lib.attrValues sharePaths))}; do
+      recycle_dir="$share_path/$dir_name"
+      if [ -d "$recycle_dir" ]; then
+        ${pkgs.findutils}/bin/find "$recycle_dir" -type f -mtime +${toString recycleRetentionDays} -delete
+        ${pkgs.findutils}/bin/find "$recycle_dir" -mindepth 1 -type d -empty -delete
+      fi
+    done
+  '';
   dataPath =
     if cfg.harbordesk.dataDir != null
     then cfg.harbordesk.dataDir
@@ -79,9 +112,79 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     } // shareStanzas;
   };
 
+  services.avahi = lib.mkIf (discoveryEnabled && cfg.samba.discovery.avahi) {
+    enable = true;
+    nssmdns4 = true;
+    openFirewall = false;
+    allowInterfaces = cfg.samba.trustedInterfaces;
+    publish = {
+      enable = true;
+      addresses = true;
+      workstation = true;
+      userServices = true;
+    };
+    extraServiceFiles = {
+      smb = ''
+        <?xml version="1.0" standalone='no'?><!--*-nxml-*-->
+        <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+        <service-group>
+          <name replace-wildcards="yes">%h SMB</name>
+          <service>
+            <type>_smb._tcp</type>
+            <port>445</port>
+          </service>
+        </service-group>
+      '';
+    } // lib.optionalAttrs cfg.harbordesk.enable {
+      harbordesk = ''
+        <?xml version="1.0" standalone='no'?><!--*-nxml-*-->
+        <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+        <service-group>
+          <name replace-wildcards="yes">%h HarborDesk</name>
+          <service>
+            <type>_http._tcp</type>
+            <port>${toString cfg.harbordesk.port}</port>
+          </service>
+        </service-group>
+      '';
+    };
+  };
+
+  services.samba-wsdd = lib.mkIf (discoveryEnabled && cfg.samba.discovery.wsdd) {
+    enable = true;
+    openFirewall = false;
+    workgroup = "WORKGROUP";
+    hostname = cfg.hostName;
+    discovery = true;
+    interface = lib.head cfg.samba.trustedInterfaces;
+  };
+
   networking.firewall.interfaces = lib.genAttrs cfg.samba.trustedInterfaces (_: {
-    allowedTCPPorts = [ 445 ];
+    allowedTCPPorts =
+      [ 445 ]
+      ++ lib.optional (discoveryEnabled && cfg.samba.discovery.wsdd) 5357;
+    allowedUDPPorts =
+      lib.optional (discoveryEnabled && cfg.samba.discovery.avahi) 5353
+      ++ lib.optional (discoveryEnabled && cfg.samba.discovery.wsdd) 3702;
   });
+
+  systemd.services.homelab-smb-recycle-cleanup = lib.mkIf recycleEnabled {
+    description = "Clean expired files from Samba vfs_recycle bins";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = recycleCleanupScript;
+    };
+  };
+
+  systemd.timers.homelab-smb-recycle-cleanup = lib.mkIf recycleEnabled {
+    description = "Daily Samba vfs_recycle bin retention cleanup";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "daily";
+      Persistent = true;
+      RandomizedDelaySec = "15m";
+    };
+  };
 
   # Samba only depends on the primary data disk, not ssdData.
   systemd.services.samba-smbd = {
