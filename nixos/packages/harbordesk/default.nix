@@ -53,7 +53,7 @@ in
   pname = "harbordesk";
   inherit version;
   src = source;
-  vendorHash = "sha256-1SBYs6UuV+V+gcu0Y3Qb+DTFXJdxd9/fkQU4U6WpqUo=";
+  vendorHash = "sha256-3bGc19O1k6wf5EQ2SGSonuGUlDQwEr7B9QqvDfiQzHM=";
   subPackages = [ "cmd/harbordesk" "cmd/harbordesk-syshelper" ];
   env.CGO_ENABLED = 0;
   ldflags = [ "-s" "-w" ];
