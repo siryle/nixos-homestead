@@ -69,6 +69,8 @@ in
       ./internal/workspace \
       ./cmd/harbordesk-syshelper \
       ./cmd/harbordesk
+    go test -count=1 ./internal/server \
+      -run '^TestNewDeploymentDefaultsToPort80AndPreservesSavedPort$'
     runHook postCheck
   '';
   passthru = { inherit frontend; };

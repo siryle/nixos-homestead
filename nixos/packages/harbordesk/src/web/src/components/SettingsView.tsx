@@ -334,7 +334,7 @@ export function SettingsView({
                       </div>
                       <div className="text-xs font-normal text-[var(--fg)] font-mono-num mt-0.5 truncate">
                         {status
-                          ? `${status.webHost || '127.0.0.1'}:${status.webPort || '8090'}`
+                          ? `${status.webHost || '127.0.0.1'}:${status.webPort || '80'}`
                           : '—'}
                       </div>
                     </div>

@@ -14,7 +14,7 @@
 - 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`，同时允许 `root` SSH 密码登录）。
 - 数据盘配置 udev 热插拔与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
 - Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
-- HarborDesk 默认监听 `0.0.0.0:8090` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口。
+- HarborDesk 默认监听 `0.0.0.0:80` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口。
 - v1.1.9 已移除 Linky，原有 `7999` 反代、DDNS 和证书自动续期不再由 HarborDesk 提供；旧配置中的 `enableProxy` / `proxyPort` 不再生效。此前通过该端口发布的站点需使用其独立服务入口。
 
 配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
@@ -66,7 +66,7 @@ nixos/
 
 实机 `10.10.10.10` 可直接通过 Web UI 完成日常升级、回滚、旧世代清理与电源管理：
 
-1. 打开 `http://10.10.10.10:8090` 并登录管理员账号，进入 **控制面板 → 系统更新与电源**。
+1. 打开 `http://10.10.10.10` 并登录管理员账号，进入 **控制面板 → 系统更新与电源**。
 2. 确认顶部显示 **Git 工作区干净**、**nvd 已就绪** 及足够的根分区可用空间。
 3. **日常配置 / HarborDesk 升级**：建议先点 **「拉取并预构建」**（`git pull --ff-only` + `nix build` + 测试 + `nvd diff`，不切换系统），确认无误后再点 **「拉取更新并切换」** 并输入 `SWITCH` 确认。
    - 升级任务运行在独立瞬态单元 `harbordesk-nixos-job.service` 中，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断。

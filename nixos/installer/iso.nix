@@ -67,7 +67,7 @@ let
     harbordesk = {
       enable = true;
       host = "0.0.0.0";
-      port = 8090;
+      port = 80;
       openFirewall = true;
       enableFFmpeg = true;
     };

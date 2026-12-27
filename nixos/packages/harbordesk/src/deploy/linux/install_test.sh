@@ -61,6 +61,7 @@ configure_files
 activate_service
 assert_file "$BINARY" "$BIN_PATH"
 grep -q '^HOST=127.0.0.1$' "$ENV_PATH"
+grep -q '^PORT=80$' "$ENV_PATH"
 grep -q '^SupplementaryGroups=docker$' "$UNIT_PATH"
 grep -q '^enable harbordesk$' "$TEST_CASE/systemctl.log"
 ! grep -q $'\r' "$ENV_PATH" || die "Environment contains CRLF"

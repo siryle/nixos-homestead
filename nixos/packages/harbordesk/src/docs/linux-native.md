@@ -25,7 +25,7 @@ sudo bash deploy/linux/install.sh
 首次安装时可设置监听地址和端口，或显式校验二进制：
 
 ```sh
-sudo bash deploy/linux/install.sh --host 192.168.1.10 --port 8090
+sudo bash deploy/linux/install.sh --host 192.168.1.10 --port 80
 # 指定其他位置的二进制并校验 SHA-256：
 sudo bash deploy/linux/install.sh --binary /tmp/harbordesk-linux-amd64 --checksum <64位hex>
 ```
@@ -117,10 +117,10 @@ sudo systemctl status harbordesk --no-pager
 
 ## 4. 首次访问与配置
 
-环境文件默认监听 `127.0.0.1:8090`。远程首次配置可从电脑建立 SSH 隧道：
+环境文件默认监听 `127.0.0.1:80`。远程首次配置可从电脑建立 SSH 隧道（本地使用不需要特权的 `8090`）：
 
 ```sh
-ssh -N -L 8090:127.0.0.1:8090 用户@NAS地址
+ssh -N -L 8090:127.0.0.1:80 用户@NAS地址
 ```
 
 访问电脑上的 `http://127.0.0.1:8090` 创建管理员。也可在 `/etc/harbordesk/harbordesk.env` 中取消注释 `HARBORDESK_ADMIN_USER` / `HARBORDESK_ADMIN_PASS` 预设首次管理员账号。局域网直接访问时，用 `sudoedit /etc/harbordesk/harbordesk.env` 将 `HOST` 设置为 NAS 的具体局域网 IP，再执行 `sudo systemctl restart harbordesk`。
@@ -148,8 +148,8 @@ ssh -N -L 8090:127.0.0.1:8090 用户@NAS地址
 
 ```sh
 sudo journalctl -u harbordesk -f
-curl --fail http://127.0.0.1:8090/healthz
-curl --fail http://127.0.0.1:8090/readyz
+curl --fail http://127.0.0.1:80/healthz
+curl --fail http://127.0.0.1:80/readyz
 sudo -u harbordesk env HARBORDESK_DATA_DIR=/var/lib/harbordesk /usr/local/bin/harbordesk --healthcheck
 sudo systemctl restart harbordesk
 sudo systemctl stop harbordesk

@@ -9,7 +9,7 @@ import { RestartWorkbenchButton } from './RestartWorkbenchButton';
 export function ManagementPortPanel() {
   const [open, setOpen] = useState(false);
   const formId = useId();
-  const [httpPort, setHTTPPort] = useState('8090');
+  const [httpPort, setHTTPPort] = useState('80');
   const [management, setManagement] = useState<ManagementConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);

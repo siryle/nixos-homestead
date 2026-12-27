@@ -17,7 +17,7 @@ ADMIN_USER=""
 ADMIN_PASS=""
 ADMIN_UID="1000"
 ADMIN_GID="1000"
-WEB_PORT="8090"
+WEB_PORT="80"
 NET_MODE=""
 STATIC_IP=""
 NETMASK_INPUT=""
@@ -40,7 +40,7 @@ Usage: sudo homelab-install [options]
   --dns SERVERS            DNS servers, comma/space separated (e.g. 223.5.5.5,119.29.29.29)
   --uid UID                User UID (default: 1000)
   --gid GID                User GID (default: 1000)
-  --web-port PORT          HarborDesk Web UI TCP port (default: 8090)
+  --web-port PORT          HarborDesk Web UI TCP port (default: 80)
   --confirm-wipe /dev/XXX  Skip interactive YES prompt (must exactly match target disk)
   --dry-run                Show detection, partition plan, and generated settings.nix without writing
   --help                   Show this help

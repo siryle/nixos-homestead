@@ -56,7 +56,7 @@ func LoadConfig() Config {
 	}
 	return Config{
 		Host:            envOr("HOST", "127.0.0.1"),
-		Port:            envOr("PORT", "8090"),
+		Port:            envOr("PORT", "80"),
 		DataDir:         dataDir,
 		StacksDir:       stacksDir,
 		HostIP:          strings.TrimSpace(os.Getenv("HARBORDESK_HOST_IP")),
@@ -158,7 +158,7 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 		cfg.Host = "127.0.0.1"
 	}
 	if cfg.Port == "" {
-		cfg.Port = "8090"
+		cfg.Port = "80"
 	}
 	staticFS := embeddedFS
 	if cfg.StaticDir != "" {

@@ -29,6 +29,45 @@ func freeManagementPort(t *testing.T) int {
 	return port
 }
 
+func TestNewDeploymentDefaultsToPort80AndPreservesSavedPort(t *testing.T) {
+	t.Setenv("PORT", "")
+	if cfg := LoadConfig(); cfg.Port != "80" {
+		t.Fatalf("new deployment default port: %q", cfg.Port)
+	}
+	dir := t.TempDir()
+	cfg := Config{DataDir: dir, StacksDir: filepath.Join(dir, "stacks")}
+	staticFS := fstest.MapFS{"index.html": {Data: []byte("HarborDesk")}}
+	app, err := New(cfg, staticFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	if app.HTTPAddress() != "127.0.0.1:80" {
+		t.Fatalf("fresh instance address: %q", app.HTTPAddress())
+	}
+	port, err := workspace.ReadManagementPort(dir, 8090)
+	if err != nil || port != 80 {
+		t.Fatalf("persisted default port: %d %v", port, err)
+	}
+	data, _ := json.Marshal(workspace.ManagementSettings{HTTPPort: 8090, RunningPort: 80})
+	if err := app.managementDoc.Save(data); err != nil {
+		t.Fatal(err)
+	}
+	app.Close()
+	reopened, err := New(cfg, staticFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reopened.Close)
+	if reopened.HTTPAddress() != "127.0.0.1:8090" {
+		t.Fatalf("saved port overridden by new default: %q", reopened.HTTPAddress())
+	}
+	t.Setenv("PORT", "18080")
+	if got := LoadConfig().Port; got != "18080" {
+		t.Fatalf("explicit PORT was ignored: %q", got)
+	}
+}
+
 func TestManagementSettingsGuardsAndPendingHealthcheckPort(t *testing.T) {
 	app, host, cookies := liveTestServer(t)
 	for _, route := range []string{"/api/harbordesk/settings/management", "/api/harbordesk/restart"} {

@@ -12,7 +12,7 @@ SERVICE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 BINARY=
 EXPECTED_CHECKSUM=
 BIND_HOST=127.0.0.1
-BIND_PORT=8090
+BIND_PORT=80
 INSTALL_DOCKER=0
 BIND_SPECIFIED=0
 DOCKER_KEYRING=/etc/apt/keyrings/harbordesk-docker.asc
@@ -28,7 +28,7 @@ Usage: sudo bash deploy/linux/install.sh [options]
   --binary PATH      Use an explicit Linux binary (default: bin/harbordesk-linux-ARCH)
   --checksum SHA256  Verify binary SHA-256 digest before installing
   --host ADDRESS     First install only; default 127.0.0.1 (SSH tunnel access)
-  --port PORT        First install only; default 8090
+  --port PORT        First install only; default 80
   --install-docker   Install missing Docker Engine/CLI/Compose from Docker's official
                      repository on Debian/Ubuntu. Existing Docker is never replaced.
   --help             Show help
@@ -262,7 +262,7 @@ main() {
   activate_service
   log "Configuration: $ENV_PATH"
   log "Logs: sudo journalctl -u harbordesk -f"
-  log "Default first access: ssh -N -L 8090:127.0.0.1:8090 user@NAS, then http://127.0.0.1:8090"
+  log "Default first access: ssh -N -L 8090:127.0.0.1:80 user@NAS, then http://127.0.0.1:8090"
   log "If HOST/PORT were customized, use their values from the configuration."
 }
 

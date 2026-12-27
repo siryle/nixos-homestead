@@ -58,7 +58,7 @@
     enable = true;
     # Listen on all interfaces for LAN access; firewall restricts to samba.trustedInterfaces.
     host = "0.0.0.0";
-    port = 8090;
+    port = 80;
     # Open port on trustedInterfaces in the NixOS firewall.
     openFirewall = true;
     # Install ffmpeg for video thumbnail extraction in FileShelf.

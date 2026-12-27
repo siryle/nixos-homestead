@@ -25,15 +25,16 @@
 
 ```powershell
 Set-Location web; npm.cmd run build; Set-Location ..
+$env:PORT="8090"
 go run ./cmd/harbordesk
 ```
 
-首次访问 `http://127.0.0.1:8090` 会进入首次启动向导创建管理员账号。
+本地开发显式使用 `8090`（与 Vite 开发代理一致），首次访问 `http://127.0.0.1:8090` 会进入首次启动向导创建管理员账号。正式部署默认使用 `80`；Linux systemd 服务已配置低位端口监听能力。
 
 ### 演示模式（无需 Docker 或 syshelper）
 
 ```powershell
-$env:HARBORDESK_DEMO="1"; go run ./cmd/harbordesk
+$env:PORT="8090"; $env:HARBORDESK_DEMO="1"; go run ./cmd/harbordesk
 ```
 
 ## Debian / Linux 原生部署
@@ -50,7 +51,7 @@ make package-amd64   # 或 make package-arm64
 sha256sum -c SHA256SUMS
 sudo bash deploy/linux/install.sh
 # 首次安装直接通过 NAS 的局域网地址访问：
-sudo bash deploy/linux/install.sh --host 192.168.1.10 --port 8090
+sudo bash deploy/linux/install.sh --host 192.168.1.10 --port 80
 # 显式校验二进制 SHA-256：
 sudo bash deploy/linux/install.sh --checksum <64位hex>
 # 尚未安装 Docker 的 Debian / Ubuntu，可由脚本安装官方 Engine、CLI、Compose：
@@ -66,7 +67,7 @@ sudo bash deploy/linux/install.sh --install-docker
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | Web 工作台监听地址 |
-| `PORT` | `8090` | 首次启动的 HTTP 工作台与 WebDAV (`/dav`) 端口；已有界面保存值时以配置库为准 |
+| `PORT` | `80` | 首次启动的 HTTP 工作台与 WebDAV (`/dav`) 端口；已有界面保存值时以配置库为准 |
 | `HARBORDESK_DATA_DIR` | `./data` | 统一数据目录 |
 | `HARBORDESK_STACKS_DIR` | `<dataDir>/stacks` | StackPier 托管的 Compose 应用栈目录 |
 | `HARBORDESK_AUTO_MNT_DIR` | `/mnt` | FileShelf 自动扫描挂载目录 |

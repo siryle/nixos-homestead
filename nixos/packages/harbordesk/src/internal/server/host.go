@@ -101,7 +101,7 @@ func newHostRuntime(socketPath string) *hostRuntime {
 				{Destination: "172.17.0.0/16", Interface: "docker0", Proto: "kernel"},
 			},
 			ListeningPorts: []syshelper.NetPort{
-				{Protocol: "tcp", Local: "0.0.0.0:8090", Process: "harbordesk"},
+				{Protocol: "tcp", Local: "0.0.0.0:80", Process: "harbordesk"},
 				{Protocol: "tcp", Local: "10.10.10.10:445", Process: "smbd"},
 				{Protocol: "tcp", Local: "0.0.0.0:22", Process: "sshd"},
 			},

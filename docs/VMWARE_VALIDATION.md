@@ -1,5 +1,19 @@
 # VMware 验证记录
 
+## 2026-12-27：新部署默认管理端口 80
+
+在既有 VMware Workstation 测试虚拟机 `192.168.80.128`（NixOS 26.11）中，使用独立空数据目录和临时 systemd 服务验证本次源码。测试没有分区、格式化磁盘或覆盖原有 HarborDesk 数据。
+
+- 离线安装向导执行 `--dry-run`，未传入 `--web-port` 时生成 `port = 80;`，显式指定 `--web-port 18080` 时保留自定义值。
+- 使用向导生成的设置及虚拟机硬件配置求值 NixOS：服务环境默认 `PORT=80`，普通用户 `admin`，`AmbientCapabilities` 和 `CapabilityBoundingSet` 均仅包含 `CAP_NET_BIND_SERVICE`，保留 `NoNewPrivileges=true`，可信接口防火墙放行 TCP `80`。
+- 离线 ISO 的 `system.build.isoImage.drvPath` 求值通过。本次没有重新生成 ISO 文件，也没有执行断网装机测试。
+- 空数据目录且未设置 `PORT` 环境变量的新实例，实际监听 `*:80`；进程 UID 为 `1000`，有效能力及环境能力仅为 `CAP_NET_BIND_SERVICE`，管理设置返回 `httpPort=80`、`runningPort=80`。
+- 创建测试管理员后，API 保存 `18080` 并重启工作台成功；随后保存 `80` 并重启成功。再次执行 systemd 服务重启后，端口及登录会话保持正常。
+- 从 Windows 宿主机访问 `http://192.168.80.128/` 返回 HTTP `200`，`/healthz` 和 `/readyz` 均通过。
+- 测试服务、临时防火墙规则、临时安装模板链接和独立数据目录在验证后清理。
+
+测试 Linux amd64 二进制 SHA-256：`3777c53e23e8f964d2e0db99e6cbfdfc3becfdf5ad1389f3567407a218e68e8e`。本地安装回归、Go 服务与管理端口回归、104 项前端测试、类型检查及前端构建均通过。既有实例已保存的非默认端口不会被新默认值覆盖。
+
 > 注：下方主体记录包含最新的 **HarborDesk 原生部署验证** 以及此前 **Dockge 迁移前历史记录**。
 
 ## 环境

@@ -11,7 +11,7 @@
   - `nixos/hosts/homeserver-prod/settings.nix` 与 `nixos/hosts/homeserver-prod/hardware-configuration.nix` 直接纳入 Git 版本控制，无本地覆盖冲突，**无需 `skip-worktree`**。
   - `nixos/hosts/homeserver/` 保留为通用模板，继续供离线 ISO 安装器使用。
   - `harbordesk.flakeAttr = "homeserver-prod"` 让 HarborDesk UI 与 `harbordesk-syshelper` 自动针对 `#homeserver-prod` 执行构建与切换。
-- **HarborDesk Web 管理入口**：`http://10.10.10.10:8090` → **控制面板 → 系统更新与电源**
+- **HarborDesk Web 管理入口**：`http://10.10.10.10` → **控制面板 → 系统更新与电源**
 - **底层执行机制**：所有升级、回滚、GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元执行白名单包装脚本 `harbordesk-nixos-action`，任务状态与日志持久化在 `/srv/storage/appdata/harbordesk/syshelper/nixos-job.{json,log}`，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断任务。
 - **关键前提提醒**：[nixos/flake.nix](../nixos/flake.nix) 当前锁定了具体的 `nixpkgs` commit SHA（`1fbe61b5b2...`），而不是滚动分支 `nixos-26.11`。因此直接在 UI 点「更新 `flake.lock` 并切换」**不会**拉取更新的 `nixpkgs` 提交。
 
@@ -21,7 +21,7 @@
 
 ### 方式一：通过 HarborDesk UI（推荐）
 
-1. 登录 `http://10.10.10.10:8090`，进入 **控制面板 → 系统更新与电源**。
+1. 登录 `http://10.10.10.10`，进入 **控制面板 → 系统更新与电源**。
 2. 确认顶部状态：
    - **Git 工作区干净**
    - **nvd 已就绪**
@@ -48,8 +48,8 @@ systemctl is-active homelab-storage-ready homelab-data-ssd-ready docker samba-sm
   homelab-docker-host-fw homelab-docker-published-fw homelab-net-fallback
 
 # HarborDesk 健康检查
-curl -fsS http://127.0.0.1:8090/healthz
-curl -fsS http://127.0.0.1:8090/api/harbordesk/status
+curl -fsS http://127.0.0.1:80/healthz
+curl -fsS http://127.0.0.1:80/api/harbordesk/status
 ```
 
 ---
