@@ -1,6 +1,8 @@
 # NixOS 原生集成说明（方案 A）
 
-本目录提供与 `10.10.10.10`（`nixos-homestead`）对接的参考模块，主进程 `harbordesk` 保持非 root 隔离运行（`User=sean`、`NoNewPrivileges=true`、`ProtectSystem=full`），所有特权操作通过受限 Unix Socket 交给 `harbordesk-syshelper`。
+本目录提供与 `10.10.10.10`（`nixos-homestead`）对接的参考模块，主进程 `harbordesk` 保持非 root 隔离运行（`User=sean`、`NoNewPrivileges=true`、`ProtectSystem=full`），仅额外授予 `CAP_NET_BIND_SERVICE` 以监听 `80` 等低位端口；宿主机管理操作通过受限 Unix Socket 交给 `harbordesk-syshelper`。
+
+生产主机的声明式管理端口为 `80`，防火墙仅在可信接口放行该端口。已有实例的网页设置保存在数据库中，优先于默认端口；切换现有实例时需同步保存管理端口并重启工作台。后续通过网页选择其他端口时，仍需同步调整主机声明式端口及防火墙配置。
 
 ## 1. 引入 `harbordesk-syshelper.nix`
 

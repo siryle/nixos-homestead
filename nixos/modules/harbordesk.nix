@@ -152,6 +152,9 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       RestartSec = "5s";
       TimeoutStopSec = "45s";
       UMask = "0007";
+      # Allow privileged HTTP ports without running the workbench as root.
+      AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+      CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
       NoNewPrivileges = true;
       PrivateTmp = true;
       ProtectSystem = "full";

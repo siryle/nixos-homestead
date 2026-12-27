@@ -103,7 +103,7 @@ fi
 
 如果目录已有应用栈，不要直接递归更改文件所有者。通过现有管理组或 ACL 允许 `harbordesk` 读写需要托管的栈目录，或在环境文件里改用已经授权的目录。目录中的 Compose、`.env` 及元数据也需具备相应权限。
 
-服务模板已配置 `SupplementaryGroups=docker`，并启用了 `NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=full`、`ProtectHome=true`、`ProtectHostname=true`、`ProtectClock=true`、`RestrictNamespaces=true`、`CapabilityBoundingSet=`、`AmbientCapabilities=`、`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`、`SystemCallArchitectures=native` 等安全加固选项（因本地终端 PTY 需要 `/dev/ptmx` 与 `/dev/pts/*`，未启用 `PrivateDevices=true`；`AF_NETLINK` 用于 Go `net.Interfaces()`）。
+服务模板已配置 `SupplementaryGroups=docker`，并启用了 `NoNewPrivileges=true`、`PrivateTmp=true`、`ProtectSystem=full`、`ProtectHome=true`、`ProtectHostname=true`、`ProtectClock=true`、`RestrictNamespaces=true`、`CapabilityBoundingSet=CAP_NET_BIND_SERVICE`、`AmbientCapabilities=CAP_NET_BIND_SERVICE`、`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`、`SystemCallArchitectures=native` 等安全加固选项（因本地终端 PTY 需要 `/dev/ptmx` 与 `/dev/pts/*`，未启用 `PrivateDevices=true`；`AF_NETLINK` 用于 Go `net.Interfaces()`）。仅授予低位端口监听能力，可使用 `80` 等低于 `1024` 的 HTTP 端口；服务仍以非 root 用户运行。修改管理端口时，还需在宿主机防火墙同步放行新端口。
 
 启动服务前可验证相同身份能连接 Docker：
 

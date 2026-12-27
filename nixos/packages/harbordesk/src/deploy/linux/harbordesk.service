@@ -35,8 +35,9 @@ RestrictNamespaces=true
 LockPersonality=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
-CapabilityBoundingSet=
-AmbientCapabilities=
+# Permit ports below 1024 while keeping the service non-root.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 # AF_NETLINK is required by Go's net.Interfaces() for network overview.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
