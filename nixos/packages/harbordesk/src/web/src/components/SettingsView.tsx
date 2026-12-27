@@ -263,13 +263,6 @@ export function SettingsView({
                   </span>
                 </div>
 
-                {status?.version && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    <span className="text-[var(--fg-3)]">HarborDesk 版本</span>
-                    <span className="font-mono-num text-[var(--fg)]">v{status.version}</span>
-                  </div>
-                )}
-
                 {isAdmin && workspace?.info?.error && (
                   <div
                     role="alert"
@@ -292,6 +285,7 @@ export function SettingsView({
                     <div className="settings-status-hosts">
                       <StatusCell label="主机"><span title={workspace?.info?.name || status?.hostname}>{workspace?.info?.name || status?.hostname || '—'}</span></StatusCell>
                       <StatusCell label="系统"><span title={workspace?.info?.os}>{workspace?.info?.os || (status ? status.os + ' / ' + status.arch : '—')}</span></StatusCell>
+                      <StatusCell label="HarborDesk 版本">{status?.version ? `v${status.version}` : '—'}</StatusCell>
                       <StatusCell label="Docker"><span className="inline-flex items-center gap-1.5"><span className={'w-1.5 h-1.5 rounded-full shrink-0 '+(workspace?.info?.connected ? 'bg-[var(--success)]' : 'bg-[var(--fg-3)]')} /><span>{workspace?.info?.connected ? '已连接' : '未连接'}{workspace?.info?.version ? ' · ' + workspace.info.version : ''}</span></span></StatusCell>
                       <StatusCell label="容器 / 运行中">{workspace?.info?.connected ? containers.length + ' / ' + containers.filter(c=>c.state==='running').length : '—'}</StatusCell>
                       <StatusCell label="应用栈 / 运行 / 部分运行">{workspace?.info?.connected ? stacks.length + ' / ' + stacks.filter(s=>s.status==='running').length + ' / ' + stacks.filter(s=>s.status==='partial').length : '—'}</StatusCell>
@@ -317,13 +311,21 @@ export function SettingsView({
                     </div>
                   </>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5 min-w-0">
                       <div className="text-[11px] text-[var(--fg-3)]">
                         系统平台
                       </div>
                       <div className="text-xs font-normal text-[var(--fg)] font-mono-num mt-0.5 truncate">
                         {status ? `${status.os} / ${status.arch}` : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5 min-w-0">
+                      <div className="text-[11px] text-[var(--fg-3)]">
+                        HarborDesk 版本
+                      </div>
+                      <div className="text-xs font-normal text-[var(--fg)] font-mono-num mt-0.5 truncate">
+                        {status?.version ? `v${status.version}` : '—'}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5 min-w-0">
@@ -495,7 +497,7 @@ export function SettingsView({
                         }`}
                       >
                         <div
-                          className="w-16 h-11 xl:w-full xl:h-24 rounded-lg border border-white/15 shrink-0 bg-cover bg-center"
+                          className="settings-wallpaper-preview w-16 h-11 xl:w-full xl:h-24 rounded-lg border border-white/15 shrink-0 bg-cover bg-center"
                           style={
                             wp.image
                               ? { backgroundImage: `url(${wp.image})` }
