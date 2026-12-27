@@ -1,5 +1,8 @@
 # VMware 验证记录
 
+> [!NOTE]
+> 本文档为历史验证记录。记录中出现的 `/srv/storage/appdata/harbordesk` 为迁移前的历史默认路径（当前默认已迁移至 `/srv/storage/system/harbordesk`），`1fbe61b5b277` 为当时测试 ISO 的 Nixpkgs 提交（当前 `nixos/flake.nix` 跟踪 `nixos-26.11` 分支并由 `flake.lock` 锁定）。
+
 ## 2026-12-27：新版离线 ISO 断网装机与默认端口 80 全流程验证（`882da9c`）
 
 使用提交 `882da9c` 生成的新版离线安装镜像 `nixos-homestead-installer-26.11-x86_64.iso`（`2016165888` 字节，SHA-256 `46ffad8021684e560d2aec23246743b9a06a258deede0c91699c202240533999`），在 VMware Workstation 测试虚拟机中**物理断开虚拟网卡**（`ethernet0.startConnected = "FALSE"`）完成全流程断网装机验证。

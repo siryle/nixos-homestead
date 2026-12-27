@@ -8,28 +8,31 @@
   outputs = { self, nixpkgs, ... }:
     let
       system = "x86_64-linux";
+      lib = nixpkgs.lib;
       host = import ./hosts/homeserver/settings.nix;
-      hostProd = import ./hosts/homeserver-prod/settings.nix;
+      hasProd = builtins.pathExists ./hosts/homeserver-prod/settings.nix;
       pkgs = import nixpkgs { inherit system; };
       harbordesk = pkgs.callPackage ./packages/harbordesk { };
     in
     {
-      nixosConfigurations.homeserver = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { inherit host; };
-        modules = [ ./hosts/homeserver ];
-      };
+      nixosConfigurations = {
+        homeserver = lib.nixosSystem {
+          inherit system;
+          specialArgs = { inherit host; };
+          modules = [ ./hosts/homeserver ];
+        };
 
-      nixosConfigurations.homeserver-prod = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { host = hostProd; };
-        modules = [ ./hosts/homeserver-prod ];
-      };
-
-      nixosConfigurations.installer = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { inherit nixpkgs; projectSrc = self; };
-        modules = [ ./installer/iso.nix ];
+        installer = lib.nixosSystem {
+          inherit system;
+          specialArgs = { inherit nixpkgs; projectSrc = self; };
+          modules = [ ./installer/iso.nix ];
+        };
+      } // lib.optionalAttrs hasProd {
+        homeserver-prod = lib.nixosSystem {
+          inherit system;
+          specialArgs = { host = import ./hosts/homeserver-prod/settings.nix; };
+          modules = [ ./hosts/homeserver-prod ];
+        };
       };
 
       packages.${system} = {

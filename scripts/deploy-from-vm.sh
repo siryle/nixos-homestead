@@ -1,0 +1,528 @@
+#!/usr/bin/env bash
+# One-click release script for nixos-homestead.
+# Core rule: try VMware builder first -> if unreachable, fall back to local Nix
+# (or WSL Nix) -> NEVER build on production.
+
+set -euo pipefail
+
+VM_HOST="192.168.80.129"
+VM_USER="root"
+VM_KEY=""
+VM_KNOWN_HOSTS=""
+PROD_HOST="10.10.10.10"
+PROD_USER="sean"
+FLAKE_ATTR="homeserver-prod"
+PROD_REPO="/etc/nixos/nixos-homestead"
+VM_REPO="/etc/nixos/nixos-homestead"
+BUILD_ISO=0
+SKIP_PROD=0
+DRY_RUN=0
+SUDO_PASSWORD_FILE=""
+EXPORT_ISO_DIRS=()
+
+usage() {
+  cat <<'EOF'
+Usage: deploy-from-vm.sh [options]
+
+Options:
+  --vm-host HOST            VMware builder host (default: 192.168.80.129)
+  --vm-user USER            VMware builder SSH user (default: root)
+  --vm-key PATH             Optional SSH private key for VMware builder
+  --vm-known-hosts PATH     Optional known_hosts file for VMware builder
+  --prod-host HOST          Production host (default: 10.10.10.10)
+  --prod-user USER          Production SSH user (default: sean)
+  --flake-attr ATTR         Flake nixosConfigurations attribute (default: homeserver-prod)
+  --build-iso               Also build packages.x86_64-linux.installerIso and verify SHA-256
+  --export-iso-dir DIR      Directory to export ISO and .sha256 into (repeatable)
+  --skip-prod               Build (and optionally export ISO) without deploying to production
+  --dry-run                 Show selected builder and plan without making changes
+  --sudo-password-file PATH Optional file with prod sudo password (passed via stdin, never logged)
+  -h, --help                Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --vm-host)
+      VM_HOST="${2:?missing value for --vm-host}"
+      shift 2
+      ;;
+    --vm-user)
+      VM_USER="${2:?missing value for --vm-user}"
+      shift 2
+      ;;
+    --vm-key)
+      VM_KEY="${2:?missing value for --vm-key}"
+      shift 2
+      ;;
+    --vm-known-hosts)
+      VM_KNOWN_HOSTS="${2:?missing value for --vm-known-hosts}"
+      shift 2
+      ;;
+    --prod-host)
+      PROD_HOST="${2:?missing value for --prod-host}"
+      shift 2
+      ;;
+    --prod-user)
+      PROD_USER="${2:?missing value for --prod-user}"
+      shift 2
+      ;;
+    --flake-attr)
+      FLAKE_ATTR="${2:?missing value for --flake-attr}"
+      shift 2
+      ;;
+    --build-iso)
+      BUILD_ISO=1
+      shift
+      ;;
+    --export-iso-dir)
+      EXPORT_ISO_DIRS+=("${2:?missing value for --export-iso-dir}")
+      shift 2
+      ;;
+    --skip-prod)
+      SKIP_PROD=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --sudo-password-file)
+      SUDO_PASSWORD_FILE="${2:?missing value for --sudo-password-file}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ ! "$FLAKE_ATTR" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "ERROR: Invalid --flake-attr '$FLAKE_ATTR'" >&2
+  exit 1
+fi
+
+for cmd in git ssh scp tar gzip comm sort sha256sum; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "ERROR: Required command not found: $cmd" >&2
+    exit 1
+  fi
+done
+
+if [ -n "$SUDO_PASSWORD_FILE" ] && [ ! -f "$SUDO_PASSWORD_FILE" ]; then
+  echo "ERROR: Sudo password file not found: $SUDO_PASSWORD_FILE" >&2
+  exit 1
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+SHORT_COMMIT="$(printf '%s' "$COMMIT" | cut -c1-7)"
+
+if [ "${#EXPORT_ISO_DIRS[@]}" -eq 0 ]; then
+  EXPORT_ISO_DIRS=("$REPO_ROOT")
+fi
+
+log_step() {
+  printf '\n==> %s\n' "$1"
+}
+
+build_ssh_opts() {
+  local key="$1" known_hosts="$2" timeout="$3"
+  SSH_OPTS=(
+    -o BatchMode=yes
+    -o "ConnectTimeout=$timeout"
+    -o ServerAliveInterval=15
+    -o ServerAliveCountMax=4
+  )
+  if [ -n "$key" ] && [ -f "$key" ]; then
+    SSH_OPTS+=(-i "$key")
+  fi
+  if [ -n "$known_hosts" ] && [ -f "$known_hosts" ]; then
+    SSH_OPTS+=(-o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=yes)
+  else
+    SSH_OPTS+=(-o StrictHostKeyChecking=accept-new)
+  fi
+}
+
+VM_TARGET="${VM_USER}@${VM_HOST}"
+PROD_TARGET="${PROD_USER}@${PROD_HOST}"
+
+build_ssh_opts "$VM_KEY" "$VM_KNOWN_HOSTS" 5
+VM_SSH_OPTS=("${SSH_OPTS[@]}")
+build_ssh_opts "" "" 10
+PROD_SSH_OPTS=("${SSH_OPTS[@]}")
+
+log_step "1. Checking Git working tree (${SHORT_COMMIT})"
+DIRTY="$(git -C "$REPO_ROOT" status --porcelain)"
+if [ -n "$DIRTY" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "WARNING: Working tree is dirty (continuing due to --dry-run)." >&2
+  else
+    echo "ERROR: Git working tree is dirty. Commit or stash changes first." >&2
+    exit 1
+  fi
+else
+  echo "    Clean HEAD at ${COMMIT}"
+fi
+
+log_step "2. Selecting builder (VMware first, local Nix fallback, NEVER production)"
+BUILDER_MODE=""
+if ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" true >/dev/null 2>&1; then
+  BUILDER_MODE="vmware"
+  echo "    Selected builder: VMware (${VM_TARGET})"
+elif command -v nix >/dev/null 2>&1; then
+  BUILDER_MODE="local-nix"
+  echo "    VMware unreachable; selected builder: local nix"
+elif command -v wsl >/dev/null 2>&1 && wsl -e sh -c 'command -v nix >/dev/null 2>&1' >/dev/null 2>&1; then
+  BUILDER_MODE="wsl-nix"
+  echo "    VMware unreachable; selected builder: WSL nix"
+else
+  echo "ERROR: VMware builder (${VM_TARGET}) is unreachable and no local Nix (native or WSL) was found." >&2
+  echo "ERROR: Refusing to build on production (${PROD_HOST})." >&2
+  exit 1
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  log_step "Dry-run plan"
+  echo "    Repo:          ${REPO_ROOT}"
+  echo "    Commit:        ${COMMIT}"
+  echo "    FlakeAttr:     ${FLAKE_ATTR}"
+  echo "    BuilderMode:   ${BUILDER_MODE}"
+  echo "    BuildIso:      ${BUILD_ISO}"
+  echo "    ExportIsoDirs: ${EXPORT_ISO_DIRS[*]}"
+  echo "    SkipProd:      ${SKIP_PROD}"
+  if [ "$SKIP_PROD" -eq 0 ]; then
+    echo "    ProdTarget:    ${PROD_TARGET} (${PROD_REPO})"
+  fi
+  printf '\nDry run complete. No changes were made.\n'
+  exit 0
+fi
+
+RUN_ID="${SHORT_COMMIT}-$(date +%Y%m%d%H%M%S)-$$"
+LOCAL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/nixos-deploy-${RUN_ID}-XXXXXX")"
+BUILDER_WORK="/tmp/deploy-homestead-${RUN_ID}"
+PROD_TMP="/tmp/deploy-prod-${RUN_ID}"
+BUILDER_DIR_CREATED=0
+PROD_DIR_CREATED=0
+
+cleanup() {
+  if [ "$BUILDER_DIR_CREATED" -eq 1 ]; then
+    case "$BUILDER_MODE" in
+      vmware)
+        ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "rm -rf '$BUILDER_WORK'" >/dev/null 2>&1 || true
+        ;;
+      wsl-nix)
+        wsl -e rm -rf "$BUILDER_WORK" >/dev/null 2>&1 || true
+        ;;
+      local-nix)
+        rm -rf "$BUILDER_WORK" >/dev/null 2>&1 || true
+        ;;
+    esac
+  fi
+  if [ "$PROD_DIR_CREATED" -eq 1 ]; then
+    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "rm -rf '$PROD_TMP'" >/dev/null 2>&1 || true
+  fi
+  if [ -d "$LOCAL_TMP" ]; then
+    rm -rf "$LOCAL_TMP"
+  fi
+}
+trap cleanup EXIT
+
+run_builder_stdin() {
+  case "$BUILDER_MODE" in
+    vmware)
+      ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "bash -s"
+      ;;
+    wsl-nix)
+      wsl -e bash -s
+      ;;
+    local-nix)
+      bash -s
+      ;;
+  esac
+}
+
+run_builder_cmd() {
+  local cmd="$1"
+  case "$BUILDER_MODE" in
+    vmware)
+      ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "$cmd"
+      ;;
+    wsl-nix)
+      wsl -e bash -lc "$cmd"
+      ;;
+    local-nix)
+      bash -lc "$cmd"
+      ;;
+  esac
+}
+
+LOCAL_ARCHIVE="${LOCAL_TMP}/nixos-${SHORT_COMMIT}.tar.gz"
+LOCAL_BUNDLE="${LOCAL_TMP}/repo-${SHORT_COMMIT}.bundle"
+LOCAL_PROD_CLOSURE="${LOCAL_TMP}/prod-closure.txt"
+LOCAL_CLOSURE_GZ="${LOCAL_TMP}/closure-diff.nar.gz"
+LOCAL_APPLY_SH="${LOCAL_TMP}/apply.sh"
+
+log_step "3. Packaging committed nixos/ archive"
+git -C "$REPO_ROOT" archive --format=tar.gz -o "$LOCAL_ARCHIVE" "$COMMIT" nixos
+if [ "$SKIP_PROD" -eq 0 ]; then
+  git -C "$REPO_ROOT" bundle create "$LOCAL_BUNDLE" HEAD
+fi
+
+log_step "4. Uploading source to builder (${BUILDER_MODE}) and building ${FLAKE_ATTR}"
+ARCHIVE_FOR_BUILDER=""
+case "$BUILDER_MODE" in
+  vmware)
+    BUILDER_DIR_CREATED=1
+    ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "mkdir -p '$BUILDER_WORK'"
+    ARCHIVE_FOR_BUILDER="${BUILDER_WORK}/nixos.tar.gz"
+    scp "${VM_SSH_OPTS[@]}" "$LOCAL_ARCHIVE" "${VM_TARGET}:${ARCHIVE_FOR_BUILDER}"
+    ;;
+  wsl-nix)
+    BUILDER_DIR_CREATED=1
+    ARCHIVE_FOR_BUILDER="$(wsl -e wslpath -a "$LOCAL_ARCHIVE" | tr -d '\r')"
+    ;;
+  local-nix)
+    BUILDER_DIR_CREATED=1
+    ARCHIVE_FOR_BUILDER="$LOCAL_ARCHIVE"
+    ;;
+esac
+
+PRESERVE_VM_HOMESERVER=0
+if [ "$BUILDER_MODE" = "vmware" ] && [ "$FLAKE_ATTR" = "homeserver" ] && [ "$BUILD_ISO" -eq 0 ]; then
+  PRESERVE_VM_HOMESERVER=1
+fi
+
+run_builder_stdin <<EOF
+set -euo pipefail
+WORK='${BUILDER_WORK}'
+ARCHIVE='${ARCHIVE_FOR_BUILDER}'
+FLAKE_ATTR='${FLAKE_ATTR}'
+PRESERVE_VM_HOMESERVER='${PRESERVE_VM_HOMESERVER}'
+BUILD_ISO='${BUILD_ISO}'
+VM_REPO='${VM_REPO}'
+
+mkdir -p "\$WORK/src"
+tar -xzf "\$ARCHIVE" -C "\$WORK/src"
+
+if [ "\$PRESERVE_VM_HOMESERVER" = "1" ]; then
+  for f in hardware-configuration.nix settings.nix; do
+    if [ -f "\$VM_REPO/nixos/hosts/homeserver/\$f" ]; then
+      cp -p "\$VM_REPO/nixos/hosts/homeserver/\$f" "\$WORK/src/nixos/hosts/homeserver/\$f"
+      echo "Preserved VM hosts/homeserver/\$f"
+    fi
+  done
+fi
+
+TOPLEVEL=\$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:\$WORK/src/nixos#nixosConfigurations.\${FLAKE_ATTR}.config.system.build.toplevel" | tail -n1)
+printf '%s\n' "\$TOPLEVEL" > "\$WORK/toplevel.path"
+echo "TOPLEVEL=\$TOPLEVEL"
+
+if [ "\$BUILD_ISO" = "1" ]; then
+  ISO_OUT=\$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:\$WORK/src/nixos#packages.x86_64-linux.installerIso" | tail -n1)
+  if [ -f "\$ISO_OUT" ]; then
+    ISO_FILE="\$ISO_OUT"
+  else
+    ISO_FILE=\$(find "\$ISO_OUT" -maxdepth 3 -type f -name '*.iso' | head -n1)
+  fi
+  if [ -z "\$ISO_FILE" ] || [ ! -f "\$ISO_FILE" ]; then
+    echo "ERROR: Built installerIso output did not contain an .iso file: \$ISO_OUT" >&2
+    exit 1
+  fi
+  ISO_NAME=\$(basename "\$ISO_FILE")
+  ISO_SHA=\$(sha256sum "\$ISO_FILE" | awk '{print \$1}')
+  printf '%s\n' "\$ISO_FILE" > "\$WORK/iso.path"
+  printf '%s\n' "\$ISO_NAME" > "\$WORK/iso.name"
+  printf '%s\n' "\$ISO_SHA" > "\$WORK/iso.sha256"
+  echo "ISO_FILE=\$ISO_FILE"
+  echo "ISO_SHA=\$ISO_SHA"
+fi
+EOF
+
+TOPLEVEL_PATH="$(run_builder_cmd "cat '${BUILDER_WORK}/toplevel.path'" | tr -d '\r')"
+if [[ "$TOPLEVEL_PATH" != /nix/store/* ]]; then
+  echo "ERROR: Unexpected toplevel store path: ${TOPLEVEL_PATH}" >&2
+  exit 1
+fi
+echo "    Built toplevel: ${TOPLEVEL_PATH}"
+
+if [ "$BUILD_ISO" -eq 1 ]; then
+  log_step "5. Exporting and verifying installer ISO"
+  ISO_REMOTE_PATH="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.path'" | tr -d '\r')"
+  ISO_NAME="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.name'" | tr -d '\r')"
+  ISO_EXPECTED_SHA="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.sha256'" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+  LOCAL_ISO_PARTIAL="${LOCAL_TMP}/${ISO_NAME}.partial"
+  LOCAL_ISO="${LOCAL_TMP}/${ISO_NAME}"
+
+  case "$BUILDER_MODE" in
+    vmware)
+      scp "${VM_SSH_OPTS[@]}" "${VM_TARGET}:${ISO_REMOTE_PATH}" "$LOCAL_ISO_PARTIAL"
+      ;;
+    wsl-nix)
+      WSL_DEST="$(wsl -e wslpath -a "$LOCAL_ISO_PARTIAL" | tr -d '\r')"
+      wsl -e cp -f "$ISO_REMOTE_PATH" "$WSL_DEST"
+      ;;
+    local-nix)
+      cp -f "$ISO_REMOTE_PATH" "$LOCAL_ISO_PARTIAL"
+      ;;
+  esac
+
+  ACTUAL_SHA="$(sha256sum "$LOCAL_ISO_PARTIAL" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+  if [ "$ACTUAL_SHA" != "$ISO_EXPECTED_SHA" ]; then
+    echo "ERROR: ISO SHA-256 mismatch (expected ${ISO_EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+    exit 1
+  fi
+  mv -f "$LOCAL_ISO_PARTIAL" "$LOCAL_ISO"
+  echo "    Verified ISO SHA-256: ${ACTUAL_SHA}"
+
+  for dir in "${EXPORT_ISO_DIRS[@]}"; do
+    mkdir -p "$dir"
+    cp -f "$LOCAL_ISO" "${dir}/${ISO_NAME}"
+    printf '%s  %s\n' "$ACTUAL_SHA" "$ISO_NAME" > "${dir}/${ISO_NAME}.sha256"
+    echo "    Exported ISO to ${dir}/${ISO_NAME} (+ .sha256)"
+  done
+fi
+
+if [ "$SKIP_PROD" -eq 0 ]; then
+  log_step "6. Deploying closure diff and git bundle to production (${PROD_TARGET})"
+  if ! ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" true >/dev/null 2>&1; then
+    echo "ERROR: Cannot reach production host ${PROD_TARGET} via SSH." >&2
+    exit 1
+  fi
+
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "nix-store -qR /run/current-system" | tr -d '\r' > "$LOCAL_PROD_CLOSURE"
+
+  PROD_CLOSURE_FOR_BUILDER=""
+  case "$BUILDER_MODE" in
+    vmware)
+      PROD_CLOSURE_FOR_BUILDER="${BUILDER_WORK}/prod-closure.txt"
+      scp "${VM_SSH_OPTS[@]}" "$LOCAL_PROD_CLOSURE" "${VM_TARGET}:${PROD_CLOSURE_FOR_BUILDER}"
+      ;;
+    wsl-nix)
+      PROD_CLOSURE_FOR_BUILDER="$(wsl -e wslpath -a "$LOCAL_PROD_CLOSURE" | tr -d '\r')"
+      ;;
+    local-nix)
+      PROD_CLOSURE_FOR_BUILDER="$LOCAL_PROD_CLOSURE"
+      ;;
+  esac
+
+  run_builder_stdin <<EOF
+set -euo pipefail
+WORK='${BUILDER_WORK}'
+TOPLEVEL='${TOPLEVEL_PATH}'
+PROD_LIST='${PROD_CLOSURE_FOR_BUILDER}'
+
+tr -d '\r' < "\$PROD_LIST" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "\$WORK/prod.sorted"
+nix-store -qR "\$TOPLEVEL" | tr -d '\r' | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "\$WORK/target.sorted"
+comm -23 "\$WORK/target.sorted" "\$WORK/prod.sorted" > "\$WORK/diff.paths"
+MISSING_COUNT=\$(wc -l < "\$WORK/diff.paths" | tr -d '[:space:]')
+printf '%s\n' "\$MISSING_COUNT" > "\$WORK/diff.count"
+echo "Missing store paths to transfer: \$MISSING_COUNT"
+if [ "\$MISSING_COUNT" -gt 0 ]; then
+  tr '\n' '\0' < "\$WORK/diff.paths" | xargs -0 nix-store --export | gzip -1 > "\$WORK/closure-diff.nar.gz"
+else
+  : > "\$WORK/closure-diff.nar.gz"
+fi
+EOF
+
+  MISSING_COUNT="$(run_builder_cmd "cat '${BUILDER_WORK}/diff.count'" | tr -d '\r')"
+  echo "    Missing store paths: ${MISSING_COUNT}"
+
+  if [ "$MISSING_COUNT" -gt 0 ]; then
+    case "$BUILDER_MODE" in
+      vmware)
+        scp "${VM_SSH_OPTS[@]}" "${VM_TARGET}:${BUILDER_WORK}/closure-diff.nar.gz" "$LOCAL_CLOSURE_GZ"
+        ;;
+      wsl-nix)
+        WSL_DST="$(wsl -e wslpath -a "$LOCAL_CLOSURE_GZ" | tr -d '\r')"
+        wsl -e cp -f "${BUILDER_WORK}/closure-diff.nar.gz" "$WSL_DST"
+        ;;
+      local-nix)
+        cp -f "${BUILDER_WORK}/closure-diff.nar.gz" "$LOCAL_CLOSURE_GZ"
+        ;;
+    esac
+  else
+    : > "$LOCAL_CLOSURE_GZ"
+  fi
+
+  PROD_DIR_CREATED=1
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "mkdir -p '$PROD_TMP' && chmod 0700 '$PROD_TMP'"
+  scp "${PROD_SSH_OPTS[@]}" "$LOCAL_BUNDLE" "${PROD_TARGET}:${PROD_TMP}/repo.bundle"
+  if [ "$MISSING_COUNT" -gt 0 ]; then
+    scp "${PROD_SSH_OPTS[@]}" "$LOCAL_CLOSURE_GZ" "${PROD_TARGET}:${PROD_TMP}/closure-diff.nar.gz"
+  fi
+
+  cat > "$LOCAL_APPLY_SH" <<EOF
+set -euo pipefail
+PROD_TMP='${PROD_TMP}'
+PROD_REPO='${PROD_REPO}'
+TOPLEVEL='${TOPLEVEL_PATH}'
+MISSING_COUNT='${MISSING_COUNT}'
+
+LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
+NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
+if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
+  echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
+  echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
+  echo "ERROR: One-time migration command:" >&2
+  echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0770 -o ${PROD_USER} -g ${PROD_USER} /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
+  exit 2
+fi
+
+if [ "\$MISSING_COUNT" -gt 0 ]; then
+  echo "Importing \$MISSING_COUNT Nix store path(s)..."
+  gzip -dc "\$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
+fi
+
+if [ -d "\$PROD_REPO/.git" ]; then
+  DIRTY=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" status --porcelain -uno)
+  if [ -n "\$DIRTY" ]; then
+    echo "ERROR: Production repo \$PROD_REPO has uncommitted tracked changes:" >&2
+    echo "\$DIRTY" >&2
+    exit 1
+  fi
+  echo "Fast-forwarding \$PROD_REPO from bundle..."
+  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" fetch "\$PROD_TMP/repo.bundle" HEAD
+  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" merge --ff-only FETCH_HEAD
+fi
+
+echo "Activating \$TOPLEVEL..."
+nix-env -p /nix/var/nix/profiles/system --set "\$TOPLEVEL"
+"\$TOPLEVEL/bin/switch-to-configuration" switch
+EOF
+  scp "${PROD_SSH_OPTS[@]}" "$LOCAL_APPLY_SH" "${PROD_TARGET}:${PROD_TMP}/apply.sh"
+
+  if [ -n "$SUDO_PASSWORD_FILE" ]; then
+    head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash '${PROD_TMP}/apply.sh'"
+  else
+    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash '${PROD_TMP}/apply.sh'"
+  fi
+
+  log_step "7. Running HarborDesk healthchecks on production"
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "bash -s" <<'EOF'
+set -euo pipefail
+for path in "/" "/healthz" "/readyz" "/api/harbordesk/status"; do
+  ok=0
+  for _ in 1 2 3 4 5 6; do
+    if curl -fsS --max-time 5 "http://127.0.0.1:80${path}" >/dev/null; then
+      echo "OK: ${path}"
+      ok=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$ok" -ne 1 ]; then
+    echo "ERROR: Healthcheck failed for ${path}" >&2
+    exit 1
+  fi
+done
+EOF
+fi
+
+printf '\nDeployment completed successfully (%s, builder=%s).\n' "$SHORT_COMMIT" "$BUILDER_MODE"

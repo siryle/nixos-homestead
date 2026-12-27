@@ -2,13 +2,16 @@ package workspace
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"harbordesk/internal/syshelper"
 	_ "modernc.org/sqlite"
 )
 
@@ -238,4 +241,155 @@ func TestWorkspaceBackupAndRestore(t *testing.T) {
 func quoteJSON(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	return `"` + r.Replace(s) + `"`
+}
+
+func TestWorkspaceBackupWithSyshelperBundle(t *testing.T) {
+	// Prepare syshelper state directory and export bundle.
+	srcState := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(srcState, "samba"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	wantStorage := `{"version":1,"mounts":[{"id":"m1","name":"pool"}]}`
+	wantSMB := "[global]\n\tworkgroup = WORKGROUP\n"
+	if err := os.WriteFile(filepath.Join(srcState, syshelper.StorageStateRel), []byte(wantStorage), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcState, syshelper.ManagedSMBConfRel), []byte(wantSMB), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bundle, bundleBytes, err := syshelper.ExportBackupBundle(srcState)
+	if err != nil {
+		t.Fatalf("ExportBackupBundle: %v", err)
+	}
+	if bundle.Format != syshelper.SyshelperBackupFormat {
+		t.Fatalf("unexpected format: %q", bundle.Format)
+	}
+
+	// Reject traversal & oversized bundles on import.
+	traversalJSON := []byte(`{"format":"harbordesk/syshelper-backup-v1","files":{"../evil.txt":"boom"}}`)
+	if err := syshelper.ImportBackupBundle(t.TempDir(), traversalJSON); err == nil {
+		t.Fatal("expected traversal bundle to be rejected")
+	}
+	oversized := make([]byte, syshelper.MaxBackupBundleBytes+1)
+	if err := syshelper.ImportBackupBundle(t.TempDir(), oversized); err == nil {
+		t.Fatal("expected oversized bundle to be rejected")
+	}
+
+	// Prepare workspace source and create backup with syshelper bundle.
+	srcRoot := t.TempDir()
+	srcStacks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcRoot, "secret.key"), []byte("0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(srcRoot, "harbordesk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)`,
+		`INSERT INTO users (username) VALUES ('admin')`,
+		`CREATE TABLE workspace_documents (name TEXT PRIMARY KEY, content BLOB)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	archive := filepath.Join(t.TempDir(), "with-helper.zip")
+	if err := CreateBackupWithOptions(context.Background(), db, srcRoot, srcStacks, archive, BackupOptions{
+		SyshelperBundle: bundleBytes,
+	}); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	// Verify manifest fields.
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest Manifest
+	foundManifest := false
+	for _, f := range zr.File {
+		if f.Name == "manifest.json" {
+			rc, err := f.Open()
+			if err != nil {
+				zr.Close()
+				t.Fatal(err)
+			}
+			err = json.NewDecoder(rc).Decode(&manifest)
+			rc.Close()
+			if err != nil {
+				zr.Close()
+				t.Fatal(err)
+			}
+			foundManifest = true
+		}
+	}
+	zr.Close()
+	if !foundManifest || manifest.SchemaVersion != 1 || !manifest.SyshelperIncluded {
+		t.Fatalf("unexpected manifest: found=%v %+v", foundManifest, manifest)
+	}
+
+	// Read companion bundle from archive.
+	gotBundle, err := ReadSyshelperBundle(archive)
+	if err != nil {
+		t.Fatalf("ReadSyshelperBundle: %v", err)
+	}
+	if len(gotBundle) == 0 {
+		t.Fatal("expected non-empty syshelper bundle")
+	}
+
+	// Restore workspace and verify syshelper-state.json is NOT leaked into data root.
+	dstRoot := t.TempDir()
+	dstStacks := t.TempDir()
+	if err := RestoreBackup(dstRoot, dstStacks, archive); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstRoot, SyshelperBundleEntry)); !os.IsNotExist(err) {
+		t.Fatalf("%s should not be copied into live data root", SyshelperBundleEntry)
+	}
+
+	// Import companion bundle into a destination state dir that already has older files -> .bak created.
+	dstState := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dstState, "samba"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstState, syshelper.StorageStateRel), []byte(`{"version":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstState, syshelper.ManagedSMBConfRel), []byte("[global]\n\tworkgroup = OLD\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syshelper.ImportBackupBundle(dstState, gotBundle); err != nil {
+		t.Fatalf("ImportBackupBundle: %v", err)
+	}
+	gotStorage, err := os.ReadFile(filepath.Join(dstState, syshelper.StorageStateRel))
+	if err != nil {
+		t.Fatalf("read restored storage.json: %v", err)
+	}
+	var gotCompact, wantCompact bytes.Buffer
+	if err := json.Compact(&gotCompact, gotStorage); err != nil {
+		t.Fatalf("restored storage.json invalid JSON: %v", err)
+	}
+	if err := json.Compact(&wantCompact, []byte(wantStorage)); err != nil {
+		t.Fatalf("wantStorage invalid JSON: %v", err)
+	}
+	if !bytes.Equal(gotCompact.Bytes(), wantCompact.Bytes()) {
+		t.Fatalf("restored storage.json mismatch: got %q want %q", gotCompact.String(), wantCompact.String())
+	}
+	gotStorageBak, err := os.ReadFile(filepath.Join(dstState, syshelper.StorageStateRel+".bak"))
+	if err != nil || string(gotStorageBak) != `{"version":0}` {
+		t.Fatalf("storage.json.bak mismatch: %q %v", gotStorageBak, err)
+	}
+	gotSMB, err := os.ReadFile(filepath.Join(dstState, syshelper.ManagedSMBConfRel))
+	if err != nil || string(gotSMB) != wantSMB {
+		t.Fatalf("restored smb.conf mismatch: %q %v", gotSMB, err)
+	}
+	gotSMBBak, err := os.ReadFile(filepath.Join(dstState, syshelper.ManagedSMBBakRel))
+	if err != nil || string(gotSMBBak) != "[global]\n\tworkgroup = OLD\n" {
+		t.Fatalf("smb.conf.bak mismatch: %q %v", gotSMBBak, err)
+	}
 }

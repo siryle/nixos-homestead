@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Save,
   Send,
+  Trash2,
   Webhook,
 } from 'lucide-react';
 import { request } from '../api';
@@ -82,6 +83,7 @@ export interface NotificationHistoryEntry {
   body?: string;
   dedupKey?: string;
   test?: boolean;
+  resolved?: boolean;
   results?: NotificationDeliveryResult[];
 }
 
@@ -92,8 +94,20 @@ interface NotificationHistoryRow {
   title: string;
   channel: string;
   ok: boolean | null;
+  resolved?: boolean;
   at: string;
   error?: string;
+}
+
+const VALID_CHANNELS: readonly NotificationChannelId[] = [
+  'webhook',
+  'ntfy',
+  'telegram',
+  'smtp',
+];
+
+function isNotificationChannelId(ch: string): ch is NotificationChannelId {
+  return (VALID_CHANNELS as readonly string[]).includes(ch);
 }
 
 interface SecretDrafts {
@@ -209,6 +223,7 @@ function flattenHistory(
         title: entry.title,
         channel: '—',
         ok: null,
+        resolved: Boolean(entry.resolved),
         at: entry.at,
       });
       return;
@@ -221,6 +236,7 @@ function flattenHistory(
         title: entry.title,
         channel: r.channel,
         ok: Boolean(r.ok),
+        resolved: Boolean(entry.resolved),
         at: entry.at,
         error: r.error,
       });
@@ -356,30 +372,79 @@ export function NotificationsPanel({
     telegram: false,
     smtp: false,
   });
+  const [filterEvent, setFilterEvent] = useState('');
+  const [filterSeverity, setFilterSeverity] = useState('');
+  const [filterChannel, setFilterChannel] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   const dirtyRef = useRef(false);
+  const hasInitializedOpenRef = useRef(false);
+  const filterMountedRef = useRef(false);
   const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
     setDirty(true);
   }, []);
 
-  const loadHistory = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const res = await request<
-        NotificationHistoryEntry[] | { items?: NotificationHistoryEntry[] }
-      >('/api/harbordesk/notifications/history', { signal });
-      if (!signal?.aborted) {
-        setHistory(flattenHistory(res));
-        setHistoryError('');
+  const loadHistory = useCallback(
+    async (
+      signal?: AbortSignal,
+      overrides?: {
+        event?: string;
+        severity?: string;
+        channel?: string;
+        status?: string;
+        q?: string;
+      },
+    ) => {
+      const ev = overrides?.event ?? filterEvent;
+      const sev = overrides?.severity ?? filterSeverity;
+      const ch = overrides?.channel ?? filterChannel;
+      const st = overrides?.status ?? filterStatus;
+      const q = (overrides?.q ?? filterQuery).trim();
+      const params = new URLSearchParams();
+      if (ev) params.set('event', ev);
+      if (sev) params.set('severity', sev);
+      if (ch) params.set('channel', ch);
+      if (st) params.set('status', st);
+      if (q) params.set('q', q);
+      const qs = params.toString();
+      const url = qs
+        ? `/api/harbordesk/notifications/history?${qs}`
+        : '/api/harbordesk/notifications/history';
+      try {
+        const res = await request<
+          NotificationHistoryEntry[] | { items?: NotificationHistoryEntry[] }
+        >(url, { signal });
+        if (!signal?.aborted) {
+          setHistory(flattenHistory(res));
+          setHistoryError('');
+        }
+      } catch (e) {
+        if (!signal?.aborted) {
+          setHistoryError((e as Error).message);
+        }
       }
-    } catch (e) {
-      if (!signal?.aborted) {
-        setHistoryError((e as Error).message);
-      }
-    }
-  }, []);
+    },
+    [filterEvent, filterSeverity, filterChannel, filterStatus, filterQuery],
+  );
+
+  const loadHistoryRef = useRef(loadHistory);
+  loadHistoryRef.current = loadHistory;
 
   const loadAll = useCallback(
     async (opts?: { force?: boolean; signal?: AbortSignal }) => {
@@ -393,10 +458,27 @@ export function NotificationsPanel({
         );
         if (!opts?.signal?.aborted) {
           if (opts?.force || !dirtyRef.current) {
-            setDraft(normalizeSettings(raw));
+            const normalized = normalizeSettings(raw);
+            setDraft(normalized);
             setSecrets(EMPTY_SECRETS);
             dirtyRef.current = false;
             setDirty(false);
+            if (!hasInitializedOpenRef.current) {
+              hasInitializedOpenRef.current = true;
+              const anyEnabled =
+                normalized.webhook.enabled ||
+                normalized.ntfy.enabled ||
+                normalized.telegram.enabled ||
+                normalized.smtp.enabled;
+              if (anyEnabled) {
+                setOpenChannels({
+                  webhook: normalized.webhook.enabled,
+                  ntfy: normalized.ntfy.enabled,
+                  telegram: normalized.telegram.enabled,
+                  smtp: normalized.smtp.enabled,
+                });
+              }
+            }
           }
           setLoadError('');
         }
@@ -409,9 +491,9 @@ export function NotificationsPanel({
           setLoading(false);
         }
       }
-      await loadHistory(opts?.signal);
+      await loadHistoryRef.current(opts?.signal);
     },
-    [loadHistory],
+    [],
   );
 
   useEffect(() => {
@@ -419,6 +501,41 @@ export function NotificationsPanel({
     void loadAll({ force: true, signal: controller.signal });
     return () => controller.abort();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!filterMountedRef.current) {
+      filterMountedRef.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void loadHistory(controller.signal);
+    }, filterQuery ? 200 : 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [filterEvent, filterSeverity, filterChannel, filterStatus, filterQuery, loadHistory]);
+
+  async function handleClearHistory() {
+    if (clearingHistory) return;
+    setClearingHistory(true);
+    setHistoryError('');
+    try {
+      await request('/api/harbordesk/notifications/history', {
+        method: 'DELETE',
+      });
+      setConfirmClear(false);
+      onToast('已清空告警记录');
+      await loadHistory();
+    } catch (e) {
+      const msg = (e as Error).message;
+      setHistoryError(msg);
+      onToast(`清空失败：${msg}`);
+    } finally {
+      setClearingHistory(false);
+    }
+  }
 
   const busy = saving || testingChannel !== null;
 
@@ -1119,14 +1236,103 @@ export function NotificationsPanel({
       <section className="rounded-[14px] hd-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
           <h2 className="text-sm font-semibold m-0">最近告警记录</h2>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void loadHistory()}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 ${buttonClass}`}
+          <div className="flex flex-wrap items-center gap-2">
+            {confirmClear ? (
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[11px] text-[var(--danger)]">确认清空全部记录？</span>
+                <button
+                  type="button"
+                  disabled={clearingHistory}
+                  onClick={() => void handleClearHistory()}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[10px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-xs font-medium cursor-pointer disabled:opacity-40"
+                >
+                  {clearingHistory ? '清空中…' : '确认清空'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingHistory}
+                  onClick={() => setConfirmClear(false)}
+                  className={`h-7 px-2.5 ${buttonClass}`}
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || clearingHistory}
+                onClick={() => setConfirmClear(true)}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 ${buttonClass}`}
+              >
+                <Trash2 className="w-3 h-3" /> 清空记录
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void loadHistory()}
+              className={`inline-flex items-center gap-1.5 h-7 px-2.5 ${buttonClass}`}
+            >
+              <RefreshCw className="w-3 h-3" /> 刷新记录
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-[var(--border)] bg-[var(--surface-2)]/35">
+          <select
+            aria-label="按事件筛选"
+            value={filterEvent}
+            onChange={(e) => setFilterEvent(e.target.value)}
+            className={`${fieldClass} h-8 w-auto min-w-[116px]`}
           >
-            <RefreshCw className="w-3 h-3" /> 刷新记录
-          </button>
+            <option value="">全部事件</option>
+            {EVENT_ITEMS.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="按级别筛选"
+            value={filterSeverity}
+            onChange={(e) => setFilterSeverity(e.target.value)}
+            className={`${fieldClass} h-8 w-auto min-w-[96px]`}
+          >
+            <option value="">全部级别</option>
+            <option value="info">通知</option>
+            <option value="warning">警告</option>
+            <option value="critical">严重</option>
+          </select>
+          <select
+            aria-label="按通道筛选"
+            value={filterChannel}
+            onChange={(e) => setFilterChannel(e.target.value)}
+            className={`${fieldClass} h-8 w-auto min-w-[100px]`}
+          >
+            <option value="">全部通道</option>
+            {VALID_CHANNELS.map((ch) => (
+              <option key={ch} value={ch}>
+                {ch}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="按状态筛选"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            className={`${fieldClass} h-8 w-auto min-w-[96px]`}
+          >
+            <option value="">全部状态</option>
+            <option value="ok">成功</option>
+            <option value="failed">失败</option>
+          </select>
+          <input
+            type="search"
+            aria-label="搜索告警记录"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="搜索标题 / 错误…"
+            className={`${fieldClass} h-8 flex-1 min-w-[160px]`}
+          />
         </div>
         {historyError && (
           <p role="alert" className="px-5 py-2.5 m-0 text-[var(--danger)]">
@@ -1143,37 +1349,65 @@ export function NotificationsPanel({
                 <th className="text-left px-3 py-2 font-medium whitespace-nowrap">通道</th>
                 <th className="text-left px-3 py-2 font-medium whitespace-nowrap">状态</th>
                 <th className="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
-                <th className="text-left px-4 py-2 font-medium whitespace-nowrap">错误详情</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">错误详情</th>
+                <th className="text-right px-4 py-2 font-medium whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {history.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-6 text-center text-[var(--fg-3)]">
+                  <td colSpan={8} className="px-4 py-6 text-center text-[var(--fg-3)]">
                     暂无告警发送记录
                   </td>
                 </tr>
               ) : (
-                history.map((row) => (
-                  <tr key={row.key}>
-                    <td className="px-4 py-2 font-mono-num whitespace-nowrap">{row.event}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{severityBadge(row.severity)}</td>
-                    <td className="px-3 py-2 max-w-[220px] truncate" title={row.title}>
-                      {row.title}
-                    </td>
-                    <td className="px-3 py-2 font-mono-num whitespace-nowrap">{row.channel}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{statusBadge(row.ok)}</td>
-                    <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
-                      {formatTime(row.at)}
-                    </td>
-                    <td
-                      className="px-4 py-2 text-[var(--danger)] max-w-[240px] truncate"
-                      title={row.error || ''}
-                    >
-                      {row.error || '—'}
-                    </td>
-                  </tr>
-                ))
+                history.map((row) => {
+                  const canRetry =
+                    row.ok === false && isNotificationChannelId(row.channel);
+                  return (
+                    <tr key={row.key}>
+                      <td className="px-4 py-2 font-mono-num whitespace-nowrap">{row.event}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{severityBadge(row.severity)}</td>
+                      <td className="px-3 py-2 max-w-[220px] truncate" title={row.title}>
+                        {row.title}
+                      </td>
+                      <td className="px-3 py-2 font-mono-num whitespace-nowrap">{row.channel}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {statusBadge(row.ok)}
+                          {row.resolved && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
+                              已恢复
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
+                        {formatTime(row.at)}
+                      </td>
+                      <td
+                        className="px-3 py-2 text-[var(--danger)] max-w-[240px] truncate"
+                        title={row.error || ''}
+                      >
+                        {row.error || '—'}
+                      </td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        {canRetry ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleTest(row.channel as NotificationChannelId)}
+                            className={`h-7 px-2.5 text-[11px] ${buttonClass}`}
+                          >
+                            {testingChannel === row.channel ? '重试中…' : '重试测试'}
+                          </button>
+                        ) : (
+                          <span className="text-[var(--fg-3)]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

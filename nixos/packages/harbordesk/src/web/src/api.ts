@@ -43,8 +43,9 @@ export function fetchHardware(): Promise<HardwareInfo> {
 }
 
 export function fetchSystemInfo(): Promise<{
+  name?: string;
   needsSetup: boolean;
-  ffmpegAvailable: boolean;
+  ffmpegAvailable?: boolean;
 }> {
   return request('/api/system/info');
 }

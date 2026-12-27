@@ -27,16 +27,20 @@ import (
 	"sync"
 	"time"
 
+	fsstore "harbordesk/internal/fileshelf/store"
 	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
 
 const (
-	maxNotificationHistory = 200
-	defaultTempThresholdC  = 55
-	defaultDiskFreePct     = 10
-	defaultCooldownMinutes = 360
-	notificationTimeout    = 10 * time.Second
+	maxNotificationHistory  = 200
+	defaultTempThresholdC   = 55
+	defaultDiskFreePct      = 10
+	defaultCooldownMinutes  = 360
+	notificationTimeout     = 10 * time.Second
+	maxAlertQueueFileBytes  = 64 * 1024
+	maxAlertQueueRetries    = 5
+	engineAlertQueueCap     = 64
 )
 
 type notificationEvents struct {
@@ -208,8 +212,17 @@ type NotificationHistoryEntry struct {
 	Title    string                      `json:"title"`
 	Body     string                      `json:"body,omitempty"`
 	DedupKey string                      `json:"dedupKey,omitempty"`
+	Resolved bool                        `json:"resolved,omitempty"`
 	Test     bool                        `json:"test,omitempty"`
 	Results  []NotificationChannelResult `json:"results"`
+}
+
+type activeAlertState struct {
+	Event     string    `json:"event"`
+	Severity  string    `json:"severity"`
+	Title     string    `json:"title"`
+	DedupKey  string    `json:"dedupKey"`
+	StartedAt time.Time `json:"startedAt"`
 }
 
 type alertPayload struct {
@@ -230,17 +243,143 @@ type queuedAlertFile struct {
 	DedupKey string `json:"dedupKey"`
 }
 
+type queuedEngineAlert struct {
+	event    string
+	severity string
+	dedupKey string
+	title    string
+	body     string
+	resolve  bool
+}
+
 type notificationManager struct {
-	mu          sync.Mutex
-	settingsDoc *workspace.Document
-	historyDoc  *workspace.Document
-	settings    notificationSettingsStored
-	history     []NotificationHistoryEntry
-	cooldowns   map[string]time.Time
-	httpClient  *http.Client
-	host        string
-	dataDir     string
-	nowFn       func() time.Time
+	mu           sync.Mutex
+	settingsDoc  *workspace.Document
+	historyDoc   *workspace.Document
+	cooldownsDoc *workspace.Document
+	activeDoc    *workspace.Document
+	settings     notificationSettingsStored
+	history      []NotificationHistoryEntry
+	cooldowns    map[string]time.Time
+	activeAlerts map[string]activeAlertState
+	httpClient   *http.Client
+	host         string
+	dataDir      string
+	nowFn        func() time.Time
+	alertCh      chan queuedEngineAlert
+	stopCh       chan struct{}
+	workerWG     sync.WaitGroup
+	startOnce    sync.Once
+	closeOnce    sync.Once
+}
+
+func isBlockedNotificationIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// Block unspecified / "this host" (0.0.0.0/8) and link-local / cloud metadata (169.254.0.0/16).
+		// RFC1918 and loopback remain allowed for self-hosted homelab ntfy/webhooks.
+		return ip4[0] == 0 || (ip4[0] == 169 && ip4[1] == 254)
+	}
+	return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+func notificationSafeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	if parsed := net.ParseIP(strings.Trim(host, "[]")); parsed != nil {
+		ips = []net.IP{parsed}
+	} else {
+		resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range resolved {
+			ips = append(ips, r.IP)
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("无法解析目标主机地址")
+	}
+	for _, ip := range ips {
+		if isBlockedNotificationIP(ip) {
+			return nil, fmt.Errorf("拒绝连接受限地址 %s", ip.String())
+		}
+	}
+	dialer := &net.Dialer{Timeout: notificationTimeout}
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func newNotificationHTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           notificationSafeDialContext,
+		TLSHandshakeTimeout:   notificationTimeout,
+		ResponseHeaderTimeout: notificationTimeout,
+	}
+	return &http.Client{
+		Timeout:   notificationTimeout,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func encryptNotificationSecrets(st notificationSettingsStored) (notificationSettingsStored, error) {
+	out := st
+	var err error
+	if out.Webhook.Secret != "" {
+		if out.Webhook.Secret, err = fsstore.ProtectConfigJSON(out.Webhook.Secret); err != nil {
+			return st, err
+		}
+	}
+	if out.Ntfy.Token != "" {
+		if out.Ntfy.Token, err = fsstore.ProtectConfigJSON(out.Ntfy.Token); err != nil {
+			return st, err
+		}
+	}
+	if out.Telegram.BotToken != "" {
+		if out.Telegram.BotToken, err = fsstore.ProtectConfigJSON(out.Telegram.BotToken); err != nil {
+			return st, err
+		}
+	}
+	if out.SMTP.Password != "" {
+		if out.SMTP.Password, err = fsstore.ProtectConfigJSON(out.SMTP.Password); err != nil {
+			return st, err
+		}
+	}
+	return out, nil
+}
+
+func decryptNotificationSecrets(st *notificationSettingsStored) {
+	decrypt := func(field, val string) string {
+		if val == "" {
+			return ""
+		}
+		plain, err := fsstore.UnprotectConfigJSON(val)
+		if err != nil {
+			log.Printf("[notifications] warning: failed to decrypt %s: %v", field, err)
+			return ""
+		}
+		return plain
+	}
+	st.Webhook.Secret = decrypt("webhook.secret", st.Webhook.Secret)
+	st.Ntfy.Token = decrypt("ntfy.token", st.Ntfy.Token)
+	st.Telegram.BotToken = decrypt("telegram.botToken", st.Telegram.BotToken)
+	st.SMTP.Password = decrypt("smtp.password", st.SMTP.Password)
 }
 
 func defaultNotificationSettings() notificationSettingsStored {
@@ -258,20 +397,33 @@ func defaultNotificationSettings() notificationSettingsStored {
 }
 
 func newNotificationManager(settingsDoc, historyDoc *workspace.Document, dataDir string) (*notificationManager, error) {
+	return newNotificationManagerWithCooldowns(settingsDoc, historyDoc, nil, dataDir)
+}
+
+func newNotificationManagerWithCooldowns(settingsDoc, historyDoc, cooldownsDoc *workspace.Document, dataDir string) (*notificationManager, error) {
+	return newNotificationManagerWithState(settingsDoc, historyDoc, cooldownsDoc, nil, dataDir)
+}
+
+func newNotificationManagerWithState(settingsDoc, historyDoc, cooldownsDoc, activeDoc *workspace.Document, dataDir string) (*notificationManager, error) {
 	hostname, _ := os.Hostname()
 	if hostname == "" {
 		hostname = "harbordesk"
 	}
 	nm := &notificationManager{
-		settingsDoc: settingsDoc,
-		historyDoc:  historyDoc,
-		settings:    defaultNotificationSettings(),
-		history:     []NotificationHistoryEntry{},
-		cooldowns:   map[string]time.Time{},
-		httpClient:  &http.Client{Timeout: notificationTimeout},
-		host:        hostname,
-		dataDir:     dataDir,
-		nowFn:       time.Now,
+		settingsDoc:  settingsDoc,
+		historyDoc:   historyDoc,
+		cooldownsDoc: cooldownsDoc,
+		activeDoc:    activeDoc,
+		settings:     defaultNotificationSettings(),
+		history:      []NotificationHistoryEntry{},
+		cooldowns:    map[string]time.Time{},
+		activeAlerts: map[string]activeAlertState{},
+		httpClient:   newNotificationHTTPClient(),
+		host:         hostname,
+		dataDir:      dataDir,
+		nowFn:        time.Now,
+		alertCh:      make(chan queuedEngineAlert, engineAlertQueueCap),
+		stopCh:       make(chan struct{}),
 	}
 	if settingsDoc != nil {
 		if data, err := settingsDoc.Load(); err == nil && len(data) > 0 {
@@ -285,6 +437,7 @@ func newNotificationManager(settingsDoc, historyDoc *workspace.Document, dataDir
 					loaded.Events = defaultNotificationEvents()
 				}
 			}
+			decryptNotificationSecrets(&loaded)
 			if loaded.TempThresholdC < 30 || loaded.TempThresholdC > 95 {
 				loaded.TempThresholdC = defaultTempThresholdC
 			}
@@ -305,7 +458,9 @@ func newNotificationManager(settingsDoc, historyDoc *workspace.Document, dataDir
 	if historyDoc != nil {
 		if data, err := historyDoc.Load(); err == nil && len(data) > 0 {
 			var items []NotificationHistoryEntry
-			if err := json.Unmarshal(data, &items); err == nil {
+			if err := json.Unmarshal(data, &items); err != nil {
+				log.Printf("[notifications] warning: failed to parse notifications_history: %v", err)
+			} else {
 				if len(items) > maxNotificationHistory {
 					items = items[:maxNotificationHistory]
 				}
@@ -315,7 +470,69 @@ func newNotificationManager(settingsDoc, historyDoc *workspace.Document, dataDir
 			return nil, err
 		}
 	}
+	if cooldownsDoc != nil {
+		if data, err := cooldownsDoc.Load(); err == nil && len(data) > 0 {
+			var stored map[string]time.Time
+			if err := json.Unmarshal(data, &stored); err != nil {
+				log.Printf("[notifications] warning: failed to parse notifications_cooldowns: %v", err)
+			} else if stored != nil {
+				nm.cooldowns = stored
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if activeDoc != nil {
+		if data, err := activeDoc.Load(); err == nil && len(data) > 0 {
+			var stored map[string]activeAlertState
+			if err := json.Unmarshal(data, &stored); err != nil {
+				log.Printf("[notifications] warning: failed to parse notifications_active: %v", err)
+			} else if stored != nil {
+				nm.activeAlerts = stored
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	return nm, nil
+}
+
+func (nm *notificationManager) startWorker() {
+	if nm == nil {
+		return
+	}
+	nm.startOnce.Do(func() {
+		nm.workerWG.Add(1)
+		go func() {
+			defer nm.workerWG.Done()
+			for {
+				select {
+				case <-nm.stopCh:
+					return
+				case ev := <-nm.alertCh:
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					if ev.resolve {
+						nm.resolveEngineAlert(ctx, ev.event, ev.dedupKey, ev.body)
+					} else {
+						nm.dispatchAlert(ctx, ev.event, ev.severity, ev.dedupKey, ev.title, ev.body, "")
+					}
+					cancel()
+				}
+			}
+		}()
+	})
+}
+
+func (nm *notificationManager) Close() {
+	if nm == nil {
+		return
+	}
+	nm.closeOnce.Do(func() {
+		if nm.stopCh != nil {
+			close(nm.stopCh)
+		}
+		nm.workerWG.Wait()
+	})
 }
 
 func (s *Server) initNotifications() error {
@@ -327,10 +544,19 @@ func (s *Server) initNotifications() error {
 	if err != nil {
 		return err
 	}
-	nm, err := newNotificationManager(settingsDoc, historyDoc, s.cfg.DataDir)
+	cooldownsDoc, err := workspace.NewDocument(s.fsDB.SQL, "notifications_cooldowns", "")
 	if err != nil {
 		return err
 	}
+	activeDoc, err := workspace.NewDocument(s.fsDB.SQL, "notifications_active", "")
+	if err != nil {
+		return err
+	}
+	nm, err := newNotificationManagerWithState(settingsDoc, historyDoc, cooldownsDoc, activeDoc, s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	nm.startWorker()
 	s.notifications = nm
 	return nil
 }
@@ -622,7 +848,13 @@ func (s *Server) notificationSettingsHandler(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		data, err := json.Marshal(next)
+		toSave, err := encryptNotificationSecrets(next)
+		if err != nil {
+			nm.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "加密通知凭据失败：" + err.Error()})
+			return
+		}
+		data, err := json.Marshal(toSave)
 		if err != nil {
 			nm.mu.Unlock()
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -683,23 +915,176 @@ func (s *Server) notificationTestHandler(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+type historyFilter struct {
+	event    string
+	severity string
+	channel  string
+	status   string
+	q        string
+}
+
+func parseHistoryFilter(r *http.Request) (historyFilter, error) {
+	q := r.URL.Query()
+	f := historyFilter{
+		event:    strings.TrimSpace(q.Get("event")),
+		severity: strings.TrimSpace(q.Get("severity")),
+		channel:  strings.TrimSpace(q.Get("channel")),
+		status:   strings.ToLower(strings.TrimSpace(q.Get("status"))),
+		q:        strings.ToLower(strings.TrimSpace(q.Get("q"))),
+	}
+	if f.status != "" && f.status != "ok" && f.status != "fail" && f.status != "none" {
+		return f, errors.New("status 参数仅支持 ok、fail 或 none")
+	}
+	return f, nil
+}
+
+func (f historyFilter) hasAny() bool {
+	return f.event != "" || f.severity != "" || f.channel != "" || f.status != "" || f.q != ""
+}
+
+func (f historyFilter) matches(entry NotificationHistoryEntry) bool {
+	if f.event != "" && !strings.EqualFold(entry.Event, f.event) {
+		return false
+	}
+	if f.severity != "" && !strings.EqualFold(entry.Severity, f.severity) {
+		return false
+	}
+	if f.channel != "" {
+		found := false
+		for _, res := range entry.Results {
+			if strings.EqualFold(res.Channel, f.channel) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if f.status != "" {
+		switch f.status {
+		case "none":
+			if len(entry.Results) != 0 {
+				return false
+			}
+		case "ok":
+			if len(entry.Results) == 0 {
+				return false
+			}
+			for _, res := range entry.Results {
+				if !res.OK {
+					return false
+				}
+			}
+		case "fail":
+			hasFail := false
+			for _, res := range entry.Results {
+				if !res.OK {
+					hasFail = true
+					break
+				}
+			}
+			if !hasFail {
+				return false
+			}
+		}
+	}
+	if f.q != "" {
+		matched := strings.Contains(strings.ToLower(entry.Title), f.q) ||
+			strings.Contains(strings.ToLower(entry.Event), f.q) ||
+			strings.Contains(strings.ToLower(entry.Body), f.q)
+		if !matched {
+			for _, res := range entry.Results {
+				if strings.Contains(strings.ToLower(res.Error), f.q) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) notificationHistoryHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
-		return
-	}
 	if s.notifications == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "通知服务尚未就绪"})
 		return
 	}
-	nm := s.notifications
+	switch r.Method {
+	case http.MethodGet:
+		filter, err := parseHistoryFilter(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		nm := s.notifications
+		nm.mu.Lock()
+		items := make([]NotificationHistoryEntry, 0, len(nm.history))
+		for _, entry := range nm.history {
+			if !filter.hasAny() || filter.matches(entry) {
+				items = append(items, entry)
+			}
+		}
+		nm.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodDelete:
+		if !managementOriginOK(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源清理通知历史"})
+			return
+		}
+		filter, err := parseHistoryFilter(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		removed, remaining, saveErr := s.notifications.clearHistory(filter)
+		if saveErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "清理通知历史失败：" + saveErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"removed":   removed,
+			"remaining": remaining,
+		})
+	default:
+		w.Header().Set("Allow", "GET, DELETE")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET 和 DELETE"})
+	}
+}
+
+func (nm *notificationManager) clearHistory(filter historyFilter) (removed, remaining int, err error) {
 	nm.mu.Lock()
-	items := make([]NotificationHistoryEntry, len(nm.history))
-	copy(items, nm.history)
-	nm.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	defer nm.mu.Unlock()
+	if !filter.hasAny() {
+		removed = len(nm.history)
+		nm.history = []NotificationHistoryEntry{}
+	} else {
+		kept := make([]NotificationHistoryEntry, 0, len(nm.history))
+		for _, entry := range nm.history {
+			if filter.matches(entry) {
+				removed++
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		nm.history = kept
+	}
+	remaining = len(nm.history)
+	if nm.historyDoc != nil {
+		data, mErr := json.Marshal(nm.history)
+		if mErr != nil {
+			return 0, remaining, mErr
+		}
+		if sErr := nm.historyDoc.Save(data); sErr != nil {
+			return 0, remaining, sErr
+		}
+	}
+	return removed, remaining, nil
 }
 
 func (nm *notificationManager) sendTest(ctx context.Context, channel string) ([]NotificationChannelResult, bool) {
@@ -778,11 +1163,71 @@ func (nm *notificationManager) isEventEnabledLocked(event string) bool {
 	}
 }
 
-// dispatchAlert checks enabled state & cooldown, sends to all enabled channels,
-// and records history. Returns true if dispatched (not disabled / not suppressed).
-func (nm *notificationManager) dispatchAlert(ctx context.Context, event, severity, dedupKey, title, body, at string) bool {
-	if nm == nil {
+func isRecoverableAlertEvent(event string) bool {
+	switch event {
+	case "smart", "temp", "diskSpace", "container":
+		return true
+	default:
 		return false
+	}
+}
+
+func formatAlertDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	totalMin := int(d.Minutes())
+	if totalMin < 1 {
+		return "不到 1 分钟"
+	}
+	days := totalMin / (24 * 60)
+	hours := (totalMin % (24 * 60)) / 60
+	mins := totalMin % 60
+	var parts []string
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%d 天", days))
+	}
+	if hours > 0 {
+		parts = append(parts, fmt.Sprintf("%d 小时", hours))
+	}
+	if mins > 0 {
+		parts = append(parts, fmt.Sprintf("%d 分钟", mins))
+	}
+	return strings.Join(parts, " ")
+}
+
+func (nm *notificationManager) persistCooldownsLocked() {
+	if nm.cooldownsDoc == nil {
+		return
+	}
+	if data, err := json.Marshal(nm.cooldowns); err == nil {
+		if saveErr := nm.cooldownsDoc.Save(data); saveErr != nil {
+			log.Printf("[notifications] save cooldowns failed: %v", saveErr)
+		}
+	}
+}
+
+func (nm *notificationManager) persistActiveAlertsLocked() {
+	if nm.activeDoc == nil {
+		return
+	}
+	if data, err := json.Marshal(nm.activeAlerts); err == nil {
+		if saveErr := nm.activeDoc.Save(data); saveErr != nil {
+			log.Printf("[notifications] save active alerts failed: %v", saveErr)
+		}
+	}
+}
+
+// dispatchAlert checks enabled state & cooldown, sends to all enabled channels,
+// records cooldown ONLY after at least one channel succeeds, and records history.
+func (nm *notificationManager) dispatchAlert(ctx context.Context, event, severity, dedupKey, title, body, at string) bool {
+	dispatched, anyOK, _ := nm.dispatchAlertDetailed(ctx, event, severity, dedupKey, title, body, at)
+	return dispatched && anyOK
+}
+
+func (nm *notificationManager) dispatchAlertDetailed(ctx context.Context, event, severity, dedupKey, title, body, at string) (dispatched, anyOK, suppressed bool) {
+	if nm == nil {
+		return false, false, true
 	}
 	event = strings.TrimSpace(event)
 	if event == "" {
@@ -810,27 +1255,18 @@ func (nm *notificationManager) dispatchAlert(ctx context.Context, event, severit
 	st := nm.settings
 	if !st.Enabled || !nm.isEventEnabledLocked(event) {
 		nm.mu.Unlock()
-		return false
+		return false, false, true
 	}
 	targets := enabledChannels(st)
 	if len(targets) == 0 {
 		nm.mu.Unlock()
-		return false
+		return false, false, true
 	}
 	cooldown := time.Duration(st.CooldownMinutes) * time.Minute
 	if cooldown > 0 {
 		if last, ok := nm.cooldowns[fullKey]; ok && now.Sub(last) < cooldown {
 			nm.mu.Unlock()
-			return false
-		}
-	}
-	nm.cooldowns[fullKey] = now
-	// Prune stale cooldown entries opportunistically.
-	if len(nm.cooldowns) > 1000 && cooldown > 0 {
-		for k, t := range nm.cooldowns {
-			if now.Sub(t) >= cooldown {
-				delete(nm.cooldowns, k)
-			}
+			return false, false, true
 		}
 	}
 	nm.mu.Unlock()
@@ -850,8 +1286,39 @@ func (nm *notificationManager) dispatchAlert(ctx context.Context, event, severit
 		if err != nil {
 			res.Error = err.Error()
 			log.Printf("[notifications] channel=%s event=%s delivery failed: %s", ch, event, err.Error())
+		} else {
+			anyOK = true
 		}
 		results = append(results, res)
+	}
+	if anyOK {
+		nm.mu.Lock()
+		if cooldown > 0 {
+			nm.cooldowns[fullKey] = now
+			for k, t := range nm.cooldowns {
+				if now.Sub(t) >= cooldown {
+					delete(nm.cooldowns, k)
+				}
+			}
+			nm.persistCooldownsLocked()
+		}
+		if isRecoverableAlertEvent(event) {
+			if existing, ok := nm.activeAlerts[fullKey]; ok {
+				existing.Severity = severity
+				existing.Title = title
+				nm.activeAlerts[fullKey] = existing
+			} else {
+				nm.activeAlerts[fullKey] = activeAlertState{
+					Event:     event,
+					Severity:  severity,
+					Title:     title,
+					DedupKey:  dedupKey,
+					StartedAt: now,
+				}
+			}
+			nm.persistActiveAlertsLocked()
+		}
+		nm.mu.Unlock()
 	}
 	nm.appendHistory(NotificationHistoryEntry{
 		ID:       newNotificationID(),
@@ -863,7 +1330,108 @@ func (nm *notificationManager) dispatchAlert(ctx context.Context, event, severit
 		DedupKey: dedupKey,
 		Results:  results,
 	})
+	return true, anyOK, false
+}
+
+// resolveAlert sends a recovery notification (severity=info, resolved=true) if the
+// given alert key is currently active, records it in history, and clears both the
+// active alert state and cooldown entry.
+func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey, summary string) bool {
+	if nm == nil {
+		return false
+	}
+	event = strings.TrimSpace(event)
+	dedupKey = strings.TrimSpace(dedupKey)
+	if event == "" || dedupKey == "" {
+		return false
+	}
+	fullKey := event + ":" + dedupKey
+
+	nm.mu.Lock()
+	active, ok := nm.activeAlerts[fullKey]
+	if !ok {
+		nm.mu.Unlock()
+		return false
+	}
+	st := nm.settings
+	if !st.Enabled || !nm.isEventEnabledLocked(event) {
+		nm.mu.Unlock()
+		return false
+	}
+	targets := enabledChannels(st)
+	if len(targets) == 0 {
+		nm.mu.Unlock()
+		return false
+	}
+	now := nm.nowFn().UTC()
+	duration := formatAlertDuration(now.Sub(active.StartedAt))
+	title := "已恢复：" + active.Title
+	body := fmt.Sprintf("持续 %s", duration)
+	if s := strings.TrimSpace(summary); s != "" {
+		body += "。" + s
+	}
+	at := now.Format(time.RFC3339)
+	delete(nm.activeAlerts, fullKey)
+	delete(nm.cooldowns, fullKey)
+	nm.persistActiveAlertsLocked()
+	nm.persistCooldownsLocked()
+	nm.mu.Unlock()
+
+	payload := alertPayload{
+		Event:    active.Event,
+		Severity: "info",
+		Title:    title,
+		Body:     body,
+		Host:     nm.host,
+		At:       at,
+	}
+	results := make([]NotificationChannelResult, 0, len(targets))
+	for _, ch := range targets {
+		err := nm.sendToChannel(ctx, st, ch, payload)
+		res := NotificationChannelResult{Channel: ch, OK: err == nil}
+		if err != nil {
+			res.Error = err.Error()
+			log.Printf("[notifications] recovery channel=%s event=%s delivery failed: %s", ch, active.Event, err.Error())
+		}
+		results = append(results, res)
+	}
+	nm.appendHistory(NotificationHistoryEntry{
+		ID:       newNotificationID(),
+		At:       at,
+		Event:    active.Event,
+		Severity: "info",
+		Title:    title,
+		Body:     body,
+		DedupKey: active.DedupKey,
+		Resolved: true,
+		Results:  results,
+	})
 	return true
+}
+
+func (nm *notificationManager) resolveEngineAlert(ctx context.Context, event, dedupKey, summary string) {
+	if event == "container" {
+		switch {
+		case strings.HasSuffix(dedupKey, ":healthy"):
+			base := strings.TrimSuffix(dedupKey, ":healthy")
+			nm.resolveAlert(ctx, "container", base+":unhealthy", summary)
+			return
+		case strings.HasSuffix(dedupKey, ":running"),
+			strings.HasSuffix(dedupKey, ":start"),
+			strings.HasSuffix(dedupKey, ":started"),
+			strings.HasSuffix(dedupKey, ":recovered"):
+			base := dedupKey
+			if idx := strings.LastIndex(dedupKey, ":"); idx > 0 {
+				base = dedupKey[:idx]
+			}
+			for _, suffix := range []string{":oom", ":die", ":unhealthy"} {
+				nm.resolveAlert(ctx, "container", base+suffix, summary)
+			}
+			nm.resolveAlert(ctx, "container", base, summary)
+			return
+		}
+	}
+	nm.resolveAlert(ctx, event, dedupKey, summary)
 }
 
 func enabledChannels(st notificationSettingsStored) []string {
@@ -1081,7 +1649,8 @@ func (nm *notificationManager) sendSMTP(ctx context.Context, cfg smtpStored, p a
 
 	var conn net.Conn
 	if tlsMode == "tls" {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: tlsCfg}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
@@ -1157,14 +1726,36 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// handleEngineAlert is wired into stackpier.Options.OnAlert.
+// handleEngineAlert is wired into stackpier.Options.OnAlert and dispatches
+// asynchronously via a bounded queue so Docker's event loop is never blocked.
 func (s *Server) handleEngineAlert(event, severity, dedupKey, title, body string) {
-	if s.notifications == nil {
+	nm := s.notifications
+	if nm == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	s.notifications.dispatchAlert(ctx, event, severity, dedupKey, title, body, "")
+	sevLower := strings.ToLower(strings.TrimSpace(severity))
+	isResolve := sevLower == "resolved" || sevLower == "recovery"
+	if !isResolve && event == "container" {
+		for _, suffix := range []string{":healthy", ":running", ":start", ":started", ":recovered"} {
+			if strings.HasSuffix(dedupKey, suffix) {
+				isResolve = true
+				break
+			}
+		}
+	}
+	nm.startWorker()
+	select {
+	case nm.alertCh <- queuedEngineAlert{
+		event:    event,
+		severity: severity,
+		dedupKey: dedupKey,
+		title:    title,
+		body:     body,
+		resolve:  isResolve,
+	}:
+	default:
+		log.Printf("[notifications] warning: engine alert queue full, dropping event=%s dedup=%s", event, dedupKey)
+	}
 }
 
 func (s *Server) runAlertQueueWatcher(ctx context.Context) {
@@ -1199,6 +1790,21 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 			continue
 		}
 		fullPath := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(fullPath)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			log.Printf("[notifications] skipping non-regular/symlink alert queue entry %s", entry.Name())
+			continue
+		}
+		if info.Size() > maxAlertQueueFileBytes {
+			log.Printf("[notifications] quarantining oversized alert queue file %s (%d bytes)", entry.Name(), info.Size())
+			if renameErr := os.Rename(fullPath, fullPath+".bad"); renameErr != nil {
+				_ = os.Remove(fullPath)
+			}
+			continue
+		}
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
 			continue
@@ -1219,8 +1825,26 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 		if dedupKey == "" {
 			dedupKey = entry.Name()
 		}
-		s.notifications.dispatchAlert(ctx, item.Event, item.Severity, dedupKey, item.Title, item.Body, item.At)
-		_ = os.Remove(fullPath)
+		attemptsPath := fullPath + ".attempts"
+		dispatched, anyOK, suppressed := s.notifications.dispatchAlertDetailed(ctx, item.Event, item.Severity, dedupKey, item.Title, item.Body, item.At)
+		if anyOK || suppressed || !dispatched {
+			_ = os.Remove(attemptsPath)
+			_ = os.Remove(fullPath)
+			continue
+		}
+		// All enabled channels failed: keep file for retry up to maxAlertQueueRetries.
+		attempts := 0
+		if raw, rerr := os.ReadFile(attemptsPath); rerr == nil {
+			attempts, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		}
+		attempts++
+		if attempts >= maxAlertQueueRetries {
+			log.Printf("[notifications] alert queue file %s failed %d times, quarantining as .failed", entry.Name(), attempts)
+			_ = os.Remove(attemptsPath)
+			_ = os.Rename(fullPath, fullPath+".failed")
+		} else {
+			_ = os.WriteFile(attemptsPath, []byte(strconv.Itoa(attempts)), 0o600)
+		}
 	}
 }
 
@@ -1256,28 +1880,46 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 
 	// 1. CPU and physical disk temperatures from hardware collector.
 	hw := collectHardware(ctx)
-	if hw.CPUTempC != nil && *hw.CPUTempC >= tempThreshold {
-		s.notifications.dispatchAlert(
-			ctx,
-			"temp",
-			"warning",
-			"cpu",
-			fmt.Sprintf("CPU 温度过高（%.0f℃）", *hw.CPUTempC),
-			fmt.Sprintf("当前 CPU 温度 %.1f℃，已达到阈值 %d℃。", *hw.CPUTempC, st.TempThresholdC),
-			"",
-		)
-	}
-	for _, d := range hw.Disks {
-		if d.TempC != nil && *d.TempC >= tempThreshold {
+	if hw.CPUTempC != nil {
+		if *hw.CPUTempC >= tempThreshold {
 			s.notifications.dispatchAlert(
 				ctx,
 				"temp",
 				"warning",
-				d.Device,
-				fmt.Sprintf("磁盘温度过高：%s（%.0f℃）", d.Device, *d.TempC),
-				fmt.Sprintf("磁盘 %s（%s）当前温度 %.1f℃，已达到阈值 %d℃。", d.Device, d.Model, *d.TempC, st.TempThresholdC),
+				"cpu",
+				fmt.Sprintf("CPU 温度过高（%.0f℃）", *hw.CPUTempC),
+				fmt.Sprintf("当前 CPU 温度 %.1f℃，已达到阈值 %d℃。", *hw.CPUTempC, st.TempThresholdC),
 				"",
 			)
+		} else {
+			s.notifications.resolveAlert(
+				ctx,
+				"temp",
+				"cpu",
+				fmt.Sprintf("当前 CPU 温度 %.1f℃，已低于阈值 %d℃。", *hw.CPUTempC, st.TempThresholdC),
+			)
+		}
+	}
+	for _, d := range hw.Disks {
+		if d.TempC != nil {
+			if *d.TempC >= tempThreshold {
+				s.notifications.dispatchAlert(
+					ctx,
+					"temp",
+					"warning",
+					d.Device,
+					fmt.Sprintf("磁盘温度过高：%s（%.0f℃）", d.Device, *d.TempC),
+					fmt.Sprintf("磁盘 %s（%s）当前温度 %.1f℃，已达到阈值 %d℃。", d.Device, d.Model, *d.TempC, st.TempThresholdC),
+					"",
+				)
+			} else {
+				s.notifications.resolveAlert(
+					ctx,
+					"temp",
+					d.Device,
+					fmt.Sprintf("磁盘 %s 当前温度 %.1f℃，已低于阈值 %d℃。", d.Device, *d.TempC, st.TempThresholdC),
+				)
+			}
 		}
 	}
 
@@ -1337,6 +1979,14 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 					p, freePct, formatBytesIEC(free), formatBytesIEC(total), st.DiskFreePctThreshold),
 				"",
 			)
+		} else {
+			s.notifications.resolveAlert(
+				ctx,
+				"diskSpace",
+				p,
+				fmt.Sprintf("挂载点 %s 当前剩余空间 %.1f%%（%s / %s），已高于阈值 %d%%。",
+					p, freePct, formatBytesIEC(free), formatBytesIEC(total), st.DiskFreePctThreshold),
+			)
 		}
 	}
 }
@@ -1359,17 +2009,33 @@ func (s *Server) checkDiskOverviewAlerts(ctx context.Context, st notificationSet
 				fmt.Sprintf("磁盘 %s（%s）SMART 健康状态为 %s，请尽快备份数据并检查硬盘。", d.Path, d.Model, d.Health),
 				"",
 			)
-		}
-		if d.TempC != nil && *d.TempC >= tempThreshold {
-			s.notifications.dispatchAlert(
+		} else if health == "PASSED" || health == "OK" {
+			s.notifications.resolveAlert(
 				ctx,
-				"temp",
-				"warning",
+				"smart",
 				d.Path,
-				fmt.Sprintf("磁盘温度过高：%s（%.0f℃）", d.Path, *d.TempC),
-				fmt.Sprintf("磁盘 %s（%s）当前温度 %.1f℃，已达到阈值 %d℃。", d.Path, d.Model, *d.TempC, st.TempThresholdC),
-				"",
+				fmt.Sprintf("磁盘 %s SMART 健康状态已恢复为 %s。", d.Path, d.Health),
 			)
+		}
+		if d.TempC != nil {
+			if *d.TempC >= tempThreshold {
+				s.notifications.dispatchAlert(
+					ctx,
+					"temp",
+					"warning",
+					d.Path,
+					fmt.Sprintf("磁盘温度过高：%s（%.0f℃）", d.Path, *d.TempC),
+					fmt.Sprintf("磁盘 %s（%s）当前温度 %.1f℃，已达到阈值 %d℃。", d.Path, d.Model, *d.TempC, st.TempThresholdC),
+					"",
+				)
+			} else {
+				s.notifications.resolveAlert(
+					ctx,
+					"temp",
+					d.Path,
+					fmt.Sprintf("磁盘 %s 当前温度 %.1f℃，已低于阈值 %d℃。", d.Path, *d.TempC, st.TempThresholdC),
+				)
+			}
 		}
 	}
 	checkMount := func(mountPoint string, total, used uint64) {
@@ -1392,6 +2058,14 @@ func (s *Server) checkDiskOverviewAlerts(ctx context.Context, st notificationSet
 				fmt.Sprintf("挂载点 %s 当前剩余空间 %.1f%%（%s / %s），低于阈值 %d%%。",
 					mountPoint, freePct, formatBytesIEC(free), formatBytesIEC(total), st.DiskFreePctThreshold),
 				"",
+			)
+		} else {
+			s.notifications.resolveAlert(
+				ctx,
+				"diskSpace",
+				mountPoint,
+				fmt.Sprintf("挂载点 %s 当前剩余空间 %.1f%%（%s / %s），已高于阈值 %d%%。",
+					mountPoint, freePct, formatBytesIEC(free), formatBytesIEC(total), st.DiskFreePctThreshold),
 			)
 		}
 	}

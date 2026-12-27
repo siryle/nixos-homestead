@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { Eraser, RefreshCw, Unplug } from 'lucide-react';
+import { buttonClass } from './ManagementUI';
 import {
   SHELL_TOKEN_KINDS,
   findShellPromptEnd,
@@ -143,8 +144,7 @@ function applyTerminalHighlights(term: Terminal, host: HTMLElement) {
   }
 }
 
-const toolBtnClass =
-  'inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--fg)] shadow-[var(--shadow-sm)] hover:bg-[var(--hover)] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer';
+const toolBtnClass = `inline-flex items-center justify-center gap-1.5 h-8 whitespace-nowrap shrink-0 ${buttonClass}`;
 
 export function LocalTerminalView() {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -174,7 +174,19 @@ export function LocalTerminalView() {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(hostRef.current);
-    fit.fit();
+    const hasVisibleSize = () =>
+      Boolean(
+        hostRef.current &&
+          hostRef.current.clientWidth > 0 &&
+          hostRef.current.clientHeight > 0,
+      );
+    if (hasVisibleSize()) {
+      try {
+        fit.fit();
+      } catch {
+        // Ignore initial fit failures before layout settles.
+      }
+    }
     termRef.current = term;
 
     const hostEl = hostRef.current;
@@ -201,7 +213,7 @@ export function LocalTerminalView() {
     setErrorMsg('');
 
     const sendSize = () => {
-      if (disposed || !hostRef.current) return;
+      if (disposed || !hasVisibleSize()) return;
       try {
         fit.fit();
       } catch {
@@ -271,7 +283,9 @@ export function LocalTerminalView() {
     ws.onclose = () => {
       ready = false;
       if (!disposed) {
-        setStatus((cur) => (cur === 'connected' ? 'disconnected' : cur));
+        setStatus((cur) =>
+          cur === 'connected' || cur === 'connecting' ? 'disconnected' : cur,
+        );
       }
     };
 

@@ -18,11 +18,11 @@ jobs:
 
       - name: ShellCheck installer script
         run: |
-          if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -S warning nixos/installer/homelab-install.sh
-          else
-            echo "shellcheck not installed on runner; skipping"
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            echo "ERROR: shellcheck is required on the runner but was not found." >&2
+            exit 1
           fi
+          shellcheck -S warning nixos/installer/homelab-install.sh
 
       - name: Run Docker published firewall unit tests
         run: python3 nixos/tests/docker-published-firewall.py
@@ -34,6 +34,59 @@ jobs:
 
       - name: Check HarborDesk version consistency
         run: node nixos/packages/harbordesk/src/scripts/bump-version.mjs --check
+
+      - name: Run HarborDesk frontend tests
+        working-directory: nixos/packages/harbordesk/src/web
+        run: |
+          if ! command -v npm >/dev/null 2>&1; then
+            echo "ERROR: npm is required on the runner but was not found." >&2
+            exit 1
+          fi
+          npm ci
+          npm test
+          npm run build
+
+  harbordesk-go-tests:
+    name: HarborDesk Go Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build HarborDesk frontend (for go:embed)
+        working-directory: nixos/packages/harbordesk/src/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: nixos/packages/harbordesk/src/go.mod
+
+      - name: Run offline Go unit tests
+        working-directory: nixos/packages/harbordesk/src
+        run: |
+          if ! command -v go >/dev/null 2>&1; then
+            echo "ERROR: go is required on the runner but was not found." >&2
+            exit 1
+          fi
+          go test -count=1 \
+            ./internal/syshelper \
+            ./internal/stackpier \
+            ./internal/cron \
+            ./internal/httpx \
+            ./internal/webui \
+            ./internal/workspace \
+            ./internal/fileshelf/... \
+            ./internal/server \
+            ./cmd/harbordesk-syshelper \
+            ./cmd/harbordesk
 
   nix-eval:
     name: Nix Flake Check (no build)

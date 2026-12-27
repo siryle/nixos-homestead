@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -71,10 +72,13 @@ func (s *Server) handleHostNetwork(w http.ResponseWriter, r *http.Request) {
 		var ov syshelper.NetOverview
 		if hm.helper.SocketExists() {
 			if err := hm.helper.Call(r.Context(), "net.overview", actor, nil, &ov); err != nil {
+				log.Printf("[host/network] net.overview call failed: %v", err)
 				ov = readOnlyNetOverview()
+				ov.Notice = fmt.Sprintf("harbordesk-syshelper 调用失败：%v（当前仅展示只读网络视图）", err)
 			}
 		} else {
 			ov = readOnlyNetOverview()
+			ov.Notice = "未连接 harbordesk-syshelper，当前仅展示只读网络视图。"
 		}
 		gw, dns, v4Map, v6Map := localIPStrings(r.Context())
 		if ov.DefaultGateway == "" {

@@ -355,18 +355,37 @@ func readLogTail(path string, maxLines int) []string {
 	return lines
 }
 
+const systemJobStartGracePeriod = 10 * time.Second
+
 func (s *Service) systemJobStatus(ctx context.Context) SystemJobState {
-	st := SystemJobState{Status: "idle"}
+	s.sysMu.Lock()
 	raw, err := os.ReadFile(s.systemJobStatePath())
+	s.sysMu.Unlock()
+	st := SystemJobState{Status: "idle"}
 	if err != nil {
 		return st
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return SystemJobState{Status: "error", Error: "任务状态文件损坏"}
 	}
-	if st.Status == "running" && !s.isUnitActive(ctx, SystemJobUnit+".service") {
-		// Wait a brief moment? No — wrapper writes final status before exiting, so
-		// if unit is inactive while JSON still says running, the unit died unexpectedly.
+	if (st.Status == "running" || st.Status == "starting") && !s.isUnitActive(ctx, SystemJobUnit+".service") {
+		// Allow a short grace period right after systemd-run returns before
+		// concluding that an inactive transient unit exited unexpectedly.
+		if startedAt, perr := time.Parse(time.RFC3339, st.StartedAt); perr == nil && time.Since(startedAt) < systemJobStartGracePeriod {
+			st.LogTail = readLogTail(s.systemJobLogPath(), MaxSystemLogLines)
+			return st
+		}
+		// Re-read state under sysMu in case the wrapper wrote final status right after our check.
+		s.sysMu.Lock()
+		if raw2, err2 := os.ReadFile(s.systemJobStatePath()); err2 == nil {
+			var latest SystemJobState
+			if json.Unmarshal(raw2, &latest) == nil && latest.ID == st.ID && latest.Status != "running" && latest.Status != "starting" {
+				s.sysMu.Unlock()
+				latest.LogTail = readLogTail(s.systemJobLogPath(), MaxSystemLogLines)
+				return latest
+			}
+		}
+		s.sysMu.Unlock()
 		st.Status = "error"
 		if st.Error == "" {
 			st.Error = "后台任务进程已意外结束，请检查下方日志。"

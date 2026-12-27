@@ -20,7 +20,7 @@ const (
 	FallbackSMBConf    = "/run/homelab/smb.conf"
 	StaticSMBConf      = "/etc/samba/smb.conf"
 	NetworkRollbackSec = 60
-	MaxRPCMessageBytes = 1 << 20 // 1 MiB cap per JSON-RPC request/response line
+	MaxRPCMessageBytes = 6 << 20 // 6 MiB cap per JSON-RPC request/response line (fits 4 MiB backup bundles)
 )
 
 // Request is sent from HarborDesk over the restricted Unix socket.
@@ -196,6 +196,7 @@ type NetOverview struct {
 	TrafficHistory  []NetTrafficPoint `json:"trafficHistory,omitempty"`
 	WifiEnabled     *bool             `json:"wifiEnabled,omitempty"`
 	HelperConnected bool              `json:"helperConnected"`
+	Notice          string            `json:"notice,omitempty"`
 }
 
 type NetDeviceActionRequest struct {
@@ -438,19 +439,20 @@ type SystemGeneration struct {
 }
 
 type SystemJobState struct {
-	ID          string   `json:"id,omitempty"`
-	Mode        string   `json:"mode,omitempty"`
-	Status      string   `json:"status"` // idle | running | success | error
-	Stage       string   `json:"stage,omitempty"`
-	StartedAt   string   `json:"startedAt,omitempty"`
-	FinishedAt  string   `json:"finishedAt,omitempty"`
-	ExitCode    *int     `json:"exitCode,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	TargetGen   int      `json:"targetGen,omitempty"`
-	ResultPath  string   `json:"resultPath,omitempty"`
-	DiffSummary string   `json:"diffSummary,omitempty"`
-	LogTail     []string `json:"logTail,omitempty"`
-	Unit        string   `json:"unit,omitempty"`
+	ID                string   `json:"id,omitempty"`
+	Mode              string   `json:"mode,omitempty"`
+	Status            string   `json:"status"` // idle | running | success | error
+	Stage             string   `json:"stage,omitempty"`
+	StartedAt         string   `json:"startedAt,omitempty"`
+	FinishedAt        string   `json:"finishedAt,omitempty"`
+	ExitCode          *int     `json:"exitCode,omitempty"`
+	Error             string   `json:"error,omitempty"`
+	TargetGen         int      `json:"targetGen,omitempty"`
+	ResultPath        string   `json:"resultPath,omitempty"`
+	DiffSummary       string   `json:"diffSummary,omitempty"`
+	PreflightWarnings []string `json:"preflightWarnings,omitempty"`
+	LogTail           []string `json:"logTail,omitempty"`
+	Unit              string   `json:"unit,omitempty"`
 }
 
 type SystemPowerState struct {

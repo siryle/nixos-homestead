@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -31,10 +32,14 @@ func (s *Server) handleHostDisks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var ov syshelper.DiskOverview
+		notice := "未连接 harbordesk-syshelper，当前仅展示只读磁盘摘要。"
 		if hm.helper.SocketExists() {
 			if err := hm.helper.Call(r.Context(), "disks.overview", actor, nil, &ov); err == nil {
 				writeJSON(w, http.StatusOK, ov)
 				return
+			} else {
+				log.Printf("[host/disks] disks.overview call failed: %v", err)
+				notice = fmt.Sprintf("harbordesk-syshelper 调用失败：%v（当前仅展示只读磁盘摘要）", err)
 			}
 		}
 		// Read-only fallback from existing hardware collector
@@ -44,7 +49,7 @@ func (s *Server) handleHostDisks(w http.ResponseWriter, r *http.Request) {
 			ManagedMounts: []syshelper.ManagedMount{},
 			MergerFSPools: []syshelper.MergerFSPool{},
 			SupportedFS:   []string{"ext4", "xfs"},
-			Notice:        "未连接 harbordesk-syshelper，当前仅展示只读磁盘摘要。",
+			Notice:        notice,
 		}
 		for _, d := range hw.Disks {
 			name := strings.TrimPrefix(d.Device, "/dev/")

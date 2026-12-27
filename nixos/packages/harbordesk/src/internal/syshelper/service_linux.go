@@ -28,6 +28,7 @@ type Config struct {
 	SocketPath   string
 	SocketGroup  string
 	StateDir     string
+	DataDir      string
 	FlakeRoot    string
 	FlakeAttr    string
 	SystemAction string
@@ -47,6 +48,25 @@ type Service struct {
 	rbMu          sync.Mutex
 	rollbackTimer *time.Timer
 	rollbackState NetRollbackState
+	disksCacheMu  sync.Mutex
+	disksCacheAt  time.Time
+	disksCacheVal DiskOverview
+}
+
+func (s *Service) protectedSharePaths() []string {
+	var out []string
+	if strings.TrimSpace(s.cfg.DataDir) != "" {
+		out = append(out, s.cfg.DataDir)
+	}
+	if strings.TrimSpace(s.cfg.StateDir) != "" {
+		out = append(out, s.cfg.StateDir)
+	}
+	out = append(out, s.cfg.ExtraProtect...)
+	return out
+}
+
+func (s *Service) validateSharePath(p string) error {
+	return ValidateSharePathWithProtected(p, s.protectedSharePaths())
 }
 
 func NewService(cfg Config) (*Service, error) {
@@ -57,7 +77,12 @@ func NewService(cfg Config) (*Service, error) {
 		cfg.StateDir = DefaultStateDir
 	}
 	if cfg.ExtraProtect == nil {
-		cfg.ExtraProtect = []string{"/srv/storage/appdata/harbordesk", "/srv/data-ssd/docker"}
+		cfg.ExtraProtect = []string{
+			"/srv/storage/system",
+			"/srv/storage/system/harbordesk",
+			"/srv/storage/appdata/harbordesk",
+			"/srv/data-ssd/docker",
+		}
 	}
 	allowedUIDs, err := parseAllowedUIDs(os.Getenv("HARBORDESK_ALLOWED_UIDS"), os.Getuid())
 	if err != nil {
@@ -181,11 +206,14 @@ func (s *Service) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	reader := bufio.NewReaderSize(io.LimitReader(conn, MaxRPCMessageBytes+1), 64*1024)
 	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return
-	}
 	if len(line) > MaxRPCMessageBytes {
 		writeResp(conn, Response{OK: false, Error: "请求体超过最大允许大小"})
+		return
+	}
+	if err != nil {
+		if errors.Is(err, io.EOF) && len(line) >= MaxRPCMessageBytes {
+			writeResp(conn, Response{OK: false, Error: "请求体超过最大允许大小"})
+		}
 		return
 	}
 	var req Request
@@ -360,7 +388,7 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		return s.netDeleteConnection(ctx, p.Connection)
 	// Disks
 	case "disks.overview":
-		return s.disksOverview(ctx)
+		return s.disksOverviewCached(ctx)
 	case "disks.smart":
 		var p struct {
 			Device string `json:"device"`
@@ -485,6 +513,31 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		defer s.sysMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s system.power action=%s", req.Actor, peer, p.Action)
 		return s.systemPower(ctx, p)
+	// Companion backup export/restore
+	case "backup.export":
+		s.smbMu.Lock()
+		s.diskMu.Lock()
+		defer s.diskMu.Unlock()
+		defer s.smbMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s backup.export", req.Actor, peer)
+		bundle, _, err := ExportBackupBundle(s.cfg.StateDir)
+		if err != nil {
+			return nil, err
+		}
+		return bundle, nil
+	case "backup.restore":
+		if len(req.Payload) == 0 {
+			return nil, fmt.Errorf("缺少请求参数")
+		}
+		s.smbMu.Lock()
+		s.diskMu.Lock()
+		defer s.diskMu.Unlock()
+		defer s.smbMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s backup.restore bytes=%d", req.Actor, peer, len(req.Payload))
+		if err := ImportBackupBundle(s.cfg.StateDir, req.Payload); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("不支持的操作: %s", req.Action)
 	}

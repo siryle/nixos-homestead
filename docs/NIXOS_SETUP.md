@@ -13,11 +13,11 @@
 2. 将生成的 `.iso` 写入 U 盘（或放入 Ventoy），以 UEFI 模式（关闭 Secure Boot）启动目标机器。
 3. 以 UEFI 模式启动后，`tty1` 会**自动启动 `sudo homelab-install` 向导**（无需手动敲命令；如需重试或预览，仍可手动执行 `sudo homelab-install` / `sudo homelab-install --dry-run`）。ISO 已内置 `homeserver` 预构建闭包与 `nixpkgs` 源码，向导会优先尝试**纯离线安装**，仅当硬件扫描引入了未内置的额外模块/包时才会回退在线拉取。
 4. 向导会：
-   - 自动匹配 512G 系统盘（`UMISRPEYJ512MML1QWQ` / `5CDFB805B1C0282D`），并**硬阻止**触碰包含受保护 UUID `1b56c28a-d39c-4677-847d-6d77b1c22979` 的磁盘。
+   - 自动匹配 512G 系统盘（默认 `UMISRPEYJ512MML1QWQ` / `5CDFB805B1C0282D`，可通过 `--expected-model` / `--expected-serial` 或同名环境变量覆盖），并**硬阻止**触碰受保护 UUID（默认 `1b56c28a-d39c-4677-847d-6d77b1c22979`，可通过 `--protected-uuid` / `PROTECTED_DATA_UUID` 覆盖）的磁盘。
    - 选择网络模式（默认静态 IP，也支持 DHCP）：交互设置 IPv4 地址、子网掩码（支持 `255.255.255.0` 或 `/24`）、网关与 DNS（逗号或空格分隔）。
    - 交互设置统一管理员用户名（无默认 `admin`，禁止保留系统名）和密码（至少 6 位，两次确认）；该账号密码同时用于 Linux SSH/`sudo`、Samba 和 HarborDesk 首次启动管理员（明文密码不会写入 `settings.nix` 或 `/nix/store`，而是写入一次性 `0600` 引导文件并在首次生效后自动删除）。
    - 输入大写 `YES` 后自动划分：`p1`（1G FAT32 `/boot`）、`p2`（8G swap）、`p3`（96G ext4 `/`）、`p4`（剩余约 372G XFS `/srv/data-ssd`）。
-   - 生成仅包含 `/`/`/boot`/`swap` 的 `hardware-configuration.nix`，写入包含静态网络（NetworkManager `ensureProfiles`）或 DHCP、`admin.name`、`allowPasswordAuth = true`、1.8T XFS 主盘自动挂载、`ssdData`（`p4`）、多共享 Samba（`data`/`media`/`public`）和 HarborDesk（局域网 `0.0.0.0:80` + 防火墙放行 `80` + 默认挂载 `/srv/storage` + FFmpeg）的 `settings.nix`。
+   - 生成仅包含 `/`/`/boot`/`swap` 的 `hardware-configuration.nix`，写入包含静态网络（NetworkManager `ensureProfiles`）或 DHCP、`admin.name`、`allowPasswordAuth = true`、1.8T XFS 主盘自动挂载、`ssdData`（`p4`）、多共享 Samba（`data`/`media`/`public`）和 HarborDesk（局域网 `0.0.0.0:80` + 防火墙放行 `80` + 默认挂载整块主数据盘 `storage:/srv/storage:rw` + FFmpeg）的 `settings.nix`。
    - 调用 `nixos-install`，写入管理员 SSH/`sudo` 密码及一次性 Samba/HarborDesk 引导凭据，然后交互设置 `root`（仅本地恢复）密码。
 5. 重启拔掉 U 盘，使用 `ssh <用户名>@<服务器IP>` 登录即可。首次启动时 `samba-smbd` 会自动导入密码并删除 `/etc/homelab/samba-bootstrap.pass`，`harbordesk` 会在管理员账号初始化成功后自动删除 `/etc/homelab/harbordesk-bootstrap.env`（无需手动执行 `smbpasswd` 或重复在网页创建管理员）。
 6. **后续插入 1.8T XFS 原盘（`1b56c28a-d39c-4677-847d-6d77b1c22979`）**：无论关机接入还是开机后热插拔，udev 规则都会自动挂载到 `/srv/storage` 并拉起 Samba、Docker（`/srv/data-ssd/docker`）与 HarborDesk。
@@ -71,7 +71,7 @@ nixos-install --option experimental-features 'nix-command flakes' --flake path:.
 
 使用 `path:` 是为了把已复制到目录、尚未提交的硬件文件也纳入构建。
 项目已包含验证过的 `nixos/flake.lock`；新生成的硬件配置需要进入自己的配置仓库。
-`nixos-install` 会交互设置 `root` 密码；开启 `admin.allowPasswordAuth = true` 时同时允许 `root` 通过 SSH 密码登录。
+`nixos-install` 会交互设置 `root` 密码；`admin.allowPasswordAuth = true` 仅允许普通管理员通过 SSH 密码登录，`root` SSH 密码登录默认关闭（`prohibit-password`），需显式设置 `admin.allowRootPasswordLogin = true` 才会允许。
 
 在卸载安装目标和重启前，为管理员设置 sudo 所需的本地密码：
 
@@ -103,7 +103,8 @@ ip -br link
 - `storage.enable = true`。
 - 若已划分副数据分区（如 512G 系统盘剩余 `p4`），再填写 `ssdData.uuid`、`ssdData.fsType` 并将 `ssdData.enable = true`。
 
-按实际目录处理 `data`、`media`、`public`、`appdata/harbordesk` 和 `stacks`；启用 `ssdData` 后，服务会自动在缺失时创建 `/srv/data-ssd/docker` 和 `/srv/data-ssd/files`。
+按实际目录处理 `data`、`media`、`public`、`system/harbordesk` 和 `stacks`；启用 `ssdData` 后，服务会自动在缺失时创建 `/srv/data-ssd/docker` 和 `/srv/data-ssd/files`。
+若从旧版 `/srv/storage/appdata/harbordesk` 迁移，模块不会自动搬迁数据：请先停止 `harbordesk` 与 `harbordesk-syshelper`，保留属主和权限后将其复制/移动至 `/srv/storage/system/harbordesk`，或在 `settings.nix` 中设置 `harbordesk.dataDir = "/srv/storage/appdata/harbordesk"`。
 如果数据盘中原本已有旧服务创建的 `stacks` 目录（通常属主为 `root` 且权限为 `0700`），配置不会自动递归改权限，需要按需通过管理员属主（`${admin.name}`）或 ACL 授权读写。
 配置只创建缺失目录，不会自动搬迁原有文件，也不会递归改权限。
 Btrfs 多子卷、加密数据分区或其他文件系统需要补充对应挂载/解锁配置，再启用服务。
@@ -140,8 +141,8 @@ ssh -N -L 8090:127.0.0.1:80 <用户名>@服务器IP
 
 然后访问 `http://127.0.0.1:8090`。手动安装且未提供 `/etc/homelab/harbordesk-bootstrap.env` 时，可通过首次启动向导创建 HarborDesk 管理员账号。
 HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
-HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（默认为空的 `mounts/`）。
-HarborDesk 默认已将 `/srv/storage` 自动注册为 `storage` 挂载（`rw`），并默认启用 `ffmpeg` 视频缩略图支持。
+HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录默认为 `/srv/storage/system/harbordesk`（可通过 `harbordesk.dataDir` 自定义，含默认为空的 `mounts/`、`runtime/alert-queue/` 和 `syshelper/`）。
+HarborDesk 默认挂载整块主数据盘 `storage:/srv/storage:rw`（即使数据盘没有 `data`/`media`/`public` 子目录也能正常工作；如需限定子目录可通过 `harbordesk.defaultMounts` 自定义）。FileShelf 搜索索引会自动跳过 `appdata`、`system`、`cache`、`backups`、`lost+found`、`@eaDir`、`$RECYCLE.BIN`、`syshelper` 及 `dataDir`，Samba 亦禁止导出 `system/` 与 HarborDesk 数据目录；同时默认启用 `ffmpeg` 视频缩略图支持。
 HarborDesk 默认监听 `0.0.0.0:80`，并在 `samba.trustedInterfaces` 上放行 `80`（`v1.1.9` 起已移除 Linky 反代与 `7999` 端口）。
 如需关闭视频缩略图，可将 `settings.nix` 中的 `harbordesk.enableFFmpeg` 设为 `false`。
 
@@ -160,8 +161,8 @@ Docker 网桥内的容器可以通过宿主机 IP 和已发布的 TCP/UDP 端口
 只放行 Docker 网桥进入的已发布端口，保留显式绑定的宿主机地址限制，不放行仅绑定回环地址的端口。
 同一 Docker 网络内也可直接使用 Compose 服务名与容器端口访问。
 
-Docker 的镜像、容器状态，以及未另行设置的命名卷/匿名卷默认仍位于系统盘的 `/var/lib/docker`。
-仅保留数据盘不能恢复这些卷；已有卷需先迁移或独立备份，再重装系统。
+启用 `ssdData`（定制 ISO 安装器默认启用）时，Docker `data-root` 位于 `/srv/data-ssd/docker`（`ssdData` 挂载不启用 `nosuid`，以满足容器构建/运行期 helper 需求）；未启用 `ssdData` 时，Docker 镜像、容器状态及未另行配置的命名卷/匿名卷位于系统盘 `/var/lib/docker`。
+仅保留主数据盘不能恢复 Docker 卷；已有卷需先迁移或独立备份，再重装系统。
 
 ## 6. 缺盘恢复与检查
 
@@ -198,9 +199,11 @@ nix --extra-experimental-features 'nix-command flakes' build --no-link path:./ni
 该测试仅在临时虚拟机内格式化测试盘，覆盖缺盘、错误 UUID、正确挂载和卸载时停止依赖服务。
 该自动化 QEMU 测试已通过求值，尚未实际执行；独立 VMware 虚拟机的手工端到端验证已完成，见 [验证记录](VMWARE_VALIDATION.md)。
 
-升级时显式修改 `nixos/flake.nix` 中的 Nixpkgs 提交，执行 `nix flake lock path:./nixos` 更新锁文件，
-先构建并验证，再执行 `nixos-rebuild switch`。
+`nixos/flake.nix` 跟踪 `nixos-26.11` 稳定分支并由 `nixos/flake.lock` 锁定已验证提交。
+小版本/安全更新可执行 `nix flake update nixpkgs --flake path:./nixos`；跨大版本升级时再修改 `nixos/flake.nix` 中的分支，先构建并验证，再执行 `nixos-rebuild switch`。
 保留 `system.stateVersion = "26.11"`，除非已读懂对应状态迁移的影响。
+
+系统维护项可通过 `homestead.maintenance.*` 配置（包括 `gc`、`optimise`、`journald`、`fstrim`、`smartd` 和 `unitAlerts`）。其中 `smartd` 始终通过 `harbordesk-smartd-notify` 将告警写入 HarborDesk `alert-queue`；若同时设置了 `maintenance.smartd.email`，也会尝试通过 `sendmail` 并发发送邮件（缺少 `sendmail` 时会记录告警日志且不影响队列入队）。`unitAlerts` 默认启用（`harbordesk-unit-alert@%n.service`），当受监控的关键 systemd 服务失败时，会自动采集最近 10 行 `journalctl` 日志并原子写入 `alert-queue`（`event: "systemd"`）。
 
 系统配置需要回退时可使用：
 

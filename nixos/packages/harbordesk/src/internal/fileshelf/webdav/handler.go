@@ -37,12 +37,20 @@ type cachedAuthEntry struct {
 	expires time.Time
 }
 
+// IndexHooks allows callers to keep the search index in sync with WebDAV mutations.
+type IndexHooks struct {
+	OnUpsert func(ctx context.Context, mount *store.Mount, relPath string, isDir bool, size, mtime int64)
+	OnDelete func(mountID int64, relPath string)
+	OnRename func(ctx context.Context, srcMount *store.Mount, srcRel string, dstMount *store.Mount, dstRel string)
+}
+
 type Server struct {
 	db        *store.DB
 	authSvc   *auth.Service
 	storage   *storage.Manager
 	lockSys   xwebdav.LockSystem
 	attempts  *auth.AttemptLimiter
+	Hooks     IndexHooks
 	cacheMu   sync.Mutex
 	authCache map[string]cachedAuthEntry
 }
@@ -132,7 +140,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	access := s.authSvc.AccessFor(u)
-	v := &virtualFS{db: s.db, storage: s.storage, access: access, metadataOnly: r.Method == "PROPFIND", copying: r.Method == "COPY"}
+	v := &virtualFS{db: s.db, storage: s.storage, access: access, hooks: s.Hooks, metadataOnly: r.Method == "PROPFIND", copying: r.Method == "COPY"}
 	if r.Method == http.MethodPut {
 		v.put = true
 		v.length = r.ContentLength
@@ -195,6 +203,7 @@ type virtualFS struct {
 	db           *store.DB
 	access       auth.Access
 	storage      *storage.Manager
+	hooks        IndexHooks
 	copying      bool
 	put          bool
 	length       int64
@@ -284,13 +293,22 @@ func (v *virtualFS) Mkdir(ctx context.Context, name string, perm os.FileMode) er
 		return os.ErrPermission
 	}
 	if m.Kind == store.MountKindLocal || m.Kind == "" {
-		return os.Mkdir(full, perm)
+		if err := os.Mkdir(full, perm); err != nil {
+			return err
+		}
+		if v.hooks.OnUpsert != nil {
+			v.hooks.OnUpsert(ctx, m, rel, true, 0, time.Now().Unix())
+		}
+		return nil
 	}
 	parent := path.Dir(rel)
 	if parent == "." {
 		parent = ""
 	}
 	_, err = v.storage.Mkdir(ctx, m, parent, path.Base(rel))
+	if err == nil && v.hooks.OnUpsert != nil {
+		v.hooks.OnUpsert(ctx, m, rel, true, 0, time.Now().Unix())
+	}
 	return err
 }
 
@@ -342,7 +360,15 @@ func (v *virtualFS) OpenFile(ctx context.Context, name string, flag int, perm os
 			if err != nil {
 				return nil, err
 			}
-			return &stagedPut{File: tmp, ctx: ctx, dest: full, mode: mode, length: v.length, exclusive: existing == nil}, nil
+			var onComplete func(size, mtime int64)
+			if v.hooks.OnUpsert != nil {
+				mc := *m
+				relCopy := rel
+				onComplete = func(size, mtime int64) {
+					v.hooks.OnUpsert(ctx, &mc, relCopy, false, size, mtime)
+				}
+			}
+			return &stagedPut{File: tmp, ctx: ctx, dest: full, mode: mode, length: v.length, exclusive: existing == nil, onComplete: onComplete}, nil
 		}
 		if writing && v.copying {
 			flag |= os.O_EXCL
@@ -412,9 +438,21 @@ func (v *virtualFS) RemoveAll(ctx context.Context, name string) error {
 		return os.ErrPermission
 	}
 	if m.Kind == store.MountKindLocal || m.Kind == "" {
-		return os.RemoveAll(full)
+		if err := os.RemoveAll(full); err != nil {
+			return err
+		}
+		if v.hooks.OnDelete != nil {
+			v.hooks.OnDelete(m.ID, rel)
+		}
+		return nil
 	}
-	return v.storage.DeleteRemote(ctx, m, rel)
+	if err := v.storage.DeleteRemote(ctx, m, rel); err != nil {
+		return err
+	}
+	if v.hooks.OnDelete != nil {
+		v.hooks.OnDelete(m.ID, rel)
+	}
+	return nil
 }
 
 func (v *virtualFS) Rename(ctx context.Context, oldName, newName string) error {
@@ -433,10 +471,19 @@ func (v *virtualFS) Rename(ctx context.Context, oldName, newName string) error {
 		return os.ErrPermission
 	}
 	if (m1.Kind == store.MountKindLocal || m1.Kind == "") && (m2.Kind == store.MountKindLocal || m2.Kind == "") {
-		return fsops.MovePath(ctx, full1, full2, nil)
+		if err := fsops.MovePath(ctx, full1, full2, nil); err != nil {
+			return err
+		}
+		if v.hooks.OnRename != nil {
+			v.hooks.OnRename(ctx, m1, rel1, m2, rel2)
+		}
+		return nil
 	}
 	if m1.ID == m2.ID && path.Dir(rel1) == path.Dir(rel2) {
 		_, err := v.storage.Rename(ctx, m1, rel1, path.Base(rel2))
+		if err == nil && v.hooks.OnRename != nil {
+			v.hooks.OnRename(ctx, m1, rel1, m2, rel2)
+		}
 		return err
 	}
 	return os.ErrPermission
@@ -481,11 +528,14 @@ type stagedPut struct {
 	dest                string
 	mode                os.FileMode
 	length              int64
+	written             int64
 	exclusive, complete bool
+	onComplete          func(size, mtime int64)
 }
 
 func (f *stagedPut) ReadFrom(src io.Reader) (int64, error) {
 	n, err := f.File.ReadFrom(src)
+	f.written = n
 	if err == nil && f.length >= 0 && n != f.length {
 		err = io.ErrUnexpectedEOF
 	}
@@ -501,10 +551,22 @@ func (f *stagedPut) Close() error {
 	if err := errors.Join(f.Chmod(f.mode), f.Sync(), f.File.Close(), f.ctx.Err()); err != nil {
 		return err
 	}
+	var err error
 	if f.exclusive {
-		return fsops.RenameExclusive(f.Name(), f.dest)
+		err = fsops.RenameExclusive(f.Name(), f.dest)
+	} else {
+		err = os.Rename(f.Name(), f.dest)
 	}
-	return os.Rename(f.Name(), f.dest)
+	if err == nil && f.onComplete != nil {
+		size := f.written
+		mtime := time.Now().Unix()
+		if fi, serr := os.Stat(f.dest); serr == nil {
+			size = fi.Size()
+			mtime = fi.ModTime().Unix()
+		}
+		f.onComplete(size, mtime)
+	}
+	return err
 }
 
 type localFile struct {

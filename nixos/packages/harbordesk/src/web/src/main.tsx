@@ -22,7 +22,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
     {shareToken ? (
-      <Suspense fallback={<p>正在打开分享…</p>}>
+      <Suspense fallback={<p className="p-6 text-sm text-[var(--fg-2)]">正在打开分享…</p>}>
         <PublicShareView token={shareToken} />
       </Suspense>
     ) : (

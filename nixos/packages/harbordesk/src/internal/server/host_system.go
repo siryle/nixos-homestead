@@ -3,12 +3,25 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"harbordesk/internal/syshelper"
 )
+
+func decodeStrictSystemJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("unexpected trailing JSON data")
+	}
+	return nil
+}
 
 func demoSystemOverview() syshelper.SystemOverview {
 	return syshelper.SystemOverview{
@@ -112,7 +125,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req syshelper.SystemUpgradeRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if err := decodeStrictSystemJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}
@@ -141,7 +154,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req syshelper.SystemDiffRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if err := decodeStrictSystemJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}
@@ -167,7 +180,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req syshelper.SystemRollbackRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if err := decodeStrictSystemJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}
@@ -196,7 +209,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req syshelper.SystemGCRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if err := decodeStrictSystemJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}
@@ -225,7 +238,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req syshelper.SystemPowerRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if err := decodeStrictSystemJSON(w, r, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}

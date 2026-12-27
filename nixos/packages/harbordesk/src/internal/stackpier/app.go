@@ -428,6 +428,22 @@ func (a *App) handle(pattern string, handler func(http.ResponseWriter, *http.Req
 func sameOrigin(origin, host string) bool {
 	return httpx.SameOriginOK(origin, host)
 }
+type trustedAuthCtxKey int
+
+const ctxTrustedAuthKey trustedAuthCtxKey = 1
+
+// WithTrustedAuth marks a request as already authorized by HarborDesk's
+// unified admin middleware so ordinary REST calls avoid a second DB lookup.
+// SSE (/stream) and WebSocket (/console) routes always re-validate live.
+func WithTrustedAuth(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxTrustedAuthKey, true))
+}
+
+func isTrustedAuth(r *http.Request) bool {
+	v, _ := r.Context().Value(ctxTrustedAuthKey).(bool)
+	return v
+}
+
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.serveMu.RLock()
 	defer a.serveMu.RUnlock()
@@ -446,7 +462,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if strings.HasPrefix(r.URL.Path, "/api") {
-		if a.opts.TrustedAuth && !a.opts.Demo && (a.opts.ValidateTrustedRequest == nil || !a.opts.ValidateTrustedRequest(r)) {
+		isLiveStream := strings.HasSuffix(r.URL.Path, "/stream") || strings.HasSuffix(r.URL.Path, "/console")
+		if a.opts.TrustedAuth && !a.opts.Demo && (isLiveStream || !isTrustedAuth(r)) && (a.opts.ValidateTrustedRequest == nil || !a.opts.ValidateTrustedRequest(r)) {
 			writeError(w, fail("请通过 HarborDesk 管理员账号访问", http.StatusUnauthorized))
 			return
 		}

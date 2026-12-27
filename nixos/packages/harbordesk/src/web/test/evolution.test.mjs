@@ -487,3 +487,506 @@ test('FileSearchModal filters and triggers quick commands via keyboard/click whi
     env.restore();
   }
 });
+
+test('NotificationsPanel renders resolved badge, filters history via query params, clears via DELETE, and retries failed row', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const historyUrls = [];
+    let deleteCount = 0;
+    const testedChannels = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.startsWith('/api/harbordesk/notifications/settings')) {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            cooldownMinutes: 30,
+            tempThresholdC: 55,
+            diskFreePctThreshold: 10,
+            events: {
+              smart: true,
+              temp: true,
+              diskSpace: true,
+              container: true,
+              backup: true,
+              imageUpdate: true,
+              nixosUpgrade: true,
+            },
+            webhook: { enabled: true, url: 'https://hooks.example.com' },
+            ntfy: { enabled: false, serverUrl: 'https://ntfy.sh', topic: '' },
+            telegram: { enabled: false, chatId: '' },
+            smtp: { enabled: true, host: 'smtp.example.com', port: 587, tlsMode: 'starttls', username: '', from: '', to: '' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.startsWith('/api/harbordesk/notifications/history')) {
+        if (init?.method === 'DELETE') {
+          deleteCount += 1;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        historyUrls.push(u);
+        return new Response(
+          JSON.stringify({
+            items:
+              deleteCount > 0
+                ? []
+                : [
+                    {
+                      id: 10,
+                      at: '2026-12-27T09:00:00Z',
+                      event: 'diskSpace',
+                      severity: 'warning',
+                      title: '根分区空间告警',
+                      resolved: true,
+                      results: [
+                        { channel: 'webhook', ok: true },
+                        { channel: 'smtp', ok: false, error: 'conn refused' },
+                      ],
+                    },
+                  ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith('/api/harbordesk/notifications/test')) {
+        const body = JSON.parse(init?.body || '{}');
+        testedChannels.push(body.channel);
+        return new Response(JSON.stringify({ ok: true, message: '重试成功' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { NotificationsPanel } = await loadModule(
+      '../src/components/NotificationsPanel.tsx',
+    );
+    await act(async () => {
+      root.render(React.createElement(NotificationsPanel, { onToast: () => {} }));
+      await flush();
+      await flush();
+    });
+
+    assert.ok(document.body.textContent.includes('已恢复'));
+    assert.ok(document.body.textContent.includes('conn refused'));
+
+    // Retry button on failed smtp row
+    const retryBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '重试测试',
+    );
+    assert.ok(retryBtn, 'failed row should render 重试测试 button');
+    await act(async () => {
+      retryBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.deepEqual(testedChannels, ['smtp']);
+
+    // Filter controls send query params
+    const eventSelect = document.querySelector('select[aria-label="按事件筛选"]');
+    const statusSelect = document.querySelector('select[aria-label="按状态筛选"]');
+    const searchInput = document.querySelector('input[aria-label="搜索告警记录"]');
+    assert.ok(eventSelect && statusSelect && searchInput);
+
+    await act(async () => {
+      setInputValue(eventSelect, 'diskSpace');
+      setInputValue(statusSelect, 'failed');
+      setInputValue(searchInput, '空间');
+      await new Promise((r) => setTimeout(r, 250));
+      await flush();
+    });
+    const lastUrl = historyUrls[historyUrls.length - 1];
+    assert.ok(lastUrl.includes('event=diskSpace'), `expected event param in ${lastUrl}`);
+    assert.ok(lastUrl.includes('status=failed'), `expected status param in ${lastUrl}`);
+    assert.ok(lastUrl.includes('q='), `expected q param in ${lastUrl}`);
+
+    // Inline clear confirmation calls DELETE
+    const clearBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('清空记录'),
+    );
+    assert.ok(clearBtn);
+    await act(async () => {
+      clearBtn.click();
+      await flush();
+    });
+    const confirmClearBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '确认清空',
+    );
+    assert.ok(confirmClearBtn, 'clicking 清空记录 should show inline confirm');
+    await act(async () => {
+      confirmClearBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.equal(deleteCount, 1);
+    assert.ok(document.body.textContent.includes('暂无告警发送记录'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('SystemUpdateView renders inline diffSummary expanded for preview builds and preflightWarnings amber box', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('/api/host/system/overview')) {
+        return new Response(
+          JSON.stringify({
+            hostname: 'homeserver',
+            nixosVersion: 'NixOS 26.11',
+            kernelVersion: '6.12.0',
+            uptimeSec: 7200,
+            activeGen: 42,
+            rootTotalBytes: 100 * 1024 ** 3,
+            rootUsedBytes: 40 * 1024 ** 3,
+            rootFreeBytes: 60 * 1024 ** 3,
+            flakeRoot: '/etc/nixos/nixos-homestead',
+            flakeAttr: 'homeserver',
+            flake: {
+              mode: 'channel',
+              channel: 'nixos-26.11',
+              stateVersion: '25.11',
+            },
+            git: { isRepo: true, branch: 'main', commit: 'abc1234', dirty: false },
+            generations: [],
+            job: {
+              id: 'job-1',
+              mode: 'set_channel_build',
+              status: 'success',
+              stage: 'done',
+              diffSummary: '[U.] linux 6.12.0 -> 6.14.1\n[U.] go 1.24.0 -> 1.25.0',
+              preflightWarnings: [
+                'system.stateVersion 保持 25.11 不变',
+                '根分区可用空间 60 GiB（建议 ≥ 20 GiB）',
+                '跨版本构建请留意 lecoo-ec-hwmon 与 go.overrideAttrs 兼容性',
+              ],
+              logTail: ['build ok'],
+            },
+            power: { pending: false },
+            tools: { nvd: true },
+            helperConnected: true,
+            actionReady: true,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { SystemUpdateView } = await loadModule(
+      '../src/components/SystemUpdateView.tsx',
+    );
+    await act(async () => {
+      root.render(React.createElement(SystemUpdateView, { onToast: () => {} }));
+      await flush();
+      await flush();
+    });
+
+    const text = document.body.textContent ?? '';
+    assert.ok(text.includes('nvd 变更摘要'));
+    assert.ok(text.includes('linux 6.12.0 -> 6.14.1'), 'preview build diffSummary should default expanded');
+    assert.ok(text.includes('system.stateVersion 保持 25.11 不变'));
+    assert.ok(text.includes('lecoo-ec-hwmon'));
+    assert.ok(text.includes('go.overrideAttrs'));
+
+    // Collapse inline diffSummary
+    const diffToggle = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('nvd 变更摘要'),
+    );
+    assert.ok(diffToggle);
+    assert.equal(diffToggle.getAttribute('aria-expanded'), 'true');
+    await act(async () => {
+      diffToggle.click();
+      await flush();
+    });
+    assert.equal(diffToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal((document.body.textContent ?? '').includes('linux 6.12.0 -> 6.14.1'), false);
+
+    // Channel selector modal shows cross-channel reminder when picking a different channel
+    const channelBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('切换通道 / 大版本'),
+    );
+    assert.ok(channelBtn);
+    await act(async () => {
+      channelBtn.click();
+      await flush();
+    });
+    const preset2705 = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'nixos-27.05',
+    );
+    assert.ok(preset2705);
+    await act(async () => {
+      preset2705.click();
+      await flush();
+    });
+    const modalText = document.body.textContent ?? '';
+    assert.ok(modalText.includes('nixos-26.11'));
+    assert.ok(modalText.includes('nixos-27.05'));
+    assert.ok(modalText.includes('仅预构建预览'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('ShortcutsModal lists real implemented shortcuts and closes on Escape and backdrop click', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    let closed = 0;
+    const { ShortcutsModal } = await loadModule(
+      '../src/components/ShortcutsModal.tsx',
+    );
+    await act(async () => {
+      root.render(React.createElement(ShortcutsModal, { onClose: () => { closed += 1; } }));
+      await flush();
+    });
+
+    const text = document.body.textContent ?? '';
+    for (const expected of [
+      'Ctrl+K',
+      '⌘+K',
+      '命令面板与搜索',
+      '快捷键速查',
+      'Alt+Tab',
+      'Alt+W',
+      'Ctrl+S',
+      'Esc',
+    ]) {
+      assert.ok(text.includes(expected), `expected shortcut text "${expected}"`);
+    }
+
+    await act(async () => {
+      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush();
+    });
+    assert.equal(closed, 1);
+
+    const dialog = document.querySelector('[role="dialog"]');
+    assert.ok(dialog);
+    await act(async () => {
+      dialog.parentElement.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+      await flush();
+    });
+    assert.equal(closed, 2);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('QuickLookModal previews archive entries with truncation banner and shows open-in-new-tab for PDF', async () => {
+  const env = setupDom();
+  env.dom.window.matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const requestedUrls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      requestedUrls.push(u);
+      if (u.startsWith('/api/files/archive/list?')) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              { name: 'src/', isDir: true, size: 0, modTime: '2026-12-27T08:00:00Z' },
+              { name: 'src/main.go', isDir: false, size: 2048, modTime: '2026-12-27T08:05:00Z' },
+            ],
+            truncated: true,
+            total: 620,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { QuickLookModal } = await loadModule(
+      '../src/components/QuickLookModal.tsx',
+    );
+    const archiveItem = {
+      id: '1::backup.tar.gz',
+      name: 'backup.tar.gz',
+      mount: '1',
+      folder: '',
+      relPath: 'backup.tar.gz',
+      kind: 'archive',
+      cat: 'archive',
+      size: '12 KB',
+      mtime: '2026-12-27 08:00',
+      perm: 'RW',
+      rawUrl: '/api/files/raw?mountId=1&path=backup.tar.gz',
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(QuickLookModal, {
+          item: archiveItem,
+          siblings: [archiveItem],
+          onClose: () => {},
+          onSelect: () => {},
+          onSave: async () => {},
+          onOpenStackEditor: () => {},
+          onToast: () => {},
+        }),
+      );
+      await flush();
+      await flush();
+    });
+
+    assert.ok(
+      requestedUrls.some((u) => u.startsWith('/api/files/archive/list?mountId=1&path=backup.tar.gz')),
+      `expected archive list fetch, got ${JSON.stringify(requestedUrls)}`,
+    );
+    const archiveText = document.body.textContent ?? '';
+    assert.ok(archiveText.includes('src/main.go'));
+    assert.ok(archiveText.includes('目录'));
+    assert.ok(archiveText.includes('2.0 KB'));
+    assert.ok(archiveText.includes('超过 500 项'));
+
+    const pdfItem = {
+      id: '1::manual.pdf',
+      name: 'manual.pdf',
+      mount: '1',
+      folder: '',
+      relPath: 'manual.pdf',
+      kind: 'pdf',
+      cat: 'pdf',
+      size: '2 MB',
+      mtime: '2026-12-27 08:00',
+      perm: 'RO',
+      rawUrl: '/api/files/raw?mountId=1&path=manual.pdf',
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(QuickLookModal, {
+          item: pdfItem,
+          siblings: [pdfItem],
+          onClose: () => {},
+          onSelect: () => {},
+          onSave: async () => {},
+          onOpenStackEditor: () => {},
+          onToast: () => {},
+        }),
+      );
+      await flush();
+    });
+
+    const pdfLink = Array.from(document.querySelectorAll('a')).find(
+      (a) => a.textContent?.includes('在新窗口打开'),
+    );
+    assert.ok(pdfLink, 'PDF preview in QuickLookModal should render 在新窗口打开 link');
+    assert.equal(pdfLink.getAttribute('target'), '_blank');
+    assert.equal(pdfLink.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(pdfLink.getAttribute('href'), '/api/files/raw?mountId=1&path=manual.pdf');
+    assert.ok((document.body.textContent ?? '').includes('如手机浏览器仅显示第 1 页'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('PublicShareView PDF preview shows open-in-new-tab link and mobile hint', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('/api/public/shares/tok123/')) {
+        return new Response(
+          JSON.stringify({
+            share: { name: 'guide.pdf', isDir: false, allowDownload: true },
+            unlocked: true,
+            kind: 'pdf',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { PublicShareView } = await loadModule(
+      '../src/components/PublicShareView.tsx',
+    );
+    await act(async () => {
+      root.render(React.createElement(PublicShareView, { token: 'tok123' }));
+      await flush();
+      await flush();
+    });
+
+    const pdfLink = Array.from(document.querySelectorAll('a')).find(
+      (a) => a.textContent?.includes('在新窗口打开'),
+    );
+    assert.ok(pdfLink, 'PDF preview in PublicShareView should render 在新窗口打开 link');
+    assert.equal(pdfLink.getAttribute('target'), '_blank');
+    assert.equal(pdfLink.getAttribute('rel'), 'noopener noreferrer');
+    assert.ok((document.body.textContent ?? '').includes('如手机浏览器仅显示第 1 页'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('FilesView wires drag-and-drop upload highlight and subfolder target on folder rows/cards', () => {
+  const src = fs.readFileSync(
+    new URL('../src/components/FilesView.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.ok(src.includes('function folderDropProps(f: DemoFile)'));
+  assert.ok(src.includes('data-drop-folder'));
+  assert.ok(src.includes('e.stopPropagation();'));
+  assert.ok(src.includes('ring-2 ring-[var(--accent)]'));
+  assert.ok(src.includes('ring-2 ring-inset ring-[var(--accent)]'));
+  assert.ok(src.includes('folder: targetFolder'));
+  assert.ok(src.includes('folder={action.folder ?? subFolder}'));
+});
+
+test('FileSearchModal includes 快捷键速查 command entry', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    let shortcutsOpened = 0;
+    const { FileSearchModal } = await loadModule(
+      '../src/components/FileSearchModal.tsx',
+    );
+    await act(async () => {
+      root.render(
+        React.createElement(FileSearchModal, {
+          mounts: [],
+          isDemo: true,
+          initialMode: 'all',
+          onClose: () => {},
+          onNavigate: () => {},
+          onOpenShortcuts: () => { shortcutsOpened += 1; },
+          onAction: async () => {},
+          onToast: () => {},
+          onOpenStackEditor: () => {},
+          onShare: () => {},
+        }),
+      );
+      await flush();
+    });
+
+    const shortcutBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('快捷键速查'),
+    );
+    assert.ok(shortcutBtn, 'command palette should include 快捷键速查');
+    await act(async () => {
+      shortcutBtn.click();
+      await flush();
+    });
+    assert.equal(shortcutsOpened, 1);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});

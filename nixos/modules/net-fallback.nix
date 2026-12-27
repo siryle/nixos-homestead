@@ -9,6 +9,11 @@ let
   dnsCsv = lib.concatStringsSep "," dnsList;
 
   sambaEnabled = cfg.storage.enable && cfg.samba.enable;
+  dataPath =
+    if cfg.harbordesk.dataDir != null
+    then cfg.harbordesk.dataDir
+    else "${cfg.storage.mountPoint}/system/harbordesk";
+  managedSmbConfig = "${dataPath}/syshelper/samba/smb.conf";
   trustedInterfaces = cfg.samba.trustedInterfaces;
   configuredIfaces = lib.unique (
     (lib.optional (isStaticNet && net.interface != null && net.interface != "") net.interface)
@@ -62,6 +67,7 @@ let
       STATIC_GW=${lib.escapeShellArg (if isStaticNet then net.gateway else "")}
       STATIC_DNS=${lib.escapeShellArg (if isStaticNet then dnsCsv else "")}
       SAMBA_ENABLED=${if sambaEnabled then "1" else "0"}
+      MANAGED_SMB_CFG=${lib.escapeShellArg managedSmbConfig}
 
       log() {
         printf '[homelab-net-fallback] %s\n' "$*"
@@ -194,11 +200,19 @@ let
         fi
       fi
 
-      if [ "$SAMBA_ENABLED" -eq 1 ] && [ -r /etc/samba/smb.conf ]; then
-        sed -E "s|^[[:space:]]*interfaces[[:space:]]*=.*$|interfaces=lo ''${fallback_iface}|" /etc/samba/smb.conf > "$SMB_CFG.tmp"
-        chmod 0644 "$SMB_CFG.tmp"
-        mv "$SMB_CFG.tmp" "$SMB_CFG"
-        log "Prepared fallback Samba config at $SMB_CFG for 'lo $fallback_iface'."
+      if [ "$SAMBA_ENABLED" -eq 1 ]; then
+        smb_src=""
+        if [ -r "$MANAGED_SMB_CFG" ]; then
+          smb_src="$MANAGED_SMB_CFG"
+        elif [ -r /etc/samba/smb.conf ]; then
+          smb_src="/etc/samba/smb.conf"
+        fi
+        if [ -n "$smb_src" ]; then
+          sed -E "s|^[[:space:]]*interfaces[[:space:]]*=.*$|interfaces=lo ''${fallback_iface}|" "$smb_src" > "$SMB_CFG.tmp"
+          chmod 0644 "$SMB_CFG.tmp"
+          mv "$SMB_CFG.tmp" "$SMB_CFG"
+          log "Prepared fallback Samba config at $SMB_CFG from '$smb_src' for 'lo $fallback_iface'."
+        fi
       fi
 
       for port in "''${FALLBACK_PORTS[@]}"; do

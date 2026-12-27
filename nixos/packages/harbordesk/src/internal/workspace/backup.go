@@ -14,16 +14,26 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"harbordesk/internal/syshelper"
 )
 
 const archiveLimit int64 = 2 << 30
+const SyshelperBundleEntry = "syshelper-state.json"
 
 type Manifest struct {
-	Format    string    `json:"format"`
-	CreatedAt time.Time `json:"createdAt"`
-	DataDir   string    `json:"dataDir"`
-	StacksDir string    `json:"stacksDir"`
-	Excluded  []string  `json:"excluded"`
+	Format            string    `json:"format"`
+	SchemaVersion     int       `json:"schemaVersion"`
+	SyshelperIncluded bool      `json:"syshelperIncluded"`
+	CreatedAt         time.Time `json:"createdAt"`
+	DataDir           string    `json:"dataDir"`
+	StacksDir         string    `json:"stacksDir"`
+	Excluded          []string  `json:"excluded"`
+}
+
+// BackupOptions configures optional companion state bundled into a workspace backup.
+type BackupOptions struct {
+	SyshelperBundle []byte
 }
 
 type contextReader struct {
@@ -42,6 +52,20 @@ func (r contextReader) Read(data []byte) (int, error) {
 // its matching key, certificates, Docker contexts, task logs and managed YAML.
 // Historical archives, caches and business data are deliberately not recursive.
 func CreateBackup(ctx context.Context, db *sql.DB, root, stacks, output string) error {
+	return CreateBackupWithOptions(ctx, db, root, stacks, output, BackupOptions{})
+}
+
+// CreateBackupWithOptions creates a workspace backup archive, optionally bundling
+// companion syshelper state (syshelper-state.json) when opts.SyshelperBundle is non-empty.
+func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, output string, opts BackupOptions) error {
+	if len(opts.SyshelperBundle) > 0 {
+		if len(opts.SyshelperBundle) > syshelper.MaxBackupBundleBytes {
+			return fmt.Errorf("syshelper 备份包超过最大允许大小 (%d 字节)", syshelper.MaxBackupBundleBytes)
+		}
+		if !json.Valid(opts.SyshelperBundle) {
+			return fmt.Errorf("syshelper 备份包不是有效 JSON")
+		}
+	}
 	if _, err := os.Lstat(output); err == nil {
 		return fmt.Errorf("备份文件已存在：%s", output)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -130,11 +154,29 @@ func CreateBackup(ctx context.Context, db *sql.DB, root, stacks, output string) 
 		_, err = io.CopyN(writer, contextReader{ctx, input}, info.Size())
 		return err
 	}
-	manifest := Manifest{Format: "harbordesk/workspace-v1", CreatedAt: time.Now().UTC(), DataDir: root, StacksDir: stacks, Excluded: []string{"缓存和上传分片", "搜索索引缓存", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"}}
+	manifest := Manifest{
+		Format:            "harbordesk/workspace-v1",
+		SchemaVersion:     1,
+		SyshelperIncluded: len(opts.SyshelperBundle) > 0,
+		CreatedAt:         time.Now().UTC(),
+		DataDir:           root,
+		StacksDir:         stacks,
+		Excluded:          []string{"缓存和上传分片", "搜索索引缓存", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"},
+	}
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	writer, err := zw.Create("manifest.json")
 	if err == nil {
 		_, err = writer.Write(data)
+	}
+	if err == nil && len(opts.SyshelperBundle) > 0 {
+		header := &zip.FileHeader{Name: SyshelperBundleEntry, Method: zip.Deflate}
+		header.SetMode(0600)
+		header.SetModTime(manifest.CreatedAt)
+		var sw io.Writer
+		sw, err = zw.CreateHeader(header)
+		if err == nil {
+			_, err = sw.Write(opts.SyshelperBundle)
+		}
 	}
 	if err == nil {
 		err = add("data/harbordesk.db", snapshot)
@@ -289,7 +331,7 @@ func RestoreBackup(root, stacks, archive string) error {
 		if len(seen) >= 10000 || seen[name] || name != path.Clean(name) || strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || entry.Mode()&os.ModeSymlink != 0 || entry.FileInfo().IsDir() {
 			return fmt.Errorf("备份含有无效、重复或非普通文件路径：%s", name)
 		}
-		allowed := name == "manifest.json" || name == "data/harbordesk.db" || name == "data/secret.key"
+		allowed := name == "manifest.json" || name == SyshelperBundleEntry || name == "data/harbordesk.db" || name == "data/secret.key"
 		for _, prefix := range []string{"data/certificates/", "data/docker/", "data/tasks/", "data/logs/"} {
 			if strings.HasPrefix(name, prefix) {
 				allowed = true
@@ -310,6 +352,9 @@ func RestoreBackup(root, stacks, archive string) error {
 		}
 		if name == "manifest.json" && entry.UncompressedSize64 > 1<<20 {
 			return fmt.Errorf("备份清单超过 1 MiB")
+		}
+		if name == SyshelperBundleEntry && entry.UncompressedSize64 > uint64(syshelper.MaxBackupBundleBytes) {
+			return fmt.Errorf("syshelper 备份包超过 %d 字节", syshelper.MaxBackupBundleBytes)
 		}
 		if entry.UncompressedSize64 > uint64(archiveLimit) || total+entry.UncompressedSize64 > uint64(archiveLimit) {
 			return fmt.Errorf("备份解压后超过 2 GiB")
@@ -469,4 +514,52 @@ func RestoreBackup(root, stacks, archive string) error {
 		}
 	}
 	return nil
+}
+
+// ReadSyshelperBundle extracts syshelper-state.json from a workspace backup archive.
+// Returns (nil, nil) if the archive does not contain a companion syshelper bundle.
+func ReadSyshelperBundle(archive string) ([]byte, error) {
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	var match *zip.File
+	for _, entry := range reader.File {
+		if entry.Name != SyshelperBundleEntry {
+			continue
+		}
+		if match != nil {
+			return nil, fmt.Errorf("备份包含重复的 %s", SyshelperBundleEntry)
+		}
+		if entry.Mode()&os.ModeSymlink != 0 || entry.FileInfo().IsDir() {
+			return nil, fmt.Errorf("备份中的 %s 不是普通文件", SyshelperBundleEntry)
+		}
+		if entry.UncompressedSize64 > uint64(syshelper.MaxBackupBundleBytes) {
+			return nil, fmt.Errorf("syshelper 备份包超过 %d 字节", syshelper.MaxBackupBundleBytes)
+		}
+		match = entry
+	}
+	if match == nil {
+		return nil, nil
+	}
+	rc, err := match.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, int64(syshelper.MaxBackupBundleBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > syshelper.MaxBackupBundleBytes {
+		return nil, fmt.Errorf("syshelper 备份包超过 %d 字节", syshelper.MaxBackupBundleBytes)
+	}
+	if uint64(len(data)) != match.UncompressedSize64 {
+		return nil, fmt.Errorf("备份条目 %s 大小校验失败", SyshelperBundleEntry)
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("备份条目 %s 不是有效 JSON", SyshelperBundleEntry)
+	}
+	return data, nil
 }

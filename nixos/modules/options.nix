@@ -1,4 +1,4 @@
-{ host ? null, lib, ... }:
+{ host ? null, config, lib, ... }:
 
 let
   inherit (lib) mkOption types;
@@ -56,6 +56,8 @@ let
       "flakeAttr"
       "cookieSecure"
       "trustedProxies"
+      "dataDir"
+      "defaultMounts"
     ];
     hardware = [
       "lecooEcHwmon"
@@ -86,6 +88,10 @@ let
         "tempInfo"
         "tempCrit"
         "email"
+      ];
+      unitAlerts = [
+        "enable"
+        "units"
       ];
     };
   };
@@ -143,13 +149,13 @@ in
       };
 
       uid = mkOption {
-        type = types.int;
+        type = types.ints.positive;
         default = 1000;
         description = "UID for the primary administrator user.";
       };
 
       gid = mkOption {
-        type = types.int;
+        type = types.ints.positive;
         default = 1000;
         description = "GID for the primary administrator group.";
       };
@@ -323,7 +329,7 @@ in
       };
 
       flakeAttr = mkOption {
-        type = types.str;
+        type = types.strMatching "^[A-Za-z0-9._-]+$";
         default = "homeserver";
         description = "Flake nixosConfigurations attribute name used by harbordesk-syshelper.";
       };
@@ -338,6 +344,18 @@ in
         type = types.str;
         default = "";
         description = "Comma-separated trusted reverse proxy IPs/CIDRs passed via HARBORDESK_TRUSTED_PROXIES.";
+      };
+
+      dataDir = mkOption {
+        type = types.nullOr (types.strMatching "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$");
+        default = null;
+        description = "Directory for HarborDesk database, config, syshelper state, and runtime queues. Defaults to <storage.mountPoint>/system/harbordesk.";
+      };
+
+      defaultMounts = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Default HARBORDESK_MOUNTS specification (comma-separated name:path:mode entries). When null, defaults to storage:<storage.mountPoint>:rw so the whole data disk works even without data/media/public subdirectories; FileShelf's search indexer automatically skips appdata, system, cache, backups, lost+found, @eaDir, $RECYCLE.BIN, syshelper, and dataDir, and SMB blocks exporting system/ and HarborDesk data directories.";
       };
     };
 
@@ -455,6 +473,30 @@ in
           description = "Optional email recipient for smartd mail notifications (empty disables mail).";
         };
       };
+
+      unitAlerts = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enqueue HarborDesk alert-queue notifications when watched systemd services fail (OnFailure).";
+        };
+
+        units = mkOption {
+          type = types.listOf types.str;
+          default = [
+            "docker.service"
+            "samba-smbd.service"
+            "smartd.service"
+            "homelab-storage-ready.service"
+            "homelab-data-ssd-ready.service"
+            "nix-gc.service"
+            "nix-optimise.service"
+            "fstrim.service"
+            "harbordesk.service"
+          ];
+          description = "Systemd unit names to attach harbordesk-unit-alert@%n.service to via unitConfig.OnFailure (built-in conditional guards apply to the standard Homestead services so disabled units are never created as stubs).";
+        };
+      };
     };
   };
 
@@ -467,6 +509,22 @@ in
       {
         assertion = unknownHostKeys == [ ];
         message = "Unknown key(s) in host settings (settings.nix): ${lib.concatStringsSep ", " unknownHostKeys}. Check options.homestead in nixos/modules/options.nix for supported fields.";
+      }
+    ] ++ [
+      {
+        assertion =
+          config.homestead.harbordesk.dataDir == null
+          || !(lib.any (seg: seg == "." || seg == "..") (lib.splitString "/" config.homestead.harbordesk.dataDir));
+        message = "homestead.harbordesk.dataDir must not contain '.' or '..' path segments.";
+      }
+    ] ++ lib.optionals config.homestead.maintenance.smartd.enable [
+      {
+        assertion = config.homestead.maintenance.smartd.tempInfo < config.homestead.maintenance.smartd.tempCrit;
+        message = "homestead.maintenance.smartd.tempInfo must be strictly less than tempCrit.";
+      }
+      {
+        assertion = config.homestead.maintenance.smartd.autodetect || config.homestead.maintenance.smartd.devices != [ ];
+        message = "Set homestead.maintenance.smartd.autodetect = true or configure homestead.maintenance.smartd.devices when smartd is enabled.";
       }
     ];
 
@@ -528,6 +586,8 @@ in
         flakeAttr = mapHost [ "harbordesk" "flakeAttr" ];
         cookieSecure = mapHost [ "harbordesk" "cookieSecure" ];
         trustedProxies = mapHost [ "harbordesk" "trustedProxies" ];
+        dataDir = mapHost [ "harbordesk" "dataDir" ];
+        defaultMounts = mapHost [ "harbordesk" "defaultMounts" ];
       };
 
       hardware = {
@@ -560,6 +620,10 @@ in
           tempInfo = mapHost [ "maintenance" "smartd" "tempInfo" ];
           tempCrit = mapHost [ "maintenance" "smartd" "tempCrit" ];
           email = mapHost [ "maintenance" "smartd" "email" ];
+        };
+        unitAlerts = {
+          enable = mapHost [ "maintenance" "unitAlerts" "enable" ];
+          units = mapHost [ "maintenance" "unitAlerts" "units" ];
         };
       };
     };

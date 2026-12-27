@@ -160,8 +160,9 @@ func (s *Server) extractTransferAuditTarget(body []byte) string {
 }
 
 const (
-	workspaceAuditCapacity = 1000
-	workspaceLogCapacity   = 500
+	workspaceAuditCapacity       = 1000
+	workspaceWebDAVAuditCapacity = 200
+	workspaceLogCapacity         = 500
 )
 
 var componentLabels = map[string]string{
@@ -204,19 +205,21 @@ type workspaceLogEntry struct {
 }
 
 type workspaceLogs struct {
-	mu            sync.Mutex
-	db            *sql.DB
-	auditPath     string
-	auditSeq      uint64
-	flushedSeq    uint64
-	audits        []workspaceAuditEvent
-	logSeq        uint64
-	logs          []workspaceLogEntry
-	logsClearedAt time.Time
-	dirty         bool
-	demo          bool
-	stopCh        chan struct{}
-	wg            sync.WaitGroup
+	mu                      sync.Mutex
+	db                      *sql.DB
+	auditPath               string
+	auditSeq                uint64
+	flushedSeq              uint64
+	audits                  []workspaceAuditEvent
+	pendingClearAll         bool
+	pendingDeleteComponents map[string]bool
+	logSeq                  uint64
+	logs                    []workspaceLogEntry
+	logsClearedAt           time.Time
+	dirty                   bool
+	demo                    bool
+	stopCh                  chan struct{}
+	wg                      sync.WaitGroup
 }
 
 func newWorkspaceLogs(dataDir string, demo bool) *workspaceLogs {
@@ -291,13 +294,22 @@ func (wl *workspaceLogs) loadAuditFromSQL() {
 	if wl.db == nil {
 		return
 	}
-	rows, err := wl.db.Query(`SELECT id, seq, time, client, user_name, component, component_label, resource, resource_label, action, action_label, target, method, path, status, ok, duration_ms
-		FROM workspace_audit_events ORDER BY seq DESC LIMIT ?`, workspaceAuditCapacity)
+	rows, err := wl.db.Query(`
+		SELECT id, seq, time, client, user_name, component, component_label, resource, resource_label, action, action_label, target, method, path, status, ok, duration_ms
+		FROM (
+			SELECT * FROM workspace_audit_events WHERE resource != 'webdav' ORDER BY seq DESC LIMIT ?
+		)
+		UNION ALL
+		SELECT id, seq, time, client, user_name, component, component_label, resource, resource_label, action, action_label, target, method, path, status, ok, duration_ms
+		FROM (
+			SELECT * FROM workspace_audit_events WHERE resource = 'webdav' ORDER BY seq DESC LIMIT ?
+		)
+		ORDER BY seq ASC`, workspaceAuditCapacity, workspaceWebDAVAuditCapacity)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
-	var rev []workspaceAuditEvent
+	var items []workspaceAuditEvent
 	var maxSeq uint64
 	for rows.Next() {
 		var ev workspaceAuditEvent
@@ -310,13 +322,10 @@ func (wl *workspaceLogs) loadAuditFromSQL() {
 		if seq > maxSeq {
 			maxSeq = seq
 		}
-		rev = append(rev, ev)
-	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
+		items = append(items, ev)
 	}
 	wl.mu.Lock()
-	wl.audits = rev
+	wl.audits = items
 	wl.auditSeq = maxSeq
 	wl.flushedSeq = maxSeq
 	wl.mu.Unlock()
@@ -405,7 +414,7 @@ func (wl *workspaceLogs) flushAudit() {
 		return
 	}
 	wl.mu.Lock()
-	if !wl.dirty {
+	if !wl.dirty && !wl.pendingClearAll && len(wl.pendingDeleteComponents) == 0 {
 		wl.mu.Unlock()
 		return
 	}
@@ -413,7 +422,20 @@ func (wl *workspaceLogs) flushAudit() {
 	copy(snap, wl.audits)
 	snapLen := wl.auditSeq
 	prevFlushed := wl.flushedSeq
+	clearAll := wl.pendingClearAll
+	var deleteComps []string
+	if len(wl.pendingDeleteComponents) > 0 {
+		deleteComps = make([]string, 0, len(wl.pendingDeleteComponents))
+		for c := range wl.pendingDeleteComponents {
+			deleteComps = append(deleteComps, c)
+		}
+	}
 	wl.mu.Unlock()
+
+	deleteCompSet := make(map[string]bool, len(deleteComps))
+	for _, c := range deleteComps {
+		deleteCompSet[c] = true
+	}
 
 	persisted := false
 	maxFlushed := prevFlushed
@@ -423,7 +445,13 @@ func (wl *workspaceLogs) flushAudit() {
 			if maxFlushed > wl.flushedSeq {
 				wl.flushedSeq = maxFlushed
 			}
-			if wl.auditSeq == snapLen {
+			if clearAll {
+				wl.pendingClearAll = false
+			}
+			for _, c := range deleteComps {
+				delete(wl.pendingDeleteComponents, c)
+			}
+			if wl.auditSeq == snapLen && !wl.pendingClearAll && len(wl.pendingDeleteComponents) == 0 {
 				wl.dirty = false
 			}
 			wl.mu.Unlock()
@@ -436,6 +464,18 @@ func (wl *workspaceLogs) flushAudit() {
 			return
 		}
 		defer tx.Rollback()
+		if clearAll {
+			if _, err := tx.Exec(`DELETE FROM workspace_audit_events`); err != nil {
+				return
+			}
+			prevFlushed = 0
+		} else {
+			for _, c := range deleteComps {
+				if _, err := tx.Exec(`DELETE FROM workspace_audit_events WHERE component = ?`, c); err != nil {
+					return
+				}
+			}
+		}
 		stmt, err := tx.Prepare(`INSERT INTO workspace_audit_events(
 			id, seq, time, client, user_name, component, component_label,
 			resource, resource_label, action, action_label, target,
@@ -470,7 +510,7 @@ func (wl *workspaceLogs) flushAudit() {
 					seq = parsed
 				}
 			}
-			if prevFlushed > 0 && seq <= prevFlushed {
+			if !clearAll && !deleteCompSet[ev.Component] && prevFlushed > 0 && seq <= prevFlushed {
 				continue
 			}
 			okInt := 0
@@ -486,7 +526,10 @@ func (wl *workspaceLogs) flushAudit() {
 			inserted++
 		}
 		if inserted > 0 {
-			if _, err := tx.Exec(`DELETE FROM workspace_audit_events WHERE id NOT IN (SELECT id FROM workspace_audit_events ORDER BY seq DESC LIMIT ?)`, workspaceAuditCapacity); err != nil {
+			if _, err := tx.Exec(`DELETE FROM workspace_audit_events WHERE resource != 'webdav' AND id NOT IN (SELECT id FROM workspace_audit_events WHERE resource != 'webdav' ORDER BY seq DESC LIMIT ?)`, workspaceAuditCapacity); err != nil {
+				return
+			}
+			if _, err := tx.Exec(`DELETE FROM workspace_audit_events WHERE resource = 'webdav' AND id NOT IN (SELECT id FROM workspace_audit_events WHERE resource = 'webdav' ORDER BY seq DESC LIMIT ?)`, workspaceWebDAVAuditCapacity); err != nil {
 				return
 			}
 		}
@@ -579,10 +622,40 @@ func (wl *workspaceLogs) recordAudit(ev workspaceAuditEvent) {
 	}
 	ev.ComponentName = componentLabel(ev.Component)
 	wl.audits = append(wl.audits, ev)
-	if len(wl.audits) > workspaceAuditCapacity {
-		wl.audits = wl.audits[len(wl.audits)-workspaceAuditCapacity:]
-	}
+	wl.pruneAuditsLocked()
 	wl.dirty = true
+}
+
+func (wl *workspaceLogs) pruneAuditsLocked() {
+	var nonDAV, dav int
+	for _, a := range wl.audits {
+		if a.Resource == "webdav" {
+			dav++
+		} else {
+			nonDAV++
+		}
+	}
+	dropNonDAV := max(0, nonDAV-workspaceAuditCapacity)
+	dropDAV := max(0, dav-workspaceWebDAVAuditCapacity)
+	if dropNonDAV == 0 && dropDAV == 0 {
+		return
+	}
+	kept := make([]workspaceAuditEvent, 0, len(wl.audits)-dropNonDAV-dropDAV)
+	for _, a := range wl.audits {
+		if a.Resource == "webdav" {
+			if dropDAV > 0 {
+				dropDAV--
+				continue
+			}
+		} else {
+			if dropNonDAV > 0 {
+				dropNonDAV--
+				continue
+			}
+		}
+		kept = append(kept, a)
+	}
+	wl.audits = kept
 }
 
 func componentLabel(c string) string {
@@ -1290,6 +1363,8 @@ func (s *Server) workspaceAuditHandler(w http.ResponseWriter, r *http.Request) {
 			s.logs.mu.Lock()
 			if comp == "" {
 				s.logs.audits = []workspaceAuditEvent{}
+				s.logs.pendingClearAll = true
+				s.logs.pendingDeleteComponents = nil
 				s.logs.dirty = true
 			} else {
 				kept := make([]workspaceAuditEvent, 0, len(s.logs.audits))
@@ -1299,6 +1374,12 @@ func (s *Server) workspaceAuditHandler(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				s.logs.audits = kept
+				if !s.logs.pendingClearAll {
+					if s.logs.pendingDeleteComponents == nil {
+						s.logs.pendingDeleteComponents = map[string]bool{}
+					}
+					s.logs.pendingDeleteComponents[comp] = true
+				}
 				s.logs.dirty = true
 			}
 			s.logs.mu.Unlock()

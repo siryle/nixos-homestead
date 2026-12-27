@@ -284,7 +284,7 @@ export function ClassicSidebarShell({
             <span className="flex items-center gap-1.5 text-[var(--fg-2)]">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  dockerHealthy ? 'bg-emerald-500' : 'bg-[var(--fg-3)]'
+                  dockerHealthy ? 'bg-[var(--success)]' : 'bg-[var(--fg-3)]'
                 }`}
               />
               Docker
@@ -339,14 +339,14 @@ export function ClassicSidebarShell({
             </div>
           </div>
         </div>
-        {isAdmin && !isDemo && <PowerMenuButton className="w-7 h-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-rose-500 cursor-pointer shrink-0" />}
+        {isAdmin && !isDemo && <PowerMenuButton className="w-7 h-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--danger)] cursor-pointer shrink-0" />}
         {!isDemo && (
           <button
             type="button"
             onClick={onLogout}
             title="退出登录"
             aria-label="退出登录"
-            className="w-7 h-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-rose-500 cursor-pointer transition-colors shrink-0"
+            className="w-7 h-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--danger)] cursor-pointer transition-colors shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />
           </button>

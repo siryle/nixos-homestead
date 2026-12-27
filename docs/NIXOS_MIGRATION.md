@@ -61,17 +61,20 @@ Docker 自己恢复历史容器的路径也受此依赖约束；HarborDesk 同�
   data/                     # Samba 共享 data
   media/                    # Samba 共享 media
   public/                   # Samba 共享 public（仍需 admin 登录）
-  appdata/harbordesk/       # HarborDesk 配置、harbordesk.db、证书、任务与备份
+  system/harbordesk/        # HarborDesk 配置、harbordesk.db、证书、任务、syshelper 与备份
     mounts/                 # FileShelf 自动扫描目录（默认为空，避免扫描 /mnt）
+    runtime/alert-queue/    # 系统告警队列（smartd / nixos-action）
+    syshelper/              # 特权助手状态、nixos-job.{json,log}、Samba 配置
+  appdata/                  # 保留不动（若旧版曾位于 appdata/harbordesk，需手动迁移或用 harbordesk.dataDir 固定）
   stacks/                   # HarborDesk (StackPier) 管理的应用 Compose 栈
-  backups/ domains/ isos/ lxc/ system/   # 保持不动，不经 Samba 共享
+  backups/ domains/ isos/ lxc/   # 保持不动，不经 Samba 共享
 
-/srv/data-ssd/              # 可选副盘（512G 系统盘剩余 p4，不开 Samba）
+/srv/data-ssd/              # 可选副盘（512G 系统盘剩余 p4，不开 Samba，挂载不启用 nosuid）
   docker/                   # Docker data-root（启用 ssdData 时）
   files/                    # 仅挂载给 HarborDesk FileShelf 使用（0770 ${admin.name}:${admin.name}）
 ```
 
-在 HarborDesk 中应仅挂载 `/srv/data-ssd/files`（以及按需挂载 `data/`、`media/`、`public/`），不要直接挂载 `/srv/storage` 或 `/srv/data-ssd` 根目录，避免索引到 `docker/`、`appdata/` 或 `system/`。
+HarborDesk 默认挂载整块主数据盘 `storage:/srv/storage:rw`（无需预先存在 `data`/`media`/`public` 子目录；可通过 `harbordesk.defaultMounts` 覆盖为显式子目录）。FileShelf 搜索索引会自动跳过 `appdata`、`system`、`cache`、`backups`、`lost+found`、`@eaDir`、`$RECYCLE.BIN`、`syshelper` 及 `harbordesk.dataDir`，Samba 也会阻止导出 `system/` 与 HarborDesk 数据目录。如需使用 `/srv/data-ssd/files` 可在 FileShelf 中按需添加。
 
 不递归改写整个数据盘的所有者和权限。
 服务首次启动时只创建缺失的必要目录；已有目录的内容与权限不由这些脚本批量调整。
@@ -80,7 +83,7 @@ HarborDesk 直接以原生进程运行在宿主机，Compose 中的绑定挂载�
 
 ## 管理入口
 
-SSH 按 `admin.allowPasswordAuth` 支持密码登录（启用时同时允许 `root` SSH 登录）。
+SSH 按 `admin.allowPasswordAuth` 控制普通用户密码登录；`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时才允许。
 管理员保留正常登录 shell，sudo 使用目标机器上设置的管理员密码。
 
 Samba 只监听指定局域网接口与回环接口，只开放该接口上的 TCP 445，要求 SMB3 和加密。
@@ -91,9 +94,8 @@ HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容
 
 ## 版本与回退
 
-初始 Nixpkgs 固定为 NixOS 26.11 稳定分支的具体提交。
-`nixos/flake.lock` 已在 VMware 的 NixOS 环境生成并验证，随本项目保留。
-升级时显式修改输入提交、更新锁文件、构建并验证，再切换运行配置。
+Nixpkgs 跟踪 `nixos-26.11` 稳定分支，精确已验证提交锁定在 `nixos/flake.lock`。
+日常更新通过 `nix flake update nixpkgs --flake path:./nixos` 更新锁文件；跨大版本升级时显式切换分支、构建并验证后再切换运行配置。
 `system.stateVersion` 保持首次安装时的值，不随普通升级修改。
 
 HarborDesk 源码已合并至本项目 `nixos/packages/harbordesk/src/`，由 Nix 从源码构建前端、主程序和 syshelper（见 `nixos/packages/harbordesk/SOURCE.md`）。

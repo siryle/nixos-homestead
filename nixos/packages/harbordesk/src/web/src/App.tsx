@@ -60,6 +60,12 @@ const FileSearchModal = lazy(() =>
   })),
 );
 
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({
+    default: m.ShortcutsModal,
+  })),
+);
+
 const FileActionModal = lazy(() =>
   import('./components/FileActionModal').then((m) => ({
     default: m.FileActionModal,
@@ -333,8 +339,21 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function isShortcutIgnoredTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target.closest(
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .cm-editor, .xterm',
+    )
+  ) {
+    return true;
+  }
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
 export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [globalShare, setGlobalShare] = useState<DemoFile | null>(null);
   const [fileFolder, setFileFolder] = useState('');
   const [mount, setMount] = useState<MountId>('media');
@@ -833,6 +852,9 @@ export default function App() {
     const open = () => {
       if (!isDemo) setSearchOpen(true);
     };
+    const openShortcuts = () => {
+      setShortcutsOpen(true);
+    };
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (layoutMode === 'desktop') setMenuOpen(false);
@@ -842,6 +864,18 @@ export default function App() {
         if (isTerminalOrCodeEditor(e.target)) return;
         e.preventDefault();
         setSearchOpen(true);
+        return;
+      }
+      if (
+        e.key === '?' &&
+        !e.isComposing &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        if (isShortcutIgnoredTarget(e.target)) return;
+        e.preventDefault();
+        setShortcutsOpen((openNow) => !openNow);
         return;
       }
       if (layoutMode !== 'desktop') return;
@@ -865,9 +899,11 @@ export default function App() {
       }
     };
     window.addEventListener('harbordesk:search', open);
+    window.addEventListener('harbordesk:shortcuts', openShortcuts);
     window.addEventListener('keydown', key);
     return () => {
       window.removeEventListener('harbordesk:search', open);
+      window.removeEventListener('harbordesk:shortcuts', openShortcuts);
       window.removeEventListener('keydown', key);
     };
   }, [authUser, isDemo, layoutMode, openWindows.length, focusedWinId]);
@@ -926,6 +962,7 @@ export default function App() {
     setActiveModalTaskId(null);
     setPendingTaskId(null);
     setSearchOpen(false);
+    setShortcutsOpen(false);
     setGlobalShare(null);
     setPendingCompose(null);
     setPendingStackEditor(null);
@@ -1196,6 +1233,7 @@ export default function App() {
             if (authUser && !isDemo) void refreshLive(authUser);
             if (isAdmin) void refreshHardware();
           }}
+          onPasswordChanged={() => void handleLogout()}
           onAction={handleAction}
           onToast={showToast}
         />
@@ -1257,6 +1295,7 @@ export default function App() {
           }}
           onFocusWindow={(id) => (layoutMode === 'sidebar' ? openApp(id) : focusWindow(id))}
           onRunCommand={handleRunCommand}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onAction={handleAction}
           onToast={showToast}
           onOpenStackEditor={(name, compose) => {
@@ -1268,6 +1307,9 @@ export default function App() {
           }}
           onShare={setGlobalShare}
         />
+      )}
+      {shortcutsOpen && (
+        <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
       )}
       {globalShare && snapshot && (
         <FileActionModal

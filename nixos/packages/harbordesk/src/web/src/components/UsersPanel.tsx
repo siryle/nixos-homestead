@@ -33,8 +33,10 @@ async function prepareAvatarBlob(file: File): Promise<Blob> {
 
 export function UsersPanel({
   currentUser,
+  onPasswordChanged,
 }: {
   currentUser: AuthUser | null;
+  onPasswordChanged?: () => void | Promise<void>;
 }) {
   const [error, setError] = useState('');
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -46,7 +48,11 @@ export function UsersPanel({
       method: 'POST',
       body: JSON.stringify({ oldPassword, newPassword: password }),
     });
-    location.reload();
+    if (onPasswordChanged) {
+      await onPasswordChanged();
+    } else {
+      location.reload();
+    }
   }
 
   const fileRef = useRef<HTMLInputElement>(null);

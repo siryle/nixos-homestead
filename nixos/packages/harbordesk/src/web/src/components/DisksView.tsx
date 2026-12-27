@@ -890,7 +890,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                 type="button"
                 disabled={busy || confirmName.trim() !== initPlan.device}
                 onClick={() => void handleExecuteInit()}
-                className="h-8 px-4 rounded-[10px] bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                className="h-8 px-4 rounded-[10px] bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors"
               >
                 {busy ? '正在执行…' : '确认擦除并初始化'}
               </button>

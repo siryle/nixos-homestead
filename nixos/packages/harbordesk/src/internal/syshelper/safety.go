@@ -99,7 +99,19 @@ func ValidateShareName(name string) error {
 	return nil
 }
 
+func isSameOrSubpath(target, base string) bool {
+	return target == base || strings.HasPrefix(target, base+"/")
+}
+
+func isParentOf(target, child string) bool {
+	return strings.HasPrefix(child, target+"/")
+}
+
 func ValidateSharePath(p string) error {
+	return ValidateSharePathWithProtected(p, nil)
+}
+
+func ValidateSharePathWithProtected(p string, extraProtected []string) error {
 	p = strings.TrimSpace(p)
 	if p == "" || !strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") || strings.ContainsAny(p, "\r\n") {
 		return fmt.Errorf("共享路径必须是合法的绝对路径")
@@ -114,12 +126,50 @@ func ValidateSharePath(p string) error {
 	if err != nil {
 		return fmt.Errorf("共享路径无效: %w", err)
 	}
+	builtInBlocked := []struct {
+		path   string
+		reason string
+	}{
+		{"/srv/data-ssd/docker", "禁止将 Docker 系统数据目录导出为 SMB 共享"},
+		{"/srv/storage/system", "禁止将系统目录 /srv/storage/system 导出为 SMB 共享"},
+		{"/srv/storage/system/harbordesk", "禁止将 HarborDesk 数据目录导出为 SMB 共享"},
+		{"/srv/storage/appdata/harbordesk", "禁止将 HarborDesk 数据目录导出为 SMB 共享"},
+		{"/var/lib/harbordesk", "禁止将 HarborDesk 数据目录导出为 SMB 共享"},
+	}
+	var resolvedExtra []string
+	for _, raw := range extraProtected {
+		ep := strings.TrimSpace(raw)
+		if ep == "" || !strings.HasPrefix(ep, "/") {
+			continue
+		}
+		epClean := path.Clean(ep)
+		if epClean == "/" {
+			continue
+		}
+		resolvedExtra = append(resolvedExtra, epClean)
+		if epRes, rerr := resolveWithExistingAncestor(epClean); rerr == nil && epRes != epClean && epRes != "/" {
+			resolvedExtra = append(resolvedExtra, epRes)
+		}
+	}
 	for _, target := range []string{cleaned, resolved} {
+		if isSameOrSubpath(target, "/var/lib/harbordesk") {
+			return fmt.Errorf("禁止将 HarborDesk 数据目录导出为 SMB 共享")
+		}
 		if !strings.HasPrefix(target, "/srv/") && !strings.HasPrefix(target, "/mnt/") {
 			return fmt.Errorf("共享路径仅允许位于 /srv/ 或 /mnt/ 下")
 		}
-		if target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/data-ssd/docker") {
+		if target == "/srv/data-ssd" {
 			return fmt.Errorf("禁止将 Docker 系统数据目录导出为 SMB 共享")
+		}
+		for _, rule := range builtInBlocked {
+			if isSameOrSubpath(target, rule.path) || isParentOf(target, rule.path) {
+				return fmt.Errorf("%s", rule.reason)
+			}
+		}
+		for _, ep := range resolvedExtra {
+			if isSameOrSubpath(target, ep) || isParentOf(target, ep) {
+				return fmt.Errorf("禁止将受保护目录 %s（或其父/子目录）导出为 SMB 共享", ep)
+			}
 		}
 	}
 	return nil
@@ -192,7 +242,7 @@ func ValidateInterfaceList(ifaces []string) ([]string, error) {
 
 func ValidateConnName(name string) error {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.HasPrefix(name, "-") || !reConnName.MatchString(name) {
+	if name == "" || strings.HasPrefix(name, "-") || strings.Contains(name, "..") || !reConnName.MatchString(name) {
 		return fmt.Errorf("NetworkManager 连接名不合法")
 	}
 	return nil
@@ -399,7 +449,7 @@ func ValidateDiagTarget(target string) error {
 }
 
 func ValidateSSID(ssid string) error {
-	if ssid == "" || len(ssid) > 64 || strings.HasPrefix(ssid, "-") || strings.ContainsAny(ssid, "\x00\r\n") {
+	if ssid == "" || len(ssid) > 64 || strings.HasPrefix(ssid, "-") || strings.Contains(ssid, "/") || strings.Contains(ssid, "..") || strings.ContainsAny(ssid, "\x00\r\n") {
 		return fmt.Errorf("Wi-Fi 名称（SSID）无效")
 	}
 	return nil

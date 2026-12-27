@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchNetworkOverview, type HostNetTrafficPoint } from '../../hostApi';
 import { formatBytes, formatSpeed } from '../../lib/format';
+import { useVisibilityPoll } from '../../lib/useVisibilityPoll';
 import type { DemoMount, DemoSnapshot, HardwareInfo, PageId, SystemStatus } from '../../types';
 
 export interface StoragePoolEntry {
@@ -122,36 +123,34 @@ export function SystemWidget({
     txNow: number;
   }>({ rxSeries: [], txSeries: [], rxNow: 0, txNow: 0 });
 
+  const trafficInFlightRef = useRef(false);
+  const pollTraffic = useCallback(async () => {
+    if (trafficInFlightRef.current) return;
+    trafficInFlightRef.current = true;
+    try {
+      const overview = await fetchNetworkOverview();
+      const primary = overview.interfaces?.find((i) => i.defaultRoute)?.name;
+      const agg = aggregateTraffic(overview.trafficHistory ?? [], primary);
+      setTraffic((prev) => {
+        if (agg.rxSeries.length >= 2) return agg;
+        const nextRx = [...prev.rxSeries.slice(-17), agg.rxNow];
+        const nextTx = [...prev.txSeries.slice(-17), agg.txNow];
+        return { rxSeries: nextRx, txSeries: nextTx, rxNow: agg.rxNow, txNow: agg.txNow };
+      });
+    } catch {
+      // Best-effort telemetry; keep rendering cleanly without blocking UI.
+    } finally {
+      trafficInFlightRef.current = false;
+    }
+  }, []);
+
+  const pollEnabled = visible && isAdmin && live;
   useEffect(() => {
-    if (!visible || !isAdmin || !live) return;
-    let stopped = false;
-    let timer: number | undefined;
-    const poll = async () => {
-      if (stopped) return;
-      if (!document.hidden) {
-        try {
-          const overview = await fetchNetworkOverview();
-          if (stopped) return;
-          const primary = overview.interfaces?.find((i) => i.defaultRoute)?.name;
-          const agg = aggregateTraffic(overview.trafficHistory ?? [], primary);
-          setTraffic((prev) => {
-            if (agg.rxSeries.length >= 2) return agg;
-            const nextRx = [...prev.rxSeries.slice(-17), agg.rxNow];
-            const nextTx = [...prev.txSeries.slice(-17), agg.txNow];
-            return { rxSeries: nextRx, txSeries: nextTx, rxNow: agg.rxNow, txNow: agg.txNow };
-          });
-        } catch {
-          // Best-effort telemetry; keep rendering cleanly without blocking UI.
-        }
-      }
-      if (!stopped) timer = window.setTimeout(() => void poll(), 5000);
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-    };
-  }, [visible, isAdmin, live]);
+    if (!pollEnabled || (typeof document !== 'undefined' && document.hidden)) return;
+    void pollTraffic();
+  }, [pollEnabled, pollTraffic]);
+
+  useVisibilityPoll(() => void pollTraffic(), 10000, pollEnabled);
 
   const containers = snapshot?.containers ?? [];
   const runningContainers = containers.filter((c) => c.state === 'running').length;

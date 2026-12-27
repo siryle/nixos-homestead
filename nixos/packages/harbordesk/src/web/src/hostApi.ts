@@ -517,6 +517,7 @@ export interface HostSystemJobState {
   targetGen?: number;
   resultPath?: string;
   diffSummary?: string;
+  preflightWarnings?: string[];
   logTail?: string[];
   unit?: string;
 }
@@ -579,8 +580,8 @@ export type HostUpgradeMode =
   | 'set_channel_build'
   | 'set_channel';
 
-export function fetchSystemOverview(): Promise<HostSystemOverview> {
-  return request('/api/host/system/overview');
+export function fetchSystemOverview(signal?: AbortSignal): Promise<HostSystemOverview> {
+  return request('/api/host/system/overview', { signal });
 }
 
 export function fetchSystemJob(): Promise<HostSystemJobState> {
@@ -601,9 +602,11 @@ export function startSystemUpgrade(
 export function diffSystemGenerations(
   from: number,
   to = 0,
+  signal?: AbortSignal,
 ): Promise<HostSystemDiffResult> {
   return request('/api/host/system/generations/diff', {
     method: 'POST',
+    signal,
     body: JSON.stringify({ from, to }),
   });
 }

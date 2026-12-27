@@ -112,6 +112,34 @@ func (s *Service) listBlockDevices(ctx context.Context) ([]lsblkNode, error) {
 	return parsed.BlockDevices, nil
 }
 
+const disksOverviewCacheTTL = 20 * time.Second
+
+func (s *Service) invalidateDisksCache() {
+	s.disksCacheMu.Lock()
+	s.disksCacheAt = time.Time{}
+	s.disksCacheMu.Unlock()
+}
+
+func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error) {
+	s.disksCacheMu.Lock()
+	if !s.disksCacheAt.IsZero() && time.Since(s.disksCacheAt) < disksOverviewCacheTTL {
+		ov := s.disksCacheVal
+		s.disksCacheMu.Unlock()
+		return ov, nil
+	}
+	s.disksCacheMu.Unlock()
+
+	ov, err := s.disksOverview(ctx)
+	if err != nil {
+		return ov, err
+	}
+	s.disksCacheMu.Lock()
+	s.disksCacheVal = ov
+	s.disksCacheAt = time.Now()
+	s.disksCacheMu.Unlock()
+	return ov, nil
+}
+
 func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 	ov := DiskOverview{
 		Disks:           []DiskDevice{},
@@ -146,7 +174,7 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 		mm.Mounted = mountedByTarget[mm.MountPoint]
 		if mm.Mounted {
 			var fsStat syscall.Statfs_t
-			if err := syscall.Statfs(mm.MountPoint, &fsStat); err == nil {
+			if err := syscall.Statfs(mm.MountPoint, &fsStat); err == nil && fsStat.Bsize > 0 && fsStat.Blocks >= fsStat.Bfree {
 				mm.TotalBytes = fsStat.Blocks * uint64(fsStat.Bsize)
 				mm.UsedBytes = (fsStat.Blocks - fsStat.Bfree) * uint64(fsStat.Bsize)
 			}
@@ -159,7 +187,7 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 		pool.Mounted = mountedByTarget[pool.MountPoint]
 		if pool.Mounted {
 			var fsStat syscall.Statfs_t
-			if err := syscall.Statfs(pool.MountPoint, &fsStat); err == nil {
+			if err := syscall.Statfs(pool.MountPoint, &fsStat); err == nil && fsStat.Bsize > 0 && fsStat.Blocks >= fsStat.Bfree {
 				pool.TotalBytes = fsStat.Blocks * uint64(fsStat.Bsize)
 				pool.UsedBytes = (fsStat.Blocks - fsStat.Bfree) * uint64(fsStat.Bsize)
 			}
@@ -518,6 +546,7 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 		}
 		return nil, fmt.Errorf("保存存储状态失败（已回滚卸载 %s）: %w", mp, err)
 	}
+	s.invalidateDisksCache()
 	return DiskInitResult{Mount: mm, Output: strings.TrimSpace(logBuf.String())}, nil
 }
 
@@ -558,6 +587,7 @@ func (s *Service) diskMountByID(ctx context.Context, id string) (ManagedMount, e
 				return mm, err
 			}
 			mm.Mounted = true
+			s.invalidateDisksCache()
 			return mm, nil
 		}
 	}
@@ -607,6 +637,7 @@ func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[
 			return nil, err
 		}
 	}
+	s.invalidateDisksCache()
 	return map[string]any{"id": req.ID, "unmounted": true, "removed": req.Remove}, nil
 }
 
@@ -877,6 +908,7 @@ func (s *Service) mergerfsSave(ctx context.Context, req MergerFSSaveRequest) (Me
 		}
 		return MergerFSPool{}, fmt.Errorf("保存 mergerfs 状态失败: %w", err)
 	}
+	s.invalidateDisksCache()
 	return pool, nil
 }
 
@@ -894,6 +926,7 @@ func (s *Service) mergerfsMountByID(ctx context.Context, id string) (MergerFSPoo
 				}
 			}
 			pool.Mounted = true
+			s.invalidateDisksCache()
 			return pool, nil
 		}
 	}
@@ -925,5 +958,6 @@ func (s *Service) mergerfsUnmount(ctx context.Context, req MergerFSUnmountReques
 			return nil, err
 		}
 	}
+	s.invalidateDisksCache()
 	return map[string]any{"id": req.ID, "unmounted": true, "removed": req.Remove}, nil
 }

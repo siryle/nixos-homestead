@@ -594,17 +594,20 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 		defer s.netMu.Unlock()
 		s.rbMu.Lock()
 		pending := s.rollbackState.Pending && s.rollbackState.Connection == connName
-		if pending {
-			s.rollbackState = NetRollbackState{Pending: false}
-			if err := s.savePendingRollback(s.rollbackState); err != nil {
-				log.Printf("[syshelper] error: clear pending rollback failed for %s: %v", connName, err)
-			}
-		}
 		s.rbMu.Unlock()
 		if pending {
 			if err := s.restoreNMFromSnap(bgCtx, connName, prevCopy); err != nil {
 				log.Printf("[syshelper] error: auto rollback failed for %s: %v", connName, err)
+				return
 			}
+			s.rbMu.Lock()
+			if s.rollbackState.Pending && s.rollbackState.Connection == connName {
+				s.rollbackState = NetRollbackState{Pending: false}
+				if err := s.savePendingRollback(s.rollbackState); err != nil {
+					log.Printf("[syshelper] error: clear pending rollback failed for %s: %v", connName, err)
+				}
+			}
+			s.rbMu.Unlock()
 		}
 	})
 	st := s.rollbackState
@@ -657,25 +660,41 @@ func (s *Service) netRollback(ctx context.Context) (NetRollbackState, error) {
 		s.rollbackTimer.Stop()
 		s.rollbackTimer = nil
 	}
-	connName := s.rollbackState.Connection
-	s.rollbackState = NetRollbackState{Pending: false}
-	if err := s.savePendingRollback(s.rollbackState); err != nil {
-		log.Printf("[syshelper] error: clear pending rollback on rollback failed: %v", err)
-	}
+	prevState := s.rollbackState
+	connName := prevState.Connection
 	s.rbMu.Unlock()
 	if connName == "" {
+		s.rbMu.Lock()
+		s.rollbackState = NetRollbackState{Pending: false}
+		err := s.savePendingRollback(s.rollbackState)
+		s.rbMu.Unlock()
+		if err != nil {
+			log.Printf("[syshelper] error: clear empty pending rollback failed: %v", err)
+			return NetRollbackState{Pending: false}, err
+		}
 		return NetRollbackState{Pending: false}, nil
 	}
 	backupFile := filepath.Join(s.cfg.StateDir, NetworkBackupRel, connName+".snap")
 	raw, err := os.ReadFile(backupFile)
 	if err != nil {
-		return NetRollbackState{Pending: false}, fmt.Errorf("未找到回滚快照: %w", err)
+		return prevState, fmt.Errorf("未找到回滚快照: %w", err)
 	}
 	prev := parseNmcliKV(string(raw))
 	if err := s.restoreNMFromSnap(ctx, connName, prev); err != nil {
-		return NetRollbackState{Pending: false}, err
+		return prevState, err
 	}
-	return NetRollbackState{Pending: false}, nil
+	s.rbMu.Lock()
+	if s.rollbackState.Connection == connName {
+		s.rollbackState = NetRollbackState{Pending: false}
+	}
+	st := s.rollbackState
+	clearErr := s.savePendingRollback(NetRollbackState{Pending: false})
+	s.rbMu.Unlock()
+	if clearErr != nil {
+		log.Printf("[syshelper] error: clear pending rollback on rollback failed: %v", clearErr)
+		return st, clearErr
+	}
+	return st, nil
 }
 
 func readSysfs(p string) string {

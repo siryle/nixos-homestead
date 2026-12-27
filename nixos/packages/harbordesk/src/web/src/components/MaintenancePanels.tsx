@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../api';
+import { formatBytes, formatTime } from '../lib/format';
 import type { DemoStack, LiveBackup, LiveWorkspace } from '../types';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 
@@ -7,14 +8,6 @@ type Action = (
   type: string,
   payload?: Record<string, unknown>,
 ) => Promise<void>;
-const bytes = (n: number) =>
-  n < 1024
-    ? `${n} B`
-    : n < 1048576
-      ? `${(n / 1024).toFixed(1)} KB`
-      : n >= 1073741824
-        ? `${(n / 1073741824).toFixed(2)} GB`
-        : `${(n / 1048576).toFixed(1)} MB`;
 
 export function BackupsPanel({
   backups,
@@ -42,12 +35,14 @@ export function BackupsPanel({
           应用栈与数据卷归档 · {backups.length} 项
         </h2>
         <button
+          type="button"
           className={buttonClass}
           onClick={() => setDialog({ kind: 'create' })}
         >
           备份全部应用栈配置
         </button>
         <button
+          type="button"
           disabled={!selected.some((id) => backups.some((b) => b.id === id))}
           className={buttonClass + ' text-[var(--danger)]'}
           onClick={() => setDialog({ kind: 'delete' })}
@@ -137,9 +132,9 @@ export function BackupsPanel({
                   )}
                 </td>
                 <td className="p-3 whitespace-nowrap">
-                  {bytes(b.size)}
+                  {formatBytes(b.size)}
                   <p className="text-[var(--fg-2)]">
-                    {new Date(b.createdAt).toLocaleString()}
+                    {formatTime(b.createdAt)}
                   </p>
                 </td>
                 <td className="p-3 w-px whitespace-nowrap text-left">
@@ -151,6 +146,7 @@ export function BackupsPanel({
                       下载
                     </a>
                     <button
+                      type="button"
                       className={buttonClass}
                       onClick={() => setDialog({ kind: 'restore', backup: b })}
                     >
@@ -205,7 +201,7 @@ export function BackupsPanel({
   );
 }
 
-export function DockerCliPanel(_props: { onAction?: Action }) {
+export function DockerCliPanel() {
   const [command, setCommand] = useState('docker ps -a');
   const [history, setHistory] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
@@ -214,6 +210,7 @@ export function DockerCliPanel(_props: { onAction?: Action }) {
   const [output, setOutput] = useState<string>('');
   const [error, setError] = useState<string>('');
   const streamRef = useRef<EventSource | null>(null);
+  const finishedRef = useRef(false);
   const preRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -234,6 +231,7 @@ export function DockerCliPanel(_props: { onAction?: Action }) {
     if (!trimmed || running) return;
     streamRef.current?.close();
     streamRef.current = null;
+    finishedRef.current = false;
     setRunning(true);
     setError('');
     setOutput('');
@@ -275,12 +273,21 @@ export function DockerCliPanel(_props: { onAction?: Action }) {
         if (typeof data.output === 'string') setOutput(data.output);
         if (data.status) setStatus(data.status);
         if (data.status !== 'queued' && data.status !== 'running') {
+          finishedRef.current = true;
           setRunning(false);
           stream.close();
           if (streamRef.current === stream) streamRef.current = null;
         }
       });
       stream.onerror = () => {
+        if (finishedRef.current) {
+          stream.close();
+          if (streamRef.current === stream) streamRef.current = null;
+          return;
+        }
+        if (stream.readyState === EventSource.CONNECTING) {
+          return;
+        }
         setError('输出流连接中断');
         setRunning(false);
         stream.close();
@@ -404,7 +411,7 @@ export function DockerCliPanel(_props: { onAction?: Action }) {
           </div>
           <pre
             ref={preRef}
-            className="min-h-[180px] max-h-[420px] overflow-auto rounded-2xl border border-slate-800 bg-slate-950 p-4 text-xs font-mono-num leading-relaxed text-slate-200 whitespace-pre-wrap break-words m-0"
+            className="min-h-[180px] max-h-[420px] overflow-auto rounded-2xl border border-[var(--border)] bg-[var(--code-bg)] p-4 text-xs font-mono-num leading-relaxed text-[var(--code-fg)] whitespace-pre-wrap break-words m-0"
           >
             {output || (running ? '正在执行…' : '（无输出）')}
           </pre>
@@ -450,12 +457,13 @@ export function UpdatesPanel({
     <div className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center gap-3">
         <button
+          type="button"
           className={buttonClass}
           onClick={() => void onAction('updates.check').catch(() => {})}
         >
           检查更新
         </button>
-        <button className={buttonClass} onClick={() => setConfirm(true)}>
+        <button type="button" className={buttonClass} onClick={() => setConfirm(true)}>
           立即自动更新
         </button>
         <label className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-2)] hover:text-[var(--fg)] cursor-pointer select-none">
@@ -470,7 +478,7 @@ export function UpdatesPanel({
       <p className="text-[var(--fg-2)]">
         上次检查：
         {updates?.checkedAt
-          ? new Date(updates.checkedAt).toLocaleString()
+          ? formatTime(updates.checkedAt)
           : '尚未检查'}
         。自动更新遵循黑名单，手动升级会更新目标应用栈。
       </p>
@@ -495,6 +503,7 @@ export function UpdatesPanel({
                 </p>
               </div>
               <button
+                type="button"
                 className={buttonClass}
                 onClick={() =>
                   void onAction('stack.blacklist', { name: s.name }).catch(
@@ -505,6 +514,7 @@ export function UpdatesPanel({
                 {s.blacklisted ? '允许自动更新' : '排除应用栈'}
               </button>
               <button
+                type="button"
                 className={buttonClass}
                 onClick={() => {
                   setManual(s);

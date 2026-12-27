@@ -502,7 +502,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                     setBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" /> 确认清理
               </button>
@@ -576,7 +576,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                     setError((e as Error).message);
                   }
                 }}
-                className="h-8 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
+                className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
               >
                 确认删除
               </button>

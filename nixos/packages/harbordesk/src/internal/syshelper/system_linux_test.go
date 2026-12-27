@@ -111,4 +111,20 @@ func TestSystemJobStatusDetectsDeadUnit(t *testing.T) {
 	if got.Status != "error" {
 		t.Fatalf("expected dead running job to report error, got %q", got.Status)
 	}
+
+	// Within the startup grace period, a freshly launched job must NOT be marked error yet.
+	freshRaw, _ := json.Marshal(SystemJobState{
+		ID:        "job-fresh",
+		Mode:      "build",
+		Status:    "running",
+		Stage:     "starting",
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err := os.WriteFile(s.systemJobStatePath(), freshRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := s.systemJobStatus(context.Background())
+	if fresh.Status != "running" {
+		t.Fatalf("expected fresh job inside grace period to stay running, got %q (err=%q)", fresh.Status, fresh.Error)
+	}
 }

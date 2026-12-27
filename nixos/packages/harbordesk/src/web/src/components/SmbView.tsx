@@ -579,7 +579,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               </label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShareDraft(null)} className={buttonClass}>
+              <button type="button" disabled={saving} onClick={() => setShareDraft(null)} className={buttonClass}>
                 取消
               </button>
               <button type="submit" disabled={saving} className="h-8 px-4 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer">
@@ -615,7 +615,7 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setUserDraft(null)} className={buttonClass}>
+              <button type="button" disabled={saving} onClick={() => setUserDraft(null)} className={buttonClass}>
                 取消
               </button>
               <button type="submit" disabled={saving} className="h-8 px-4 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer">

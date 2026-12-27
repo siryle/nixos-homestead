@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FileText, Folder } from 'lucide-react';
+import { ExternalLink, FileText, Folder } from 'lucide-react';
 import { request } from '../api';
 import { renderMarkdownSafe } from '../lib/markdown';
 
@@ -184,6 +184,8 @@ export function PublicShareView({ token }: { token: string }) {
               <>
                 <nav className="flex flex-wrap gap-3 text-sm">
                   <button
+                    type="button"
+                    className="cursor-pointer hover:text-[var(--accent)] transition-colors"
                     onClick={() => {
                       setSub('');
                       setPreview(null);
@@ -199,6 +201,8 @@ export function PublicShareView({ token }: { token: string }) {
                       return (
                         <button
                           key={prefix}
+                          type="button"
+                          className="cursor-pointer hover:text-[var(--accent)] transition-colors"
                           onClick={() => {
                             setSub(prefix);
                             setPreview(null);
@@ -216,6 +220,7 @@ export function PublicShareView({ token }: { token: string }) {
                       className="p-3 flex justify-between border-b last:border-b-0 border-[var(--border)] text-sm"
                     >
                       <button
+                        type="button"
                         className="inline-flex items-center gap-1.5 text-left cursor-pointer hover:text-[var(--accent)] transition-colors"
                         onClick={() => {
                           setError('');
@@ -264,11 +269,30 @@ export function PublicShareView({ token }: { token: string }) {
                     className="w-full max-h-[70vh]"
                   />
                 ) : preview.kind === 'pdf' ? (
-                  <iframe
-                    src={raw(preview)}
-                    title={preview.name}
-                    className="w-full h-[75vh] border-0 bg-white"
-                  />
+                  <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                        <span className="font-medium text-[var(--fg)]">PDF 预览</span>
+                        <span className="text-[11px] text-[var(--fg-3)]">
+                          如手机浏览器仅显示第 1 页，请点击“在新窗口打开”查看完整 PDF
+                        </span>
+                      </div>
+                      <a
+                        href={raw(preview)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:bg-[var(--hover)] font-medium shrink-0 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> 在新窗口打开
+                      </a>
+                    </div>
+                    <iframe
+                      src={raw(preview)}
+                      title={preview.name}
+                      className="w-full h-[75vh] border-0 bg-white block"
+                    />
+                  </div>
                 ) : preview.kind === 'audio' ? (
                   <audio controls src={raw(preview)} />
                 ) : preview.kind === 'code' ||

@@ -6,17 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
+
+const walCheckpointThresholdBytes = 4 << 20 // 4 MiB
 
 // SearchDB holds the disposable FTS5 search index in its own SQLite database
 // (cache/search-index.db) so large directory trees never bloat harbordesk.db or
 // configuration backups.
 type SearchDB struct {
-	SQL     *sql.DB
-	ReadSQL *sql.DB
-	path    string
+	SQL           *sql.DB
+	ReadSQL       *sql.DB
+	path          string
+	optimizeCount atomic.Int64
 }
 
 func (s *SearchDB) Reader() *sql.DB {
@@ -103,6 +107,7 @@ CREATE TABLE IF NOT EXISTS file_entries (
 	size INTEGER NOT NULL DEFAULT 0,
 	is_dir INTEGER NOT NULL DEFAULT 0,
 	mtime INTEGER NOT NULL DEFAULT 0,
+	scan_epoch INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(mount_id, rel_path)
 );
 
@@ -123,7 +128,8 @@ CREATE TRIGGER IF NOT EXISTS file_entries_ad AFTER DELETE ON file_entries BEGIN
 	INSERT INTO file_entries_fts(file_entries_fts, rowid, name, rel_path, ext) VALUES('delete', old.id, old.name, old.rel_path, old.ext);
 END;
 
-CREATE TRIGGER IF NOT EXISTS file_entries_au AFTER UPDATE ON file_entries BEGIN
+DROP TRIGGER IF EXISTS file_entries_au;
+CREATE TRIGGER file_entries_au AFTER UPDATE OF name, rel_path, ext ON file_entries BEGIN
 	INSERT INTO file_entries_fts(file_entries_fts, rowid, name, rel_path, ext) VALUES('delete', old.id, old.name, old.rel_path, old.ext);
 	INSERT INTO file_entries_fts(rowid, name, rel_path, ext) VALUES (new.id, new.name, new.rel_path, new.ext);
 END;
@@ -131,16 +137,66 @@ END;
 CREATE INDEX IF NOT EXISTS idx_file_entries_dir_mtime_id ON file_entries(is_dir DESC, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_file_entries_mount_kind_dir_mtime_id ON file_entries(mount_id, kind, is_dir DESC, mtime DESC, id DESC);
 `
-	_, err := s.SQL.Exec(schema)
-	return err
+	if _, err := s.SQL.Exec(schema); err != nil {
+		return err
+	}
+	if !s.hasColumn("file_entries", "scan_epoch") {
+		if _, err := s.SQL.Exec(`ALTER TABLE file_entries ADD COLUMN scan_epoch INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SearchDB) hasColumn(table, col string) bool {
+	rows, err := s.SQL.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err == nil && name == col {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SearchDB) OptimizeCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.optimizeCount.Load()
 }
 
 func (s *SearchDB) Optimize() {
 	if s == nil || s.SQL == nil {
 		return
 	}
+	s.optimizeCount.Add(1)
 	_, _ = s.SQL.Exec(`INSERT INTO file_entries_fts(file_entries_fts) VALUES('optimize')`)
-	_, _ = s.SQL.Exec(`PRAGMA incremental_vacuum`)
+	// Only run incremental_vacuum when the DB was actually created with auto_vacuum=INCREMENTAL (2).
+	// Existing DBs with auto_vacuum=0 are left alone to avoid a blocking full VACUUM on startup.
+	var mode int
+	if err := s.SQL.QueryRow(`PRAGMA auto_vacuum`).Scan(&mode); err == nil && mode == 2 {
+		_, _ = s.SQL.Exec(`PRAGMA incremental_vacuum`)
+	}
+	_, _ = s.SQL.Exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+}
+
+// MaybeCheckpointWAL runs a non-blocking PASSIVE WAL checkpoint when the WAL file exceeds threshold.
+func (s *SearchDB) MaybeCheckpointWAL() {
+	if s == nil || s.SQL == nil || isMemorySearchDB(s.path) {
+		return
+	}
+	if st, err := os.Stat(s.path + "-wal"); err == nil && st.Size() >= walCheckpointThresholdBytes {
+		_, _ = s.SQL.Exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+	}
 }
 
 func (s *SearchDB) Close() error {

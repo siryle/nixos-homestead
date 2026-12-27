@@ -11,6 +11,7 @@ type Config struct {
 	SocketPath   string
 	SocketGroup  string
 	StateDir     string
+	DataDir      string
 	FlakeRoot    string
 	FlakeAttr    string
 	SystemAction string
@@ -28,5 +29,13 @@ func (s *Service) Serve(ctx context.Context) error {
 }
 
 func (s *Service) MountAll(ctx context.Context) error {
+	return fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
+}
+
+func (s *Service) ExportBackup() (*BackupBundle, []byte, error) {
+	return nil, nil, fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
+}
+
+func (s *Service) RestoreBackup(data []byte) error {
 	return fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
 }

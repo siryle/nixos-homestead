@@ -64,7 +64,7 @@ export function ActionDialog({
           </button>
           <button
             disabled={busy}
-            className={`rounded-[10px] px-4 py-2 text-white font-semibold cursor-pointer active:scale-[0.98] transition-all ${danger ? 'bg-red-600 hover:bg-red-700' : 'hd-btn-primary'}`}
+            className={`rounded-[10px] px-4 py-2 text-white font-semibold cursor-pointer active:scale-[0.98] transition-all ${danger ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]' : 'hd-btn-primary'}`}
           >
             {busy ? '正在处理…' : label}
           </button>

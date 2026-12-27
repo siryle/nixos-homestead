@@ -539,44 +539,74 @@ export function StacksView({
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((s) => (
-                    <tr
-                      key={s.name}
-                      className="border-b last:border-b-0 border-[var(--border)] hover:bg-[var(--hover)]/55"
-                    >
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                          <button
-                            type="button"
-                            onClick={() => openEditor(s)}
-                            className="font-semibold text-[13px] hover:text-[var(--accent)] cursor-pointer text-left truncate"
-                          >
-                            {s.name}
-                          </button>
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {statusBadge(s.status)}
-                      </td>
-                      <td className="py-3 px-3 font-mono-num text-xs whitespace-nowrap">
-                        {s.services}
-                      </td>
-                      <td className="py-3 px-3 font-mono-num text-xs text-[var(--fg-2)] whitespace-nowrap">
-                        {s.cpu} <span className="opacity-50">/</span> {s.mem}
-                      </td>
-                      <td className="py-3 px-4 w-px whitespace-nowrap text-left">
-                        {renderStackActions(s, 'start')}
+                  {filtered.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="py-10 px-4 text-center text-xs text-[var(--fg-3)]"
+                      >
+                        暂无匹配的应用栈
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filtered.map((s) => (
+                      <tr
+                        key={s.name}
+                        className="border-b last:border-b-0 border-[var(--border)] hover:bg-[var(--hover)]/55"
+                      >
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                            <button
+                              type="button"
+                              onClick={() => openEditor(s)}
+                              className="font-semibold text-[13px] hover:text-[var(--accent)] cursor-pointer text-left truncate"
+                            >
+                              {s.name}
+                            </button>
+                            {s.hasUpdate && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--warning-soft)] text-[var(--warning)] shrink-0">
+                                有更新
+                              </span>
+                            )}
+                            {s.blacklisted && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                                已锁定
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {statusBadge(s.status)}
+                        </td>
+                        <td className="py-3 px-3 font-mono-num text-xs whitespace-nowrap">
+                          {s.services}
+                        </td>
+                        <td className="py-3 px-3 font-mono-num text-xs text-[var(--fg-2)] whitespace-nowrap">
+                          {s.cpu} <span className="opacity-50">/</span> {s.mem}
+                        </td>
+                        <td className="py-3 px-4 w-px whitespace-nowrap text-left">
+                          {renderStackActions(s, 'start')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-[14px] hd-card py-12 px-4 text-center text-xs text-[var(--fg-3)]">
+              暂无匹配的应用栈
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {filtered.map((s) => (
-                <StackCard key={s.name} stack={s} actions={renderStackActions(s)} />
+                <StackCard
+                  key={s.name}
+                  stack={s}
+                  onOpen={() => openEditor(s)}
+                  actions={renderStackActions(s)}
+                />
               ))}
             </div>
           ))}
@@ -888,7 +918,7 @@ export function StacksView({
           <NetworksPanel networks={networks} onAction={onAction} />
         )}
 
-        {sub === 'cli' && live && <DockerCliPanel onAction={onAction} />}
+        {sub === 'cli' && live && <DockerCliPanel />}
         {sub === 'updates' && live && (
           <UpdatesPanel
             workspace={workspace}
@@ -1191,8 +1221,9 @@ export function StacksView({
             <>
               <button
                 type="button"
+                disabled={confirmBusy}
                 onClick={() => setConfirmState(null)}
-                className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs cursor-pointer"
+                className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs disabled:opacity-40 cursor-pointer"
               >
                 取消
               </button>
@@ -1212,7 +1243,7 @@ export function StacksView({
                 }}
                 className={`h-8 px-3.5 rounded-lg text-white text-xs font-semibold cursor-pointer ${
                   confirmState.danger
-                    ? 'bg-red-600 hover:bg-red-500'
+                    ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]'
                     : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
                 }`}
               >
@@ -1250,7 +1281,7 @@ export function StacksView({
                     .then(() => setShowVolCleanup(false))
                     .catch(() => {})
                 }
-                className="h-8 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors"
               >
                 确认删除清单（{unusedVols.length}）
               </button>

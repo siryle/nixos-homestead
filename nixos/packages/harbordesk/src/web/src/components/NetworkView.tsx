@@ -403,7 +403,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                     })
                     .catch((err) => onToast(`确认失败：${err instanceof Error ? err.message : String(err)}`))
                 }
-                className="h-8 px-3 rounded-[10px] bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                className="h-8 px-3 rounded-[10px] bg-[var(--warning-btn)] hover:bg-[var(--warning-btn-hover)] text-white font-semibold cursor-pointer transition-colors"
               >
                 确认保留
               </button>
@@ -729,7 +729,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
               </>
             )}
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditIface(null)} className={buttonClass}>
+              <button type="button" disabled={saving} onClick={() => setEditIface(null)} className={buttonClass}>
                 取消
               </button>
               <button type="submit" disabled={saving} className="h-8 px-4 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer">

@@ -23,6 +23,7 @@ import {
   type LayoutMode,
   type WallpaperId,
 } from '../lib/desktopPrefs';
+import { formatBytes } from '../lib/format';
 import type {
   AuthUser,
   DemoAutomation,
@@ -71,6 +72,7 @@ interface SettingsViewProps {
   onLayoutModeChange?: (next: LayoutMode) => void;
   onResetDesktopLayout?: () => void;
   onRefreshStatus: () => void;
+  onPasswordChanged?: () => void | Promise<void>;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -81,16 +83,6 @@ const SCHEDULE_OPTIONS = [
   { value: 'weekly', label: '每周一次（7 天间隔）' },
   { value: '0 3 * * *', label: '自定义：每天 03:00 (Cron)' },
 ];
-
-function formatHostBytes(n: number): string {
-  return n < 1024
-    ? `${n} B`
-    : n < 1048576
-      ? `${(n / 1024).toFixed(1)} KB`
-      : n >= 1073741824
-        ? `${(n / 1073741824).toFixed(2)} GB`
-        : `${(n / 1048576).toFixed(1)} MB`;
-}
 
 function formatTempC(val?: number | null): string {
   if (val == null || !Number.isFinite(val)) return '—';
@@ -152,6 +144,7 @@ export function SettingsView({
   onLayoutModeChange,
   onResetDesktopLayout,
   onRefreshStatus,
+  onPasswordChanged,
   onAction,
   onToast,
 }: SettingsViewProps) {
@@ -335,7 +328,7 @@ export function SettingsView({
                         </div>
                       </StatusCell>
                       <StatusCell label="内存">
-                        {workspace?.info?.usedMemory == null ? '—' : formatHostBytes(workspace.info.usedMemory)} / {workspace?.info?.totalMemory ? formatHostBytes(workspace.info.totalMemory) : '—'}
+                        {workspace?.info?.usedMemory == null ? '—' : formatBytes(workspace.info.usedMemory)} / {workspace?.info?.totalMemory ? formatBytes(workspace.info.totalMemory) : '—'}
                         <div className="settings-status-metrics"><span>占用 <b>{workspace?.info?.usedMemory != null && workspace.info.totalMemory > 0 ? Math.round(100 * workspace.info.usedMemory / workspace.info.totalMemory) + '%' : '—'}</b></span></div>
                       </StatusCell>
                       <StatusCell label="风扇转速">
@@ -866,7 +859,7 @@ export function SettingsView({
           {/* Tab 3: Users & Backups */}
           {tab === 'system' && live && (
             <div className="space-y-5">
-              <UsersPanel currentUser={currentUser} />
+              <UsersPanel currentUser={currentUser} onPasswordChanged={onPasswordChanged} />
               {isAdmin && (
                 <>
                   <WorkspaceBackupsPanel />

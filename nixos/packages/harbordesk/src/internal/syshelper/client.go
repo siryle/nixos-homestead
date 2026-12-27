@@ -87,11 +87,14 @@ func (c *Client) CallWithTimeout(ctx context.Context, timeout time.Duration, act
 
 	reader := bufio.NewReaderSize(io.LimitReader(conn, MaxRPCMessageBytes+1), 64*1024)
 	respLine, err := reader.ReadBytes('\n')
-	if err != nil {
-		return fmt.Errorf("读取助手响应失败：%w", err)
-	}
 	if len(respLine) > MaxRPCMessageBytes {
 		return fmt.Errorf("助手响应超过最大允许大小 (%d 字节)", MaxRPCMessageBytes)
+	}
+	if err != nil {
+		if err == io.EOF && len(respLine) >= MaxRPCMessageBytes {
+			return fmt.Errorf("助手响应超过最大允许大小 (%d 字节)", MaxRPCMessageBytes)
+		}
+		return fmt.Errorf("读取助手响应失败：%w", err)
 	}
 	var resp Response
 	if err := json.Unmarshal(respLine, &resp); err != nil {

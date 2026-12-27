@@ -2,37 +2,26 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"harbordesk/internal/syshelper"
 )
 
-const defaultProtectPaths = "/srv/storage/appdata/harbordesk,/srv/data-ssd/docker"
+const defaultProtectPaths = "/srv/storage/system,/srv/storage/system/harbordesk,/srv/storage/appdata/harbordesk,/srv/data-ssd/docker"
 
-// syshelperBackupBundle is the JSON format emitted by -export-backup for companion backups.
-type syshelperBackupBundle struct {
-	Format      string            `json:"format"`
-	ExportedAt  string            `json:"exportedAt"`
-	StateDir    string            `json:"stateDir"`
-	StorageJSON json.RawMessage   `json:"storageJson,omitempty"`
-	SMBConf     string            `json:"smbConf,omitempty"`
-	Files       map[string]string `json:"files,omitempty"`
-}
+type syshelperBackupBundle = syshelper.BackupBundle
 
 func main() {
 	socketPath := flag.String("socket", envOr("HARBORDESK_SYSHELPER_SOCKET", syshelper.DefaultSocketPath), "Unix socket path")
 	socketGroup := flag.String("group", envOr("HARBORDESK_SYSHELPER_GROUP", ""), "Unix socket group allowed to connect (empty keeps root/default group)")
 	stateDir := flag.String("state-dir", envOr("HARBORDESK_SYSHELPER_STATE_DIR", syshelper.DefaultStateDir), "Persistent state directory (root-owned)")
+	dataDir := flag.String("data-dir", envOr("HARBORDESK_DATA_DIR", ""), "HarborDesk data directory to block from SMB export")
 	extraProtect := flag.String("protect-paths", envOr("HARBORDESK_SYSHELPER_PROTECT_PATHS", defaultProtectPaths), "Comma-separated critical paths whose backing disks cannot be wiped (explicit empty string disables extra paths)")
 	flakeRoot := flag.String("flake-root", envOr("HARBORDESK_FLAKE_ROOT", syshelper.DefaultFlakeRoot), "Absolute path to the NixOS git flake repository root")
 	flakeAttr := flag.String("flake-attr", envOr("HARBORDESK_FLAKE_ATTR", syshelper.DefaultFlakeAttr), "NixOS configuration attribute name inside flake-root/nixos")
@@ -54,6 +43,7 @@ func main() {
 		SocketPath:   *socketPath,
 		SocketGroup:  *socketGroup,
 		StateDir:     *stateDir,
+		DataDir:      *dataDir,
 		FlakeRoot:    *flakeRoot,
 		FlakeAttr:    *flakeAttr,
 		SystemAction: *systemAction,
@@ -91,34 +81,10 @@ func parseProtectPaths(raw string) []string {
 }
 
 func exportSyshelperBackup(stateDir, outPath string) error {
-	bundle := syshelperBackupBundle{
-		Format:     "harbordesk/syshelper-backup-v1",
-		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-		StateDir:   stateDir,
-		Files:      map[string]string{},
-	}
-	storagePath := filepath.Join(stateDir, syshelper.StorageStateRel)
-	if raw, err := os.ReadFile(storagePath); err == nil {
-		if !json.Valid(raw) {
-			return fmt.Errorf("storage.json 不是有效 JSON: %s", storagePath)
-		}
-		bundle.StorageJSON = json.RawMessage(raw)
-		bundle.Files[syshelper.StorageStateRel] = string(raw)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("读取 %s 失败: %w", storagePath, err)
-	}
-	smbPath := filepath.Join(stateDir, syshelper.ManagedSMBConfRel)
-	if raw, err := os.ReadFile(smbPath); err == nil {
-		bundle.SMBConf = string(raw)
-		bundle.Files[syshelper.ManagedSMBConfRel] = string(raw)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("读取 %s 失败: %w", smbPath, err)
-	}
-	data, err := json.MarshalIndent(bundle, "", "  ")
+	_, data, err := syshelper.ExportBackupBundle(stateDir)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
 	if outPath == "-" {
 		_, err = os.Stdout.Write(data)
 		return err

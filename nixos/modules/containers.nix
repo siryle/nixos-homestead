@@ -142,13 +142,8 @@ let
         ' "$pid_file" - | sort -u
       }
 
-      apply_family_rules() {
-        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
-        if ! "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
-          return 0
-        fi
-        ensure_chain "$cmd"
-        local payload="*filter\n-F $CHAIN\n"
+      expected_family_rules() {
+        local fam="$1" ifaces_text="$2" ports_text="$3"
         if [ -n "$ifaces_text" ] && [ -n "$ports_text" ]; then
           local iface entry efam rest proto port
           while IFS= read -r iface; do
@@ -160,45 +155,77 @@ let
               proto="''${rest%%:*}"
               port="''${rest#*:}"
               if [ "$efam" = "both" ] || [ "$efam" = "$fam" ]; then
-                payload+="-A $CHAIN -i $iface -p $proto -m $proto --dport $port -j nixos-fw-accept\n"
+                printf -- '-A %s -i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$CHAIN" "$iface" "$proto" "$proto" "$port"
               fi
             done <<< "$ports_text"
           done <<< "$ifaces_text"
         fi
-        payload+="COMMIT\n"
-        printf '%b' "$payload" | "''${cmd}-restore" -w --noflush
       }
 
-      apply_rules() {
-        local ifaces_text="$1" ports_text="$2"
-        apply_family_rules iptables 4 "$ifaces_text" "$ports_text"
-        if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
-          printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact.\n' >&2
+      chain_rules_match() {
+        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
+        local actual expected
+        actual="$("$cmd" -w -S "$CHAIN" 2>/dev/null | grep -E '^-A ' || true)"
+        expected="$(expected_family_rules "$fam" "$ifaces_text" "$ports_text")"
+        [ "$actual" = "$expected" ]
+      }
+
+      apply_family_rules() {
+        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
+        if ! "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
+          return 0
         fi
+        ensure_chain "$cmd"
+        local rules payload
+        rules="$(expected_family_rules "$fam" "$ifaces_text" "$ports_text")"
+        payload="*filter"$'\n'"-F $CHAIN"$'\n'
+        if [ -n "$rules" ]; then
+          payload+="$rules"$'\n'
+        fi
+        payload+="COMMIT"$'\n'
+        printf '%s' "$payload" | "''${cmd}-restore" -w --noflush
       }
 
       last_sig="__INIT__"
       reconcile() {
-        local ifaces_text ports_text sig chain_ok=1
+        local ifaces_text ports_text sig chain_ok=1 v4_ok=1 v6_ok=1 v6_present=0
         ifaces_text="$(get_active_ifaces)"
         ports_text="$(collect_host_ports)"
         sig="ifaces=[$ifaces_text]|ports=[$ports_text]"
 
         if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
-        fi
-        if ip6tables -w -nL nixos-fw >/dev/null 2>&1 && ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+        elif ! chain_rules_match iptables 4 "$ifaces_text" "$ports_text"; then
           chain_ok=0
+        fi
+        if ip6tables -w -nL nixos-fw >/dev/null 2>&1; then
+          v6_present=1
+          if ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+            chain_ok=0
+          elif ! chain_rules_match ip6tables 6 "$ifaces_text" "$ports_text"; then
+            chain_ok=0
+          fi
         fi
 
         if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ]; then
-          apply_rules "$ifaces_text" "$ports_text"
-          if [ -n "$ports_text" ]; then
-            printf '[homelab-docker-host-fw] Allowed on [%s]: %s\n' "$(printf '%s' "$ifaces_text" | tr '\n' ' ' | sed 's/ *$//')" "$(printf '%s' "$ports_text" | tr '\n' ' ' | sed 's/ *$//')"
-          else
-            printf '[homelab-docker-host-fw] No active non-loopback host-mode container ports.\n'
+          if ! apply_family_rules iptables 4 "$ifaces_text" "$ports_text"; then
+            v4_ok=0
+            printf '[homelab-docker-host-fw] WARNING: iptables update failed; will retry.\n' >&2
           fi
-          last_sig="$sig"
+          if [ "$v6_present" -eq 1 ]; then
+            if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
+              v6_ok=0
+              printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact, will retry.\n' >&2
+            fi
+          fi
+          if [ "$v4_ok" -eq 1 ] && [ "$v6_ok" -eq 1 ]; then
+            if [ -n "$ports_text" ]; then
+              printf '[homelab-docker-host-fw] Allowed on [%s]: %s\n' "$(printf '%s' "$ifaces_text" | tr '\n' ' ' | sed 's/ *$//')" "$(printf '%s' "$ports_text" | tr '\n' ' ' | sed 's/ *$//')"
+            else
+              printf '[homelab-docker-host-fw] No active non-loopback host-mode container ports.\n'
+            fi
+            last_sig="$sig"
+          fi
         fi
       }
 

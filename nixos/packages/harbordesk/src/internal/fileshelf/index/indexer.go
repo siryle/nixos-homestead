@@ -8,12 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"unicode"
 
 	"harbordesk/internal/fileshelf/fsops"
 	"harbordesk/internal/fileshelf/smbclient"
 	"harbordesk/internal/fileshelf/storage"
 	"harbordesk/internal/fileshelf/store"
+)
+
+const (
+	reindexBatchSize        = 500
+	optimizeChangeThreshold = 100
 )
 
 type scannedEntry struct {
@@ -25,10 +33,13 @@ type scannedEntry struct {
 }
 
 type Indexer struct {
-	db       *store.DB
-	searchDB *SearchDB
-	storage  *storage.Manager
-	scan     chan struct{}
+	db        *store.DB
+	searchDB  *SearchDB
+	storage   *storage.Manager
+	scan      chan struct{}
+	skipMu    sync.RWMutex
+	skipPaths []string
+	epochSeq  atomic.Int64
 }
 
 func New(db *store.DB, st *storage.Manager) *Indexer {
@@ -40,7 +51,58 @@ func NewWithSearchDB(db *store.DB, searchDB *SearchDB, st *storage.Manager) *Ind
 	if searchDB == nil {
 		searchDB, _ = OpenSearchDB(":memory:")
 	}
-	return &Indexer{db: db, searchDB: searchDB, storage: st, scan: make(chan struct{}, 1)}
+	idx := &Indexer{db: db, searchDB: searchDB, storage: st, scan: make(chan struct{}, 1)}
+	idx.epochSeq.Store(time.Now().UnixNano())
+	return idx
+}
+
+func (idx *Indexer) nextEpoch() int64 {
+	for {
+		cur := idx.epochSeq.Load()
+		now := time.Now().UnixNano()
+		next := cur + 1
+		if now > next {
+			next = now
+		}
+		if idx.epochSeq.CompareAndSwap(cur, next) {
+			return next
+		}
+	}
+}
+
+// SetSkipPaths registers absolute directory paths (e.g. HarborDesk DataDir)
+// that must never be crawled into the search index.
+func (idx *Indexer) SetSkipPaths(paths ...string) {
+	var clean []string
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			clean = append(clean, filepath.Clean(abs))
+		} else {
+			clean = append(clean, filepath.Clean(p))
+		}
+	}
+	idx.skipMu.Lock()
+	idx.skipPaths = clean
+	idx.skipMu.Unlock()
+}
+
+func (idx *Indexer) isSkippedPath(absPath string) bool {
+	if absPath == "" {
+		return false
+	}
+	cleaned := filepath.Clean(absPath)
+	idx.skipMu.RLock()
+	defer idx.skipMu.RUnlock()
+	for _, sp := range idx.skipPaths {
+		if cleaned == sp || strings.HasPrefix(cleaned, sp+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (idx *Indexer) SearchDB() *SearchDB {
@@ -58,8 +120,8 @@ func shouldSkipIndexedDir(name string) bool {
 	if strings.EqualFold(name, fsops.TrashDirName) || strings.HasPrefix(name, ".") {
 		return true
 	}
-	switch name {
-	case "node_modules", "__pycache__":
+	switch strings.ToLower(name) {
+	case "node_modules", "__pycache__", "appdata", "system", "cache", "backups", "lost+found", "@eadir", "$recycle.bin", "syshelper":
 		return true
 	default:
 		return false
@@ -73,36 +135,43 @@ func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total in
 	}
 	activeIDs := make(map[int64]bool, len(mounts))
 	var count int64
+	var totalChanged int64
 	var failures []error
 	for _, m := range mounts {
 		activeIDs[m.ID] = true
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := idx.ReindexMount(ctx, &m, func(n int64) {
+		changed, err := idx.reindexMountCount(ctx, &m, func(n int64) {
 			count += n
 			if progress != nil {
 				progress(count, count+10)
 			}
-		}); err != nil {
+		})
+		totalChanged += changed
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			failures = append(failures, fmt.Errorf("%s: %w", m.Name, err))
 		}
 	}
-	idx.pruneOrphanMounts(ctx, activeIDs)
-	idx.searchDB.Optimize()
+	totalChanged += idx.pruneOrphanMounts(ctx, activeIDs)
+	if totalChanged >= optimizeChangeThreshold {
+		idx.searchDB.Optimize()
+	} else {
+		idx.searchDB.MaybeCheckpointWAL()
+	}
 	if progress != nil {
 		progress(count, count)
 	}
 	return errors.Join(failures...)
 }
 
-func (idx *Indexer) pruneOrphanMounts(ctx context.Context, activeIDs map[int64]bool) {
+func (idx *Indexer) pruneOrphanMounts(ctx context.Context, activeIDs map[int64]bool) int64 {
 	rows, err := idx.searchDB.Reader().QueryContext(ctx, `SELECT DISTINCT mount_id FROM file_entries`)
 	if err != nil {
-		return
+		return 0
 	}
 	var stale []int64
 	for rows.Next() {
@@ -112,9 +181,15 @@ func (idx *Indexer) pruneOrphanMounts(ctx context.Context, activeIDs map[int64]b
 		}
 	}
 	_ = rows.Close()
+	var removed int64
 	for _, id := range stale {
-		idx.DeleteMount(id)
+		if res, err := idx.searchDB.SQL.Exec(`DELETE FROM file_entries WHERE mount_id = ?`, id); err == nil {
+			if n, err := res.RowsAffected(); err == nil {
+				removed += n
+			}
+		}
 	}
+	return removed
 }
 
 func (idx *Indexer) DeleteMount(mountID int64) {
@@ -124,164 +199,167 @@ func (idx *Indexer) DeleteMount(mountID int64) {
 	_, _ = idx.searchDB.SQL.Exec(`DELETE FROM file_entries WHERE mount_id = ?`, mountID)
 }
 
-// ReindexMount scans the target mount completely OUTSIDE any SQLite connection
-// or transaction so slow disk/SMB/115 walks never stall the API (SQLite runs
-// with SetMaxOpenConns(1)), then atomically replaces rows in a fast commit.
+// ReindexMount streams entries in bounded batches with short SQLite transactions
+// so slow disk/SMB/115 walks never stall the API and memory stays O(batchSize).
 func (idx *Indexer) ReindexMount(ctx context.Context, m *store.Mount, onBatch func(n int64)) error {
+	_, err := idx.reindexMountCount(ctx, m, onBatch)
+	return err
+}
+
+func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBatch func(n int64)) (int64, error) {
 	select {
 	case idx.scan <- struct{}{}:
 		defer func() { <-idx.scan }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 
-	entries, err := idx.scanMount(ctx, m, onBatch)
-	if err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	epoch := idx.nextEpoch()
+	var batch []scannedEntry
+	var totalChanged int64
+	var seenCount int64
 
-	// Skip cleanly if mount was removed while scanning
-	curMount, err := idx.db.GetMountByID(m.ID)
-	if err != nil {
-		return err
-	}
-	if curMount == nil {
-		idx.DeleteMount(m.ID)
-		return nil
-	}
-
-	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Incremental diff sync: load existing metadata, only insert/update changed rows and delete missing ones.
-	type existingRow struct {
-		id    int64
-		name  string
-		size  int64
-		isDir int
-		mtime int64
-	}
-	existing := make(map[string]existingRow)
-	rows, err := tx.QueryContext(ctx, `SELECT id, rel_path, name, size, is_dir, mtime FROM file_entries WHERE mount_id = ?`, m.ID)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var rel string
-		var r existingRow
-		if scanErr := rows.Scan(&r.id, &rel, &r.name, &r.size, &r.isDir, &r.mtime); scanErr != nil {
-			_ = rows.Close()
-			return scanErr
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
 		}
-		existing[rel] = r
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	insertStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer insertStmt.Close()
-
-	updateStmt, err := tx.PrepareContext(ctx, `
-		UPDATE file_entries SET name=?, ext=?, kind=?, size=?, is_dir=?, mtime=? WHERE id=?`)
-	if err != nil {
-		return err
-	}
-	defer updateStmt.Close()
-
-	for _, e := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		d := 0
-		if e.isDir {
-			d = 1
-		}
-		if prev, ok := existing[e.rel]; ok {
-			delete(existing, e.rel)
-			if prev.name == e.name && prev.size == e.size && prev.isDir == d && prev.mtime == e.mtime {
-				continue
-			}
-			kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
-			if _, err := updateStmt.ExecContext(ctx, e.name, ext, kind, e.size, d, e.mtime, prev.id); err != nil {
-				return err
-			}
-			continue
-		}
-		kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
-		if _, err := insertStmt.ExecContext(ctx, m.ID, e.rel, e.name, ext, kind, e.size, d, e.mtime); err != nil {
-			return err
-		}
-	}
-
-	if len(existing) > 0 {
-		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM file_entries WHERE id = ?`)
+		changed, err := idx.applyScanBatch(ctx, m.ID, epoch, batch)
 		if err != nil {
 			return err
 		}
-		defer delStmt.Close()
-		for _, stale := range existing {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if _, err := delStmt.ExecContext(ctx, stale.id); err != nil {
-				return err
-			}
+		totalChanged += changed
+		n := int64(len(batch))
+		batch = batch[:0]
+		if onBatch != nil {
+			onBatch(n)
 		}
+		return nil
 	}
 
-	return tx.Commit()
-}
-
-func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(n int64)) ([]scannedEntry, error) {
-	var entries []scannedEntry
-	var batch int64
-	collect := func(rel, name string, isDir bool, size, mtime int64) {
-		entries = append(entries, scannedEntry{
+	emit := func(rel, name string, isDir bool, size, mtime int64) error {
+		batch = append(batch, scannedEntry{
 			rel:   rel,
 			name:  name,
 			isDir: isDir,
 			size:  size,
 			mtime: mtime,
 		})
-		batch++
-		if batch%200 == 0 && onBatch != nil {
-			onBatch(200)
+		seenCount++
+		if len(batch) >= reindexBatchSize {
+			return flushBatch()
 		}
+		return nil
 	}
 
+	if err := idx.walkMount(ctx, m, emit); err != nil {
+		return totalChanged, err
+	}
+	if err := flushBatch(); err != nil {
+		return totalChanged, err
+	}
+	if ctx.Err() != nil {
+		return totalChanged, ctx.Err()
+	}
+
+	// Skip cleanly if mount was removed while scanning
+	curMount, err := idx.db.GetMountByID(m.ID)
+	if err != nil {
+		return totalChanged, err
+	}
+	if curMount == nil {
+		idx.DeleteMount(m.ID)
+		return totalChanged, nil
+	}
+
+	// Sweep entries no longer present (scan_epoch < epoch preserves any concurrent
+	// UpsertMeta/UpsertLocalTree writes that received a newer epoch).
+	res, err := idx.searchDB.SQL.ExecContext(ctx, `DELETE FROM file_entries WHERE mount_id = ? AND scan_epoch < ?`, m.ID, epoch)
+	if err != nil {
+		return totalChanged, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		totalChanged += n
+	}
+	return totalChanged, nil
+}
+
+func (idx *Indexer) applyScanBatch(ctx context.Context, mountID, epoch int64, batch []scannedEntry) (int64, error) {
+	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	// Unchanged rows only bump scan_epoch (does not fire FTS5 update trigger).
+	touchStmt, err := tx.PrepareContext(ctx, `
+		UPDATE file_entries SET scan_epoch = MAX(scan_epoch, ?)
+		WHERE mount_id = ? AND rel_path = ? AND name = ? AND size = ? AND is_dir = ? AND mtime = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer touchStmt.Close()
+
+	upsertStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
+			name=excluded.name, ext=excluded.ext, kind=excluded.kind,
+			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
+			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`)
+	if err != nil {
+		return 0, err
+	}
+	defer upsertStmt.Close()
+
+	var changed int64
+	for _, e := range batch {
+		if ctx.Err() != nil {
+			return changed, ctx.Err()
+		}
+		d := 0
+		if e.isDir {
+			d = 1
+		}
+		res, err := touchStmt.ExecContext(ctx, epoch, mountID, e.rel, e.name, e.size, d, e.mtime)
+		if err != nil {
+			return changed, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			continue
+		}
+		kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
+		if _, err := upsertStmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime, epoch); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	if err := tx.Commit(); err != nil {
+		return changed, err
+	}
+	return changed, nil
+}
+
+func (idx *Indexer) walkMount(ctx context.Context, m *store.Mount, emit func(rel, name string, isDir bool, size, mtime int64) error) error {
 	switch m.Kind {
 	case store.MountKindSMB:
 		smbConn, err := smbclient.Dial(ctx, m.ParseSMBConfig())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer smbConn.Close()
-		err = smbConn.Walk(ctx, "", func(childRel string, info os.FileInfo) error {
-			collect(childRel, info.Name(), info.IsDir(), info.Size(), info.ModTime().Unix())
-			return nil
+		return smbConn.Walk(ctx, "", func(childRel string, info os.FileInfo) error {
+			if info.IsDir() && shouldSkipIndexedDir(info.Name()) {
+				return filepath.SkipDir
+			}
+			return emit(childRel, info.Name(), info.IsDir(), info.Size(), info.ModTime().Unix())
 		})
-		if err != nil {
-			return nil, err
-		}
 
 	case store.MountKind115:
 		if idx.storage == nil || m.Parse115Config().Cookie == "" {
-			return nil, errors.New("115 mount is offline or missing credentials")
+			return errors.New("115 mount is offline or missing credentials")
 		}
 		cfg := m.Parse115Config()
 		type dir struct{ cid, prefix string }
@@ -292,7 +370,7 @@ func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(
 		seen := make(map[string]bool)
 		for len(stack) > 0 {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 			d := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -302,26 +380,29 @@ func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(
 			seen[d.cid] = true
 			list, err := idx.storage.Pan115.ListCID(ctx, cfg.Cookie, d.cid, false)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, e := range list {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return ctx.Err()
 				}
 				rel := d.prefix + e.Name
-				collect(rel, e.Name, e.IsDir, e.Size, e.ModTime.Unix())
+				if err := emit(rel, e.Name, e.IsDir, e.Size, e.ModTime.Unix()); err != nil {
+					return err
+				}
 				if e.IsDir {
 					stack = append(stack, dir{e.ID, rel + "/"})
 				}
 			}
 		}
+		return nil
 
 	default:
 		if _, err := os.Stat(m.Path); err != nil {
-			return nil, err
+			return err
 		}
 		absRoot, _ := filepath.Abs(m.Path)
-		err := filepath.WalkDir(absRoot, func(p string, d os.DirEntry, werr error) error {
+		return filepath.WalkDir(absRoot, func(p string, d os.DirEntry, werr error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -336,7 +417,7 @@ func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(
 				return nil
 			}
 			name := d.Name()
-			if shouldSkipIndexedDir(name) {
+			if shouldSkipIndexedDir(name) || idx.isSkippedPath(p) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -354,18 +435,9 @@ func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(
 				log.Printf("index: skipping unreadable entry %q: %v", p, ierr)
 				return nil
 			}
-			collect(filepath.ToSlash(rel), name, info.IsDir(), info.Size(), info.ModTime().Unix())
-			return nil
+			return emit(filepath.ToSlash(rel), name, info.IsDir(), info.Size(), info.ModTime().Unix())
 		})
-		if err != nil {
-			return nil, err
-		}
 	}
-
-	if onBatch != nil && batch%200 != 0 {
-		onBatch(batch % 200)
-	}
-	return entries, nil
 }
 
 func (idx *Indexer) UpsertEntry(mountID int64, relPath string, info os.FileInfo) {
@@ -384,13 +456,15 @@ func (idx *Indexer) UpsertMeta(mountID int64, relPath, name string, isDir bool, 
 	if isDir {
 		d = 1
 	}
+	epoch := idx.nextEpoch()
 	_, _ = idx.searchDB.SQL.Exec(`
-		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
 			name=excluded.name, ext=excluded.ext, kind=excluded.kind,
-			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime`,
-		mountID, relPath, name, ext, kind, size, d, mtime)
+			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
+			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`,
+		mountID, relPath, name, ext, kind, size, d, mtime, epoch)
 }
 
 // UpsertLocalTree indexes a local file or directory subtree inside a single transaction.
@@ -420,7 +494,7 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 			return nil
 		}
 		name := d.Name()
-		if p != full && shouldSkipIndexedDir(name) {
+		if (p != full && shouldSkipIndexedDir(name)) || idx.isSkippedPath(p) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -457,17 +531,19 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 	if len(entries) == 0 {
 		return nil
 	}
+	epoch := idx.nextEpoch()
 	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
 			name=excluded.name, ext=excluded.ext, kind=excluded.kind,
-			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime`)
+			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
+			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`)
 	if err != nil {
 		return err
 	}
@@ -478,7 +554,7 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 		if e.isDir {
 			d = 1
 		}
-		if _, err := stmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime); err != nil {
+		if _, err := stmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime, epoch); err != nil {
 			return err
 		}
 	}

@@ -149,3 +149,73 @@ func TestCJKSearchAndDeleteSubtreeRange(t *testing.T) {
 		t.Fatalf("sibling dir2/sibling.txt must not be deleted, got %+v", leftSibling)
 	}
 }
+
+func TestSkipRulesAndOptimizeSkippedWhenUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "skip.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	mountDir := filepath.Join(dir, "mount")
+	dataDir := filepath.Join(mountDir, "custom-hd-data")
+	if err := os.MkdirAll(mountDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mountDir, "visible.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	skipDirs := []string{"appdata", "system", "cache", "backups", "lost+found", "@eaDir", "$RECYCLE.BIN", "syshelper", "custom-hd-data"}
+	for _, sd := range skipDirs {
+		full := filepath.Join(mountDir, sd)
+		if err := os.MkdirAll(full, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(full, "hidden_"+sd+".txt"), []byte("skip"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m, err := db.CreateMount("data", "data", mountDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := New(db, nil)
+	defer idx.Close()
+	idx.SetSkipPaths(dataDir)
+
+	// First scan only adds 1 file (< optimizeChangeThreshold), so Optimize must be skipped.
+	if err := idx.ReindexAll(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := idx.SearchDB().OptimizeCount(); got != 0 {
+		t.Fatalf("expected Optimize skipped for 1 row change, got %d", got)
+	}
+
+	// Second scan with 0 changes must also skip Optimize.
+	if err := idx.ReindexAll(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := idx.SearchDB().OptimizeCount(); got != 0 {
+		t.Fatalf("expected Optimize skipped for 0 row changes, got %d", got)
+	}
+
+	// Only visible.txt should be indexed.
+	var total int
+	if err := idx.SearchDB().SQL.QueryRow(`SELECT COUNT(*) FROM file_entries WHERE mount_id = ?`, m.ID).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 {
+		t.Fatalf("expected exactly 1 indexed entry, got %d", total)
+	}
+	res, err := idx.Search(context.Background(), "visible", "all", m.ID, 10, nil)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("expected visible.txt indexed, got %+v err=%v", res, err)
+	}
+	hidden, _ := idx.Search(context.Background(), "hidden_", "all", m.ID, 20, nil)
+	if len(hidden) != 0 {
+		t.Fatalf("expected skipped dirs excluded from index, got %+v", hidden)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -111,8 +112,19 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	id = uuid.NewString()
 	task := s.fsServer.Tasks.Start(user.ID, "workspace-backup", "备份完整工作台配置", "账号、挂载、容器与托管栈配置", func(ctx context.Context, update func(int64, int64)) error {
+		var syshelperBundle []byte
+		if hm := s.hostMgr(); hm != nil && hm.helper != nil && hm.helper.SocketExists() {
+			var raw json.RawMessage
+			if err := hm.helper.Call(ctx, "backup.export", user.Username, nil, &raw); err != nil {
+				log.Printf("[backups] warning: syshelper backup.export failed (continuing without companion state): %v", err)
+			} else if len(raw) > 0 && json.Valid(raw) {
+				syshelperBundle = raw
+			}
+		}
 		return s.spApp.WithWorkspaceSnapshot(func() error {
-			return workspace.CreateBackup(ctx, s.fsDB.SQL, s.cfg.DataDir, s.cfg.StacksDir, filepath.Join(root, id+".zip"))
+			return workspace.CreateBackupWithOptions(ctx, s.fsDB.SQL, s.cfg.DataDir, s.cfg.StacksDir, filepath.Join(root, id+".zip"), workspace.BackupOptions{
+				SyshelperBundle: syshelperBundle,
+			})
 		})
 	})
 	writeJSON(w, 202, map[string]any{"id": id, "task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})

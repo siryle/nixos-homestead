@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
   GitCompare,
   History,
@@ -89,6 +92,10 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   const [modalError, setModalError] = useState('');
   const [busy, setBusy] = useState(false);
   const pollingRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const diffSeqRef = useRef(0);
+  const diffAbortRef = useRef<AbortController | null>(null);
 
   const [switchModal, setSwitchModal] = useState<{
     mode: HostUpgradeMode;
@@ -107,24 +114,50 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   const [channelOpen, setChannelOpen] = useState(false);
   const [targetChannel, setTargetChannel] = useState('nixos-26.11');
   const [channelSwitchNow, setChannelSwitchNow] = useState(false);
+  const [diffExpanded, setDiffExpanded] = useState(false);
 
   const validChannel = /^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$/.test(targetChannel.trim());
+  const currentChannel = overview?.flake?.channel?.trim() || '';
+  const isChannelChange =
+    validChannel &&
+    Boolean(currentChannel) &&
+    targetChannel.trim() !== currentChannel;
+  const job = overview?.job;
+  const jobDiffKey = `${job?.id ?? ''}:${job?.mode ?? ''}:${job?.status ?? ''}:${Boolean(job?.diffSummary)}`;
+  useEffect(() => {
+    const isPreviewBuild =
+      job?.status === 'success' &&
+      (job.mode === 'build' || Boolean(job.mode?.endsWith('_build')));
+    setDiffExpanded(Boolean(job?.diffSummary) && isPreviewBuild);
+  }, [jobDiffKey, job?.diffSummary, job?.mode, job?.status]);
 
 
   const load = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     try {
-      const data = await fetchSystemOverview();
+      const data = await fetchSystemOverview(controller.signal);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setOverview(data);
       setError('');
     } catch (e) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadAbortRef.current?.abort();
+      diffAbortRef.current?.abort();
+    };
   }, [load]);
 
   const jobRunning = overview?.job?.status === 'running';
@@ -178,15 +211,23 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   }
 
   async function openDiff(fromGen: number) {
+    diffAbortRef.current?.abort();
+    const controller = new AbortController();
+    diffAbortRef.current = controller;
+    const seq = ++diffSeqRef.current;
     setDiffBusy(true);
     setError('');
     try {
-      const res = await diffSystemGenerations(fromGen, 0);
+      const res = await diffSystemGenerations(fromGen, 0, controller.signal);
+      if (controller.signal.aborted || seq !== diffSeqRef.current) return;
       setDiffResult(res);
     } catch (e) {
+      if (controller.signal.aborted || seq !== diffSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      setDiffBusy(false);
+      if (!controller.signal.aborted && seq === diffSeqRef.current) {
+        setDiffBusy(false);
+      }
     }
   }
 
@@ -406,13 +447,13 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-[var(--fg-3)]">
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-solid)]/60 px-2.5 py-1.5">
               <strong className="text-[var(--fg-2)]">本项目更新</strong>：HarborDesk 与模块配置，使用「拉取更新并切换」。
             </div>
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-solid)]/60 px-2.5 py-1.5">
               <strong className="text-[var(--fg-2)]">小版本 / 组件滚动更新</strong>：安全补丁、内核与软件升级，使用「更新 flake.lock 并切换」。
             </div>
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-solid)]/60 px-2.5 py-1.5">
               <strong className="text-[var(--fg-2)]">大版本升级</strong>：如 <code className="font-mono">26.11 → 27.05</code>，使用「切换通道 / 大版本」（支持先预构建预览）。
             </div>
           </div>
@@ -499,6 +540,54 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
               </span>
             )}
           </div>
+          {Boolean(overview?.job?.preflightWarnings?.length) && (
+            <div
+              role="region"
+              aria-label="预检与跨版本安全警告"
+              className="rounded-xl border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning)] space-y-1.5"
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>预检 / 跨版本安全提醒</span>
+              </div>
+              <ul className="m-0 pl-5 space-y-1 text-[11.5px] leading-relaxed">
+                {overview!.job!.preflightWarnings!.map((w, idx) => (
+                  <li key={`${idx}-${w}`}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {overview?.job?.diffSummary && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={diffExpanded}
+                onClick={() => setDiffExpanded((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-[var(--fg)] hover:bg-[var(--hover)]/60 cursor-pointer transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {diffExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+                  )}
+                  <GitCompare className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>nvd 变更摘要</span>
+                </span>
+                <span className="text-[11px] text-[var(--fg-3)]">
+                  {diffExpanded ? '收起' : '展开'}
+                </span>
+              </button>
+              {diffExpanded && (
+                <pre
+                  className="p-3.5 text-[11.5px] leading-relaxed font-mono overflow-auto max-h-64 m-0 whitespace-pre-wrap break-all border-t border-[var(--border)]"
+                  style={{ background: 'var(--code-bg)', color: 'var(--code-fg)' }}
+                >
+                  {overview.job.diffSummary}
+                </pre>
+              )}
+            </div>
+          )}
           <pre
             className="rounded-xl p-3.5 text-[11.5px] leading-relaxed font-mono overflow-auto max-h-60 m-0"
             style={{ background: 'var(--code-bg)', color: 'var(--code-fg)' }}
@@ -794,6 +883,18 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             </label>
             {!validChannel && targetChannel.trim() !== '' && (
               <p className="m-0 text-[var(--danger)] text-[11px]">通道格式无效。</p>
+            )}
+            {isChannelChange && (
+              <div className="rounded-xl border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-3 py-2 text-[11.5px] text-[var(--warning)] flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  正在从 <code className="font-mono">{currentChannel}</code> 切换至{' '}
+                  <code className="font-mono">{targetChannel.trim()}</code>，建议先点击「仅预构建预览」并确认{' '}
+                  <code className="font-mono">system.stateVersion</code>、可用磁盘空间、
+                  <code className="font-mono">lecoo-ec-hwmon</code> 与{' '}
+                  <code className="font-mono">go.overrideAttrs</code> 预检项。
+                </span>
+              </div>
             )}
             <label className="flex items-center gap-2 text-[var(--fg-2)] cursor-pointer select-none">
               <input

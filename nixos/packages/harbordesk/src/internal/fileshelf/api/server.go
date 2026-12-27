@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.2.4"
+const Version = "1.2.5"
 
 type ctxKey string
 
@@ -69,6 +70,36 @@ func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
 		log.Printf("[fileshelf] warning: failed to open search index DB %q (%v); falling back to in-memory index", indexDBPath, err)
 		searchDB, _ = index.OpenSearchDB(":memory:")
 	}
+	indexer := index.NewWithSearchDB(db, searchDB, st)
+	indexer.SetSkipPaths(cfg.ConfigDir, cfg.CacheDir, cfg.UploadTmpDir)
+	wd := webdav.New(db, authSvc, st, limiter)
+	wd.Hooks = webdav.IndexHooks{
+		OnUpsert: func(_ context.Context, m *store.Mount, relPath string, isDir bool, size, mtime int64) {
+			if m == nil || relPath == "" {
+				return
+			}
+			indexer.UpsertMeta(m.ID, relPath, path.Base(relPath), isDir, size, mtime)
+		},
+		OnDelete: func(mountID int64, relPath string) {
+			indexer.DeleteSubtree(mountID, relPath)
+		},
+		OnRename: func(ctx context.Context, srcMount *store.Mount, srcRel string, dstMount *store.Mount, dstRel string) {
+			if srcMount != nil && srcRel != "" {
+				indexer.DeleteSubtree(srcMount.ID, srcRel)
+			}
+			if dstMount == nil || dstRel == "" {
+				return
+			}
+			if dstMount.Kind == store.MountKindLocal || dstMount.Kind == "" {
+				if err := indexer.UpsertLocalTree(ctx, dstMount.ID, dstMount.Path, dstRel); err == nil {
+					return
+				}
+			}
+			if it, err := st.Stat(ctx, dstMount, dstRel); err == nil && it != nil {
+				indexer.UpsertMeta(dstMount.ID, dstRel, it.Name, it.IsDir, it.Size, it.ModTime.Unix())
+			}
+		},
+	}
 	return &Server{
 		Cfg:         cfg,
 		DB:          db,
@@ -76,9 +107,9 @@ func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
 		Storage:     st,
 		Uploads:     fsops.NewUploadManager(cfg.UploadTmpDir),
 		Tasks:       tasks.NewManager(),
-		Indexer:     index.NewWithSearchDB(db, searchDB, st),
+		Indexer:     indexer,
 		Preview:     preview.New(cfg.CacheDir),
-		WebDAV:      webdav.New(db, authSvc, st, limiter),
+		WebDAV:      wd,
 		WebFS:       webFS,
 		authLimiter: limiter,
 	}
@@ -137,6 +168,7 @@ func (s *Server) Router() http.Handler {
 			pr.Get("/files/content", s.handleReadText)
 			pr.Put("/files/content", s.handleSaveText)
 			pr.Get("/files/vsdx", s.handleParseVSDX)
+			pr.Get("/files/archive/list", s.handleArchiveList)
 			pr.Get("/files/raw", s.handleRawFile)
 			pr.Head("/files/raw", s.handleRawFile)
 			pr.Get("/files/thumb", s.handleThumb)
@@ -293,17 +325,20 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	cnt, _ := s.DB.CountUsers()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"name":            "FileShelf",
-		"version":         Version,
-		"needsSetup":      cnt == 0,
-		"ffmpegAvailable": s.Preview.FFmpegAvailable(),
-		"webdavEnabled":   true,
-		"webdavPath":      "/dav",
-		"memAllocMB":      int(ms.Alloc / (1024 * 1024)),
-	})
+	info := map[string]any{
+		"name":       "FileShelf",
+		"needsSetup": cnt == 0,
+	}
+	if u, err := s.Auth.AuthenticateRequest(r); err == nil && u != nil {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		info["version"] = Version
+		info["ffmpegAvailable"] = s.Preview.FFmpegAvailable()
+		info["webdavEnabled"] = true
+		info["webdavPath"] = "/dav"
+		info["memAllocMB"] = int(ms.Alloc / (1024 * 1024))
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {

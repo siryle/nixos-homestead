@@ -203,6 +203,11 @@ func (s *Service) listSMBSessions(ctx context.Context, cfgPath string) ([]SMBSes
 }
 
 func (s *Service) writeAndApplySMBConfig(ctx context.Context, cfg SMBConfig) (SMBStatus, error) {
+	for _, sh := range cfg.Shares {
+		if err := s.validateSharePath(sh.Path); err != nil {
+			return SMBStatus{}, err
+		}
+	}
 	rendered, err := RenderSMBConf(cfg)
 	if err != nil {
 		return SMBStatus{}, err
@@ -267,7 +272,7 @@ func (s *Service) smbSaveShare(ctx context.Context, share SMBShare) (SMBStatus, 
 	if err := ValidateShareName(share.Name); err != nil {
 		return SMBStatus{}, err
 	}
-	if err := ValidateSharePath(share.Path); err != nil {
+	if err := s.validateSharePath(share.Path); err != nil {
 		return SMBStatus{}, err
 	}
 	cfg, _, _, err := s.loadEffectiveSMBConfig()

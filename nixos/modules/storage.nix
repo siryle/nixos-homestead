@@ -5,7 +5,7 @@ let
   ssd = cfg.ssdData;
   ssdEnabled = cfg.storage.enable && ssd.enable;
 
-  mkStorageConfig = { label, spec, readyUnit }:
+  mkStorageConfig = { label, spec, readyUnit, noSuid ? true }:
     let
       uuid = lib.toLower (if spec.uuid == null then "" else spec.uuid);
       fsType = if spec.fsType == null then "auto" else spec.fsType;
@@ -37,7 +37,7 @@ let
         options = [
           "nofail"
           "nodev"
-          "nosuid"
+        ] ++ lib.optional noSuid "nosuid" ++ [
           "x-systemd.device-timeout=10s"
           "x-systemd.device-bound"
         ];
@@ -80,6 +80,8 @@ let
     label = "ssdData";
     spec = ssd;
     readyUnit = "homelab-data-ssd-ready";
+    # Docker data-root lives on ssdData; container builds/helpers may need setuid.
+    noSuid = false;
   };
 in
 lib.mkMerge [

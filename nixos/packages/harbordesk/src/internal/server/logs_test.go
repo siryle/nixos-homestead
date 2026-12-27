@@ -194,3 +194,92 @@ func TestClearLogsClearsAllSourcesAndKeepsAudit(t *testing.T) {
 		t.Fatalf("expected new entry after clear, got %+v", later.Entries)
 	}
 }
+
+func TestAuditDeleteAndClearPersistAcrossReopen(t *testing.T) {
+	srv, host, cookies := liveTestServer(t)
+	db := srv.fsDB.SQL
+
+	srv.logs.mu.Lock()
+	initialCount := len(srv.logs.audits)
+	srv.logs.mu.Unlock()
+
+	srv.logs.recordAudit(workspaceAuditEvent{Component: "auth", Resource: "auth", Action: "login", OK: true, Method: "POST", Path: "/api/auth/login", Status: 200})
+	srv.logs.recordAudit(workspaceAuditEvent{Component: "scripts", Resource: "script", Action: "run", OK: true, Method: "POST", Path: "/api/harbordesk/scripts/a/run", Status: 200})
+	srv.logs.recordAudit(workspaceAuditEvent{Component: "host", Resource: "smb", Action: "save", OK: true, Method: "POST", Path: "/api/host/smb/shares", Status: 200})
+	srv.logs.flushAudit()
+
+	// Delete only component=scripts and verify persistence on reopen.
+	res := liveRequest(t, host, cookies, http.MethodDelete, "/api/harbordesk/audit?component=scripts", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("delete component audit failed: %d", res.StatusCode)
+	}
+	reloaded := newWorkspaceLogsSQL(db, "", false)
+	defer reloaded.Close()
+	reloaded.mu.Lock()
+	foundHost := false
+	for _, ev := range reloaded.audits {
+		if ev.Component == "scripts" {
+			reloaded.mu.Unlock()
+			t.Fatal("deleted scripts audit event reappeared after reload from SQLite")
+		}
+		if ev.Component == "host" {
+			foundHost = true
+		}
+	}
+	if !foundHost {
+		reloaded.mu.Unlock()
+		t.Fatal("expected host audit event preserved after deleting scripts component")
+	}
+	if len(reloaded.audits) != initialCount+2 {
+		n := len(reloaded.audits)
+		reloaded.mu.Unlock()
+		t.Fatalf("expected %d remaining audit events after component delete, got %d", initialCount+2, n)
+	}
+	reloaded.mu.Unlock()
+
+	// Clear all audits and verify persistence on reopen.
+	res = liveRequest(t, host, cookies, http.MethodDelete, "/api/harbordesk/audit", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("clear all audit failed: %d", res.StatusCode)
+	}
+	reloaded2 := newWorkspaceLogsSQL(db, "", false)
+	defer reloaded2.Close()
+	reloaded2.mu.Lock()
+	remaining := len(reloaded2.audits)
+	reloaded2.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 audit events after clear-all reload, got %d", remaining)
+	}
+}
+
+func TestAuditWebDAVIsolationPreventsEvictingSecurityEvents(t *testing.T) {
+	srv, _, _ := liveTestServer(t)
+	srv.logs.recordAudit(workspaceAuditEvent{Component: "auth", Resource: "auth", Action: "login", OK: false, Method: "POST", Path: "/api/auth/login", Status: 401})
+	for i := 0; i < workspaceAuditCapacity+50; i++ {
+		srv.logs.recordAudit(workspaceAuditEvent{Component: "files", Resource: "webdav", Action: "update", OK: true, Method: "PUT", Path: "/dav/data/file", Status: 201})
+	}
+	srv.logs.flushAudit()
+
+	reloaded := newWorkspaceLogsSQL(srv.fsDB.SQL, "", false)
+	defer reloaded.Close()
+	reloaded.mu.Lock()
+	defer reloaded.mu.Unlock()
+	foundAuth := false
+	davCount := 0
+	for _, ev := range reloaded.audits {
+		if ev.Resource == "auth" {
+			foundAuth = true
+		}
+		if ev.Resource == "webdav" {
+			davCount++
+		}
+	}
+	if !foundAuth {
+		t.Fatal("WebDAV audit flood evicted auth security audit event")
+	}
+	if davCount > workspaceWebDAVAuditCapacity {
+		t.Fatalf("expected WebDAV audit events capped at %d, got %d", workspaceWebDAVAuditCapacity, davCount)
+	}
+}

@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.2.4"
+const Version = "1.2.5"
 
 type Config struct {
 	Host             string
@@ -302,6 +302,7 @@ func (s *Server) initFileShelf(absData string) error {
 	}
 
 	s.fsServer = fsapi.NewServer(fcfg, db, nil)
+	s.fsServer.Indexer.SetSkipPaths(absData, fcfg.ConfigDir, fcfg.CacheDir, fcfg.UploadTmpDir)
 	taskDocument, err := workspace.NewDocument(db.SQL, "tasks", "")
 	if err != nil {
 		return err
@@ -447,6 +448,9 @@ func (s *Server) close() {
 	}
 	if s.logs != nil {
 		s.logs.Close()
+	}
+	if s.notifications != nil {
+		s.notifications.Close()
 	}
 	s.closeLocalTerminals()
 	if s.spApp != nil {
@@ -662,9 +666,16 @@ func (s *Server) mountSubAPI(prefix string, target http.Handler) http.Handler {
 		}
 		r2.URL.RawPath = ""
 		// StackPier checks X-StackPier-Request on mutating methods; inject safely after HarborDesk auth.
-		if (prefix == "/api/stackpier" || prefix == "/api/docker") && r2.Method != http.MethodGet && r2.Method != http.MethodHead && r2.Method != http.MethodOptions {
-			r2.Header = r2.Header.Clone()
-			r2.Header.Set("X-StackPier-Request", "1")
+		if prefix == "/api/stackpier" || prefix == "/api/docker" {
+			if r2.Method != http.MethodGet && r2.Method != http.MethodHead && r2.Method != http.MethodOptions {
+				r2.Header = r2.Header.Clone()
+				r2.Header.Set("X-StackPier-Request", "1")
+			}
+			// Mark ordinary REST requests as already admin-authorized by requireUnifiedAdmin.
+			// Live SSE (/stream) and WebSocket (/console) routes still re-validate inside StackPier.
+			if !strings.HasSuffix(r2.URL.Path, "/stream") && !strings.HasSuffix(r2.URL.Path, "/console") {
+				r2 = stackpier.WithTrustedAuth(r2)
+			}
 		}
 		target.ServeHTTP(w, r2)
 	})

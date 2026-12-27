@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
+  Archive,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -10,8 +12,10 @@ import {
   FileCode2,
   FileText,
   Film,
+  Folder,
   Image,
   Info,
+  Loader2,
   MoreHorizontal,
   PanelRight,
   Share2,
@@ -21,6 +25,7 @@ import {
 } from 'lucide-react';
 import { request } from '../api';
 import { copyText } from '../lib/clipboard';
+import { formatBytes, formatTime } from '../lib/format';
 import { liveFileQuery } from '../liveAdapter';
 import {
   detectCodeLanguageLabel,
@@ -29,8 +34,8 @@ import {
   MONO_META_KEYS,
 } from '../lib/fileMeta';
 import { renderMarkdownSafe } from '../lib/markdown';
-import type { DemoFile, DemoMount, MountId } from '../types';
-import { PhotoThumb, VideoThumb } from './FileIcons';
+import type { DemoFile, DemoMount } from '../types';
+import { FileGlyph, PhotoThumb, VideoThumb } from './FileIcons';
 import { ActionDialog } from './ManagementUI';
 import { useDialogFocus } from './Modal';
 
@@ -44,12 +49,23 @@ const VsdxPreview = lazy(() =>
   import('./VsdxPreview').then((m) => ({ default: m.VsdxPreview })),
 );
 
-const MOUNT_NAMES: Record<MountId, string> = {
-  media: '本地媒体',
-  pan115: '115 网盘',
-  smb: 'SMB 共享',
-  stacks: 'Docker 配置',
-};
+interface ArchiveEntry {
+  name: string;
+  size?: number;
+  isDir?: boolean;
+  modTime?: string;
+}
+
+interface ArchiveListResponse {
+  entries?: ArchiveEntry[];
+  items?: ArchiveEntry[];
+  truncated?: boolean;
+  total?: number;
+}
+
+function isPreviewableArchive(name: string): boolean {
+  return /\.(zip|tar\.gz|tgz|tar)$/i.test(name);
+}
 
 interface QuickLookModalProps {
   item: DemoFile;
@@ -93,9 +109,15 @@ export function QuickLookModal({
       : true,
   );
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [archiveEntries, setArchiveEntries] = useState<ArchiveEntry[]>([]);
+  const [archiveTruncated, setArchiveTruncated] = useState(false);
+  const [archiveTotal, setArchiveTotal] = useState<number | null>(null);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const isMarkdown = /\.(md|markdown|mdx)$/i.test(item.name);
+  const isArchive = isPreviewableArchive(item.name);
   const isText =
     item.kind === 'yaml' ||
     item.kind === 'json' ||
@@ -112,6 +134,12 @@ export function QuickLookModal({
     setEditing(false);
     setMdSourceMode(false);
     setZoom(100);
+    setConfirmDiscardOpen(false);
+    setArchiveEntries([]);
+    setArchiveTruncated(false);
+    setArchiveTotal(null);
+    setArchiveLoading(false);
+    setArchiveError('');
   }, [item.id]);
 
   useEffect(() => {
@@ -140,6 +168,37 @@ export function QuickLookModal({
       });
     return () => controller.abort();
   }, [item.id, item.rawUrl, isText]);
+
+  useEffect(() => {
+    if (!item.rawUrl || !isArchive) return;
+    const controller = new AbortController();
+    setArchiveLoading(true);
+    setArchiveError('');
+    void request<ArchiveListResponse>(
+      '/api/files/archive/list?' + liveFileQuery(item),
+      { signal: controller.signal },
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const list = Array.isArray(data.entries)
+          ? data.entries
+          : Array.isArray(data.items)
+            ? data.items
+            : [];
+        setArchiveEntries(list);
+        setArchiveTruncated(Boolean(data.truncated));
+        setArchiveTotal(typeof data.total === 'number' ? data.total : list.length);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) {
+          setArchiveError((e as Error).message || '读取压缩包目录失败');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setArchiveLoading(false);
+      });
+    return () => controller.abort();
+  }, [item.id, item.rawUrl, isArchive]);
 
   const renderedHtml = useMemo(() => {
     if (!isMarkdown) return '';
@@ -405,6 +464,7 @@ export function QuickLookModal({
                   )}
                   <button
                     type="button"
+                    aria-label="减小字号"
                     onClick={() => setFontSize((n) => Math.max(11, n - 1))}
                     className="h-7 px-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
                   >
@@ -415,6 +475,7 @@ export function QuickLookModal({
                   </span>
                   <button
                     type="button"
+                    aria-label="增大字号"
                     onClick={() => setFontSize((n) => Math.min(20, n + 1))}
                     className="h-7 px-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
                   >
@@ -531,11 +592,126 @@ export function QuickLookModal({
               <VsdxPreview query={liveFileQuery(item)} name={item.name} />
             </Suspense>
           ) : item.kind === 'pdf' && item.rawUrl ? (
-            <iframe
-              src={item.rawUrl}
-              title={item.name}
-              className="flex-1 w-full h-full bg-white border-0"
-            />
+            <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs shrink-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <span className="font-medium text-[var(--fg)]">PDF 预览</span>
+                  <span className="text-[11px] text-[var(--fg-3)]">
+                    如手机浏览器仅显示第 1 页，请点击“在新窗口打开”查看完整 PDF
+                  </span>
+                </div>
+                <a
+                  href={item.rawUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:bg-[var(--hover)] font-medium shrink-0 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> 在新窗口打开
+                </a>
+              </div>
+              <iframe
+                src={item.rawUrl}
+                title={item.name}
+                className="flex-1 w-full h-full bg-white border-0 block"
+              />
+            </div>
+          ) : isArchive && item.rawUrl ? (
+            <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Archive className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <span className="font-medium text-[var(--fg)]">压缩包内容预览</span>
+                  {!archiveLoading && !archiveError && (
+                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono-num bg-[var(--surface)] border border-[var(--border)] text-[var(--fg-2)]">
+                      {archiveTruncated && archiveTotal && archiveTotal > archiveEntries.length
+                        ? `${archiveEntries.length} / ${archiveTotal} 项`
+                        : `${archiveEntries.length} 项`}
+                    </span>
+                  )}
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--surface)] border border-[var(--border)] text-[var(--fg-3)]">
+                  只读
+                </span>
+              </div>
+              {archiveTruncated && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 px-4 py-2 border-b border-[var(--warning)]/30 bg-[var(--warning-soft)] text-[var(--warning)] text-xs shrink-0"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    压缩包条目超过 500 项，已截断显示前 {archiveEntries.length} 项，请下载或解压后查看全部内容。
+                  </span>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-auto">
+                {archiveLoading ? (
+                  <div className="h-full grid place-items-center p-8 text-xs text-[var(--fg-2)]">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                      正在读取压缩包目录…
+                    </span>
+                  </div>
+                ) : archiveError ? (
+                  <div
+                    role="alert"
+                    className="h-full grid place-items-center p-8 text-xs text-[var(--danger)] text-center"
+                  >
+                    读取压缩包内容失败：{archiveError}
+                  </div>
+                ) : archiveEntries.length === 0 ? (
+                  <div className="h-full grid place-items-center p-8 text-xs text-[var(--fg-3)]">
+                    此压缩包为空
+                  </div>
+                ) : (
+                  <table className="w-full text-xs border-collapse text-left">
+                    <thead className="sticky top-0 bg-[var(--surface-2)]/95 text-[var(--fg-3)] border-b border-[var(--border)]">
+                      <tr>
+                        <th className="py-2 pl-4 pr-3 font-medium">名称</th>
+                        <th className="py-2 px-3 font-medium whitespace-nowrap w-28">大小</th>
+                        <th className="py-2 pl-3 pr-4 font-medium whitespace-nowrap w-40">修改时间</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {archiveEntries.map((entry, entryIdx) => (
+                        <tr
+                          key={`${entry.name}-${entryIdx}`}
+                          className="hover:bg-[var(--hover)]/50"
+                        >
+                          <td className="py-2 pl-4 pr-3 min-w-[200px]">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {entry.isDir ? (
+                                <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                              ) : (
+                                <FileText className="w-4 h-4 text-[var(--fg-3)] shrink-0" />
+                              )}
+                              <span
+                                className="truncate font-mono text-[11.5px] text-[var(--fg)]"
+                                title={entry.name}
+                              >
+                                {entry.name}
+                              </span>
+                              {entry.isDir && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                                  目录
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 font-mono-num text-[var(--fg-2)] whitespace-nowrap">
+                            {entry.isDir ? '—' : formatBytes(entry.size)}
+                          </td>
+                          <td className="py-2 pl-3 pr-4 font-mono-num text-[var(--fg-2)] whitespace-nowrap">
+                            {formatTime(entry.modTime)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
           ) : item.kind === 'audio' && item.rawUrl ? (
             <div className="flex-1 grid place-items-center">
               <audio controls src={item.rawUrl} className="max-w-full" />
@@ -543,27 +719,45 @@ export function QuickLookModal({
           ) : item.kind === 'img' ? (
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0 flex overflow-auto p-4">
-                <div
-                  style={{ transform: `scale(${zoom / 100})` }}
-                  className="m-auto transition-transform origin-center"
-                >
-                  <>
-                    {item.rawUrl ? (
-                      <img
-                        src={item.rawUrl}
-                        alt={item.name}
-                        onError={() => setLoadError('图片加载失败')}
-                        className="max-w-[82vw] max-h-[75vh] object-contain"
-                      />
-                    ) : (
-                      <PhotoThumb className="w-[420px] max-w-[82vw] h-[300px]" />
-                    )}
-                  </>
-                </div>
+                {item.rawUrl ? (
+                  <img
+                    src={item.rawUrl}
+                    alt={item.name}
+                    onError={() => setLoadError('图片加载失败')}
+                    style={
+                      zoom === 100
+                        ? undefined
+                        : { width: `${zoom}%`, maxWidth: 'none' }
+                    }
+                    className={
+                      zoom === 100
+                        ? 'm-auto max-w-[82vw] max-h-[75vh] object-contain block'
+                        : 'm-auto h-auto max-w-none shrink-0 block'
+                    }
+                  />
+                ) : (
+                  <div
+                    style={
+                      zoom === 100
+                        ? undefined
+                        : { width: `${zoom}%`, maxWidth: 'none' }
+                    }
+                    className="m-auto shrink-0 flex justify-center"
+                  >
+                    <PhotoThumb
+                      className={
+                        zoom === 100
+                          ? 'w-[420px] max-w-[82vw] h-[300px]'
+                          : 'w-full aspect-[4/3] max-w-none'
+                      }
+                    />
+                  </div>
+                )}
               </div>
               <div className="mx-auto mt-2 flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-sm">
                 <button
                   type="button"
+                  aria-label="缩小图片"
                   disabled={zoom <= 25}
                   onClick={() => setZoom((z) => z - 25)}
                   className="h-8 w-8 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] disabled:opacity-35 cursor-pointer"
@@ -579,6 +773,7 @@ export function QuickLookModal({
                 </button>
                 <button
                   type="button"
+                  aria-label="放大图片"
                   disabled={zoom >= 250}
                   onClick={() => setZoom((z) => z + 25)}
                   className="h-8 w-8 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] disabled:opacity-35 cursor-pointer"
@@ -599,8 +794,12 @@ export function QuickLookModal({
                   }
                   className="w-full max-h-[70vh]"
                 />
-              ) : (
+              ) : item.kind === 'vid' ? (
                 <VideoThumb className="w-44 h-32" />
+              ) : (
+                <div className="w-28 h-28 flex items-center justify-center">
+                  <FileGlyph kind={item.kind} name={item.name} />
+                </div>
               )}
               <div className="text-sm font-medium">{item.name}</div>
               <div className="text-xs text-[var(--fg-2)]">
@@ -608,7 +807,9 @@ export function QuickLookModal({
                   ? item.kind === 'vid'
                     ? 'HTTP Range / 115 直链播放'
                     : '此格式请下载后打开'
-                  : '演示媒体预览'}
+                  : item.kind === 'vid'
+                    ? '演示媒体预览'
+                    : '暂不支持在线预览此格式'}
               </div>
             </div>
           )}
@@ -629,6 +830,7 @@ export function QuickLookModal({
               </span>
               <button
                 type="button"
+                aria-label="关闭文件信息"
                 onClick={() => setInfoOpen(false)}
                 className="w-6 h-6 rounded-md hover:bg-[var(--hover)] grid place-items-center cursor-pointer"
               >
@@ -643,7 +845,7 @@ export function QuickLookModal({
                 ['大小', item.size],
                 [
                   '位置',
-                  `${mounts?.find((m) => m.id === item.mount)?.name ?? MOUNT_NAMES[item.mount] ?? item.mount}/${item.folder ? item.folder + '/' : ''}${item.name}`,
+                  `${mounts?.find((m) => m.id === item.mount)?.name ?? item.mount}/${item.folder ? item.folder + '/' : ''}${item.name}`,
                 ],
                 ['修改时间', formatFileTimestamp(item.modifiedAt, item.mtime) || '—'],
                 ['创建日期', formatFileTimestamp(item.createdAt) || '—'],

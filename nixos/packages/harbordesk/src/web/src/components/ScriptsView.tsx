@@ -762,7 +762,7 @@ function ScriptForegroundRunModal({
             onClick={handleClose}
             className={`inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold cursor-pointer ${
               status === 'running'
-                ? 'bg-red-600 hover:bg-red-700 text-white'
+                ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white'
                 : 'hd-btn-primary'
             }`}
           >

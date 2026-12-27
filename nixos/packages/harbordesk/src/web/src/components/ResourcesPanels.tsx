@@ -260,7 +260,7 @@ export function VolumesPanel({
                 }}
                 className={`h-8 px-3.5 rounded-lg text-white text-xs font-semibold cursor-pointer ${
                   confirmVol.kind === 'remove'
-                    ? 'bg-red-600 hover:bg-red-500'
+                    ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]'
                     : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
                 }`}
               >
@@ -463,7 +463,7 @@ export function NetworksPanel({ networks, onAction }: NetworksPanelProps) {
                     .then(() => setRemoveTarget(null))
                     .catch(() => {});
                 }}
-                className="h-8 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
+                className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
               >
                 确认移除
               </button>

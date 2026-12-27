@@ -18,10 +18,14 @@ let
     "create mask" = "0660";
     "directory mask" = "0770";
   }) sharePaths;
+  dataPath =
+    if cfg.harbordesk.dataDir != null
+    then cfg.harbordesk.dataDir
+    else "${cfg.storage.mountPoint}/system/harbordesk";
   resolveSmbConfig = pkgs.writeShellScript "homelab-resolve-smb-config" ''
     set -eu
     cfg="/etc/samba/smb.conf"
-    managed=${lib.escapeShellArg "${cfg.storage.mountPoint}/appdata/harbordesk/syshelper/samba/smb.conf"}
+    managed=${lib.escapeShellArg "${dataPath}/syshelper/samba/smb.conf"}
     use_managed=0
     if [ -f "$managed" ]; then
       ifaces=$(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*(.*)$/\1/p' "$managed" | ${pkgs.coreutils}/bin/head -n1)

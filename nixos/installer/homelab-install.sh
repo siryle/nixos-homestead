@@ -30,7 +30,10 @@ DRY_RUN=0
 usage() {
   cat <<'EOF'
 Usage: sudo homelab-install [options]
-  --disk /dev/XXX          Target system disk to wipe and partition (auto-detects UMISRPEYJ512MML1QWQ)
+  --disk /dev/XXX          Target system disk to wipe and partition (auto-detects --expected-model/--expected-serial)
+  --expected-model MODEL   Expected target system disk model (env: EXPECTED_MODEL, default: UMISRPEYJ512MML1QWQ)
+  --expected-serial SERIAL Expected target system disk serial (env: EXPECTED_SERIAL, default: 5CDFB805B1C0282D)
+  --protected-uuid UUID    Protected data disk UUID that must never be wiped (env: PROTECTED_DATA_UUID)
   --iface IFACE            LAN interface for network, Samba & HarborDesk firewall (auto-detected if omitted)
   --user NAME              Username for SSH/sudo, Samba & HarborDesk (prompted interactively if omitted)
   --net-mode dhcp|static   Network mode (prompted interactively if omitted)
@@ -174,6 +177,9 @@ prompt_ipv4() {
 while (($#)); do
   case "$1" in
     --disk) (($# >= 2)) || die "Missing value for --disk"; TARGET_DISK="$2"; shift 2 ;;
+    --expected-model) (($# >= 2)) || die "Missing value for --expected-model"; EXPECTED_MODEL="$2"; shift 2 ;;
+    --expected-serial) (($# >= 2)) || die "Missing value for --expected-serial"; EXPECTED_SERIAL="$2"; shift 2 ;;
+    --protected-uuid) (($# >= 2)) || die "Missing value for --protected-uuid"; PROTECTED_DATA_UUID="$2"; shift 2 ;;
     --iface) (($# >= 2)) || die "Missing value for --iface"; LAN_IFACE="$2"; shift 2 ;;
     --user) (($# >= 2)) || die "Missing value for --user"; ADMIN_USER="$2"; shift 2 ;;
     --net-mode) (($# >= 2)) || die "Missing value for --net-mode"; NET_MODE="$2"; shift 2 ;;
@@ -386,13 +392,13 @@ fi
 
 if ((is_interactive)); then
   while true; do
-    read -r -s -p "Password for '$ADMIN_USER' (min 6 chars): " ADMIN_PASS
+    IFS= read -r -s -p "Password for '$ADMIN_USER' (min 6 chars): " ADMIN_PASS
     echo
     if ((${#ADMIN_PASS} < 6)); then
       echo "  Password must be at least 6 characters (required by HarborDesk)." >&2
       continue
     fi
-    read -r -s -p "Confirm password for '$ADMIN_USER': " pass_confirm
+    IFS= read -r -s -p "Confirm password for '$ADMIN_USER': " pass_confirm
     echo
     if [[ "$ADMIN_PASS" != "$pass_confirm" ]]; then
       echo "  Passwords do not match, please retry." >&2
@@ -432,7 +438,15 @@ fi
 detected_gw="$(ip -4 route show default dev "$LAN_IFACE" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}' || true)"
 detected_dns=""
 if [[ -r /etc/resolv.conf ]]; then
-  detected_dns="$(awk '/^nameserver[[:space:]]+/{if(n) printf ","; printf "%s", $2; n=1}' /etc/resolv.conf || true)"
+  while IFS= read -r ns; do
+    if is_valid_ipv4 "$ns"; then
+      if [[ -n "$detected_dns" ]]; then
+        detected_dns+=",$ns"
+      else
+        detected_dns="$ns"
+      fi
+    fi
+  done < <(awk '/^nameserver[[:space:]]+/{print $2}' /etc/resolv.conf || true)
 fi
 
 if [[ -z "$NET_MODE" ]]; then
@@ -629,7 +643,7 @@ fi
 echo "  Samba shares:                data, media, public (valid user: ${ADMIN_USER}, $LAN_IFACE)"
 echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
 echo "  HarborDesk Web UI firewall:  TCP ${WEB_PORT} (open on $LAN_IFACE)"
-echo "  HarborDesk FFmpeg & mount:   enabled, default mount storage:/srv/storage:rw"
+echo "  HarborDesk FFmpeg & mount:   enabled, default mounts data/media/public under /srv/storage"
 echo
 
 if ((DRY_RUN)); then

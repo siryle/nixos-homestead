@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,7 @@ func TestNotificationAuthGuard(t *testing.T) {
 		{http.MethodPut, "/api/harbordesk/notifications/settings"},
 		{http.MethodPost, "/api/harbordesk/notifications/test"},
 		{http.MethodGet, "/api/harbordesk/notifications/history"},
+		{http.MethodDelete, "/api/harbordesk/notifications/history"},
 	} {
 		res := liveRequest(t, host, nil, tc.method, tc.path, nil)
 		res.Body.Close()
@@ -443,5 +445,389 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 	app.notifications.mu.Unlock()
 	if gotLen != maxNotificationHistory {
 		t.Fatalf("expected history capped at %d, got %d", maxNotificationHistory, gotLen)
+	}
+}
+
+func TestNotificationSecretsEncryptedAtRestAndLegacyMigration(t *testing.T) {
+	app, host, cookies := liveTestServer(t)
+	const route = "/api/harbordesk/notifications/settings"
+
+	// Write legacy plaintext directly into notifications_settings doc.
+	legacy := `{
+		"enabled": true,
+		"tempThresholdC": 55,
+		"diskFreePctThreshold": 10,
+		"cooldownMinutes": 60,
+		"webhook": {"enabled": true, "url": "https://example.com/hook", "secret": "legacy-wh-plain"},
+		"ntfy": {"enabled": true, "serverUrl": "https://ntfy.example.com", "topic": "t", "token": "legacy-ntfy-plain"},
+		"telegram": {"enabled": true, "botToken": "legacy-tg-plain", "chatId": "1"},
+		"smtp": {"enabled": true, "host": "smtp.example.com", "port": 587, "username": "u", "password": "legacy-smtp-plain", "from": "a@example.com", "to": "b@example.com", "tlsMode": "starttls"}
+	}`
+	if err := app.notifications.settingsDoc.Save([]byte(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newNotificationManagerWithCooldowns(app.notifications.settingsDoc, app.notifications.historyDoc, app.notifications.cooldownsDoc, app.cfg.DataDir)
+	if err != nil {
+		t.Fatalf("failed to load legacy plaintext settings: %v", err)
+	}
+	if reloaded.settings.Webhook.Secret != "legacy-wh-plain" ||
+		reloaded.settings.Ntfy.Token != "legacy-ntfy-plain" ||
+		reloaded.settings.Telegram.BotToken != "legacy-tg-plain" ||
+		reloaded.settings.SMTP.Password != "legacy-smtp-plain" {
+		t.Fatalf("legacy plaintext secrets not read back properly: %+v", reloaded.settings)
+	}
+	app.notifications.mu.Lock()
+	app.notifications.settings = reloaded.settings
+	app.notifications.mu.Unlock()
+
+	// Trigger a save (preserving secrets) -> must migrate secrets to v1: encrypted at rest.
+	res := liveRequest(t, host, cookies, http.MethodPut, route, map[string]any{"tempThresholdC": 60})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("PUT settings failed: %d", res.StatusCode)
+	}
+	raw, err := app.notifications.settingsDoc.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStr := string(raw)
+	for _, plain := range []string{"legacy-wh-plain", "legacy-ntfy-plain", "legacy-tg-plain", "legacy-smtp-plain"} {
+		if strings.Contains(rawStr, plain) {
+			t.Fatalf("persisted settings leaked plaintext secret %q: %s", plain, rawStr)
+		}
+	}
+	var disk notificationSettingsStored
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatal(err)
+	}
+	for name, val := range map[string]string{
+		"webhook.secret":    disk.Webhook.Secret,
+		"ntfy.token":        disk.Ntfy.Token,
+		"telegram.botToken": disk.Telegram.BotToken,
+		"smtp.password":     disk.SMTP.Password,
+	} {
+		if !strings.HasPrefix(val, "v1:") {
+			t.Fatalf("expected %s encrypted with v1: prefix, got %q", name, val)
+		}
+	}
+}
+
+func TestNotificationRedirectAndLinkLocalBlocked(t *testing.T) {
+	// Blocked metadata / link-local / unspecified IPs; RFC1918 & loopback allowed.
+	for _, blocked := range []string{"169.254.169.254", "169.254.0.1", "0.0.0.0", "fe80::1", "::"} {
+		if !isBlockedNotificationIP(net.ParseIP(blocked)) {
+			t.Errorf("expected IP %s to be blocked", blocked)
+		}
+	}
+	for _, allowed := range []string{"127.0.0.1", "::1", "10.10.10.10", "192.168.1.50", "172.16.0.5", "8.8.8.8"} {
+		if isBlockedNotificationIP(net.ParseIP(allowed)) {
+			t.Errorf("expected IP %s to be allowed", allowed)
+		}
+	}
+
+	var targetHits int
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	app, _, _ := liveTestServer(t)
+	if err := app.notifications.sendWebhook(context.Background(), webhookStored{
+		Enabled: true, URL: redirSrv.URL, Secret: "sec",
+	}, alertPayload{Title: "t"}); err == nil {
+		t.Fatal("expected webhook redirect to fail instead of following")
+	}
+	if err := app.notifications.sendNtfy(context.Background(), ntfyStored{
+		Enabled: true, ServerURL: redirSrv.URL, Topic: "alerts", Token: "tok",
+	}, alertPayload{Title: "t"}); err == nil {
+		t.Fatal("expected ntfy redirect to fail instead of following")
+	}
+	if targetHits != 0 {
+		t.Fatalf("redirect target received %d hits, expected 0", targetHits)
+	}
+}
+
+func TestNotificationCooldownOnlyOnSuccessAndPersistedAndQueueHardening(t *testing.T) {
+	failStatus := http.StatusBadGateway
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(failStatus)
+	}))
+	defer srv.Close()
+
+	app, host, cookies := liveTestServer(t)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	app.notifications.nowFn = func() time.Time { return now }
+
+	res := liveRequest(t, host, cookies, http.MethodPut, "/api/harbordesk/notifications/settings", map[string]any{
+		"enabled":         true,
+		"cooldownMinutes": 60,
+		"webhook":         map[string]any{"enabled": true, "url": srv.URL},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save settings: %d", res.StatusCode)
+	}
+
+	// Failure must NOT set cooldown.
+	if app.notifications.dispatchAlert(context.Background(), "smart", "critical", "disk1", "FAIL", "body", "") {
+		t.Fatal("expected dispatchAlert false when all channels fail")
+	}
+	app.notifications.mu.Lock()
+	_, hasCooldown := app.notifications.cooldowns["smart:disk1"]
+	app.notifications.mu.Unlock()
+	if hasCooldown {
+		t.Fatal("cooldown must NOT be recorded when all channel deliveries fail")
+	}
+
+	// Queue retry keeps failing file until maxAlertQueueRetries, then quarantines as .failed.
+	queueDir := filepath.Join(app.cfg.DataDir, "runtime", "alert-queue")
+	if err := os.MkdirAll(queueDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	retryPath := filepath.Join(queueDir, "retry.json")
+	if err := os.WriteFile(retryPath, []byte(`{"event":"smart","severity":"critical","dedupKey":"q1","title":"Retry","body":"b"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Oversized file (>64 KiB) quarantined as .bad.
+	bigPath := filepath.Join(queueDir, "big.json")
+	if err := os.WriteFile(bigPath, make([]byte, maxAlertQueueFileBytes+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app.processAlertQueue(context.Background())
+	if _, err := os.Stat(bigPath + ".bad"); err != nil {
+		t.Fatalf("oversized alert queue file should be quarantined as .bad, err=%v", err)
+	}
+	if _, err := os.Stat(retryPath); err != nil {
+		t.Fatalf("failing alert queue file should be kept for retry on attempt 1, err=%v", err)
+	}
+	for i := 1; i < maxAlertQueueRetries; i++ {
+		app.processAlertQueue(context.Background())
+	}
+	if _, err := os.Stat(retryPath + ".failed"); err != nil {
+		t.Fatalf("failing alert queue file should be quarantined as .failed after %d attempts, err=%v", maxAlertQueueRetries, err)
+	}
+
+	// Now succeed -> cooldown recorded AND persisted across reload.
+	failStatus = http.StatusOK
+	if !app.notifications.dispatchAlert(context.Background(), "smart", "critical", "disk1", "OK", "body", "") {
+		t.Fatal("expected dispatchAlert true when channel succeeds")
+	}
+	reloaded, err := newNotificationManagerWithCooldowns(app.notifications.settingsDoc, app.notifications.historyDoc, app.notifications.cooldownsDoc, app.cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.nowFn = func() time.Time { return now.Add(5 * time.Minute) }
+	if reloaded.dispatchAlert(context.Background(), "smart", "critical", "disk1", "OK", "body", "") {
+		t.Fatal("expected persisted cooldown to suppress duplicate alert after reload")
+	}
+}
+
+func TestNotificationRecoveryAlertsAndHistoryFilterAndClear(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		payloads []alertPayload
+		whStatus = http.StatusOK
+	)
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p alertPayload
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		mu.Lock()
+		payloads = append(payloads, p)
+		st := whStatus
+		mu.Unlock()
+		w.WriteHeader(st)
+	}))
+	defer whSrv.Close()
+
+	app, host, cookies := liveTestServer(t)
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, time.UTC)
+	app.notifications.nowFn = func() time.Time { return now }
+
+	res := liveRequest(t, host, cookies, http.MethodPut, "/api/harbordesk/notifications/settings", map[string]any{
+		"enabled":              true,
+		"tempThresholdC":       55,
+		"diskFreePctThreshold": 10,
+		"cooldownMinutes":      120,
+		"webhook":              map[string]any{"enabled": true, "url": whSrv.URL},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save settings: %d", res.StatusCode)
+	}
+
+	// 1. Fire SMART, temp, and diskSpace alerts via DiskOverview patrol.
+	hot := 62.0
+	app.checkDiskOverviewAlerts(context.Background(), app.notifications.snapshotSettings(), syshelper.DiskOverview{
+		Disks: []syshelper.DiskDevice{
+			{Path: "/dev/sdb", Model: "WD", Health: "FAILED", TempC: &hot},
+		},
+		ManagedMounts: []syshelper.ManagedMount{
+			{MountPoint: "/srv/pool", Mounted: true, TotalBytes: 1000, UsedBytes: 950},
+		},
+	})
+
+	// Simulate reload preserving active alerts and original startedAt.
+	reloaded, err := newNotificationManagerWithState(
+		app.notifications.settingsDoc,
+		app.notifications.historyDoc,
+		app.notifications.cooldownsDoc,
+		app.notifications.activeDoc,
+		app.cfg.DataDir,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.nowFn = func() time.Time { return now.Add(12 * time.Minute) }
+	app.notifications.mu.Lock()
+	app.notifications.activeAlerts = reloaded.activeAlerts
+	app.notifications.cooldowns = reloaded.cooldowns
+	app.notifications.mu.Unlock()
+
+	// Advance 12 minutes and return everything to healthy.
+	now = now.Add(12 * time.Minute)
+	cool := 38.0
+	app.checkDiskOverviewAlerts(context.Background(), app.notifications.snapshotSettings(), syshelper.DiskOverview{
+		Disks: []syshelper.DiskDevice{
+			{Path: "/dev/sdb", Model: "WD", Health: "PASSED", TempC: &cool},
+		},
+		ManagedMounts: []syshelper.ManagedMount{
+			{MountPoint: "/srv/pool", Mounted: true, TotalBytes: 1000, UsedBytes: 500},
+		},
+	})
+
+	// Verify recovery notifications include severity=info, 已恢复 prefix, and 12 分钟 duration.
+	mu.Lock()
+	var recoveryCount int
+	for _, p := range payloads {
+		if strings.HasPrefix(p.Title, "已恢复：") && p.Severity == "info" && strings.Contains(p.Body, "12 分钟") {
+			recoveryCount++
+		}
+	}
+	mu.Unlock()
+	if recoveryCount != 3 {
+		t.Fatalf("expected 3 recovery payloads with '12 分钟', got %d (%+v)", recoveryCount, payloads)
+	}
+
+	// Verify active alerts and cooldowns cleared so re-firing immediately succeeds.
+	app.notifications.mu.Lock()
+	activeLen := len(app.notifications.activeAlerts)
+	cooldownLen := len(app.notifications.cooldowns)
+	app.notifications.mu.Unlock()
+	if activeLen != 0 || cooldownLen != 0 {
+		t.Fatalf("expected active/cooldowns cleared after recovery, got active=%d cooldown=%d", activeLen, cooldownLen)
+	}
+
+	// 2. Container alert recovery via handleEngineAlert.
+	app.handleEngineAlert("container", "warning", "nginx:unhealthy", "容器健康检查失败：nginx", "unhealthy")
+	app.handleEngineAlert("container", "info", "nginx:healthy", "", "healthy")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.notifications.mu.Lock()
+		found := false
+		for _, h := range app.notifications.history {
+			if h.Event == "container" && h.Resolved {
+				found = true
+				break
+			}
+		}
+		app.notifications.mu.Unlock()
+		if found {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Seed a failed delivery and a no-channel entry for filter testing.
+	app.notifications.appendHistory(NotificationHistoryEntry{
+		ID: "fail-1", At: now.Format(time.RFC3339), Event: "backup", Severity: "error",
+		Title: "备份失败任务", Body: "磁盘不可写",
+		Results: []NotificationChannelResult{{Channel: "smtp", OK: false, Error: "dial timeout"}},
+	})
+	app.notifications.appendHistory(NotificationHistoryEntry{
+		ID: "none-1", At: now.Format(time.RFC3339), Event: "nixos", Severity: "info",
+		Title: "NixOS 维护完成", Body: "无渠道记录", Results: []NotificationChannelResult{},
+	})
+
+	getHist := func(query string) []NotificationHistoryEntry {
+		t.Helper()
+		r := liveRequest(t, host, cookies, http.MethodGet, "/api/harbordesk/notifications/history"+query, nil)
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET history%s: status %d", query, r.StatusCode)
+		}
+		var out struct {
+			Items []NotificationHistoryEntry `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Items
+	}
+
+	if got := getHist("?event=backup"); len(got) != 1 || got[0].ID != "fail-1" {
+		t.Fatalf("event=backup filter mismatch: %+v", got)
+	}
+	if got := getHist("?severity=error"); len(got) != 1 || got[0].ID != "fail-1" {
+		t.Fatalf("severity=error filter mismatch: %+v", got)
+	}
+	if got := getHist("?channel=smtp"); len(got) != 1 || got[0].ID != "fail-1" {
+		t.Fatalf("channel=smtp filter mismatch: %+v", got)
+	}
+	if got := getHist("?status=fail"); len(got) != 1 || got[0].ID != "fail-1" {
+		t.Fatalf("status=fail filter mismatch: %+v", got)
+	}
+	if got := getHist("?status=none"); len(got) != 1 || got[0].ID != "none-1" {
+		t.Fatalf("status=none filter mismatch: %+v", got)
+	}
+	if got := getHist("?status=ok"); len(got) == 0 {
+		t.Fatal("status=ok filter expected non-empty results")
+	}
+	if got := getHist("?q=TIMEOUT"); len(got) != 1 || got[0].ID != "fail-1" {
+		t.Fatalf("q=TIMEOUT (error substring) filter mismatch: %+v", got)
+	}
+	badRes := liveRequest(t, host, cookies, http.MethodGet, "/api/harbordesk/notifications/history?status=bogus", nil)
+	badRes.Body.Close()
+	if badRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid status filter, got %d", badRes.StatusCode)
+	}
+
+	// Verify filtered DELETE removes only matching entries and persists.
+	delRes := liveRequest(t, host, cookies, http.MethodDelete, "/api/harbordesk/notifications/history?event=backup&status=fail", nil)
+	delRes.Body.Close()
+	if delRes.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE filtered history: %d", delRes.StatusCode)
+	}
+	if got := getHist("?event=backup"); len(got) != 0 {
+		t.Fatalf("expected backup entry deleted, got %+v", got)
+	}
+	if got := getHist("?event=nixos"); len(got) != 1 {
+		t.Fatalf("expected nixos entry preserved, got %+v", got)
+	}
+
+	// Verify clear-all DELETE persists across reload.
+	delAll := liveRequest(t, host, cookies, http.MethodDelete, "/api/harbordesk/notifications/history", nil)
+	delAll.Body.Close()
+	if delAll.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE all history: %d", delAll.StatusCode)
+	}
+	reloadedAfterClear, err := newNotificationManagerWithState(
+		app.notifications.settingsDoc,
+		app.notifications.historyDoc,
+		app.notifications.cooldownsDoc,
+		app.notifications.activeDoc,
+		app.cfg.DataDir,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloadedAfterClear.history) != 0 {
+		t.Fatalf("expected cleared history persisted empty, got %d", len(reloadedAfterClear.history))
 	}
 }

@@ -19,12 +19,23 @@ let
   ssd = homestead.ssdData;
   ssdEnabled = homestead.storage.enable && ssd.enable;
 
-  dataPath = "${homestead.storage.mountPoint}/appdata/harbordesk";
+  storageMount = homestead.storage.mountPoint;
+  dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
+  legacyDataPath = "${storageMount}/appdata/harbordesk";
   mountsPath = "${dataPath}/mounts";
   alertQueuePath = "${dataPath}/runtime/alert-queue";
-  stacksPath = "${homestead.storage.mountPoint}/stacks";
+  stacksPath = "${storageMount}/stacks";
   ssdFilesPath = "${ssd.mountPoint}/files";
+  defaultMountsValue =
+    if cfg.defaultMounts != null then cfg.defaultMounts
+    else "storage:${storageMount}:rw";
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
+
+  validTrustedProxy = token:
+    builtins.match "[A-Fa-f0-9:.]+(/[0-9]{1,3})?" token != null;
+  trustedProxiesValid =
+    trustedProxies == ""
+    || lib.all validTrustedProxy (lib.splitString "," trustedProxies);
 
   dirsToPrepare = [ dataPath mountsPath alertQueuePath stacksPath ]
     ++ lib.optional ssdEnabled ssdFilesPath;
@@ -39,16 +50,26 @@ let
     set -eu
     admin_uid="$(${pkgs.coreutils}/bin/id -u ${lib.escapeShellArg adminName})"
     admin_gid="$(${pkgs.coreutils}/bin/id -g ${lib.escapeShellArg adminName})"
+    data_dir=${lib.escapeShellArg dataPath}
+    legacy_dir=${lib.escapeShellArg legacyDataPath}
+    data_parent="$(${pkgs.coreutils}/bin/dirname -- "$data_dir")"
+    if [ "$data_parent" != "/" ] && [ ! -d "$data_parent" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 0755 -- "$data_parent"
+    fi
     for directory in ${lib.concatMapStringsSep " " lib.escapeShellArg dirsToPrepare}; do
       if [ ! -d "$directory" ]; then
         ${pkgs.coreutils}/bin/install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- "$directory"
-      elif [ "$directory" = ${lib.escapeShellArg dataPath} ]; then
+      elif [ "$directory" = "$data_dir" ]; then
         owner_ug="$(${pkgs.coreutils}/bin/stat -c '%u:%g' -- "$directory")"
         if [ "$owner_ug" != "$admin_uid:$admin_gid" ] && ! ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg adminName} -- ${pkgs.coreutils}/bin/test -w "$directory" -a -x "$directory"; then
           echo "ERROR: $directory is owned by $owner_ug and not writable by ${adminName} ($admin_uid:$admin_gid). Fix ownership manually if migrating UID/GID (auto-chown is disabled)." >&2
         fi
       fi
     done
+    if [ "$data_dir" != "$legacy_dir" ] && [ ! -e "$data_dir/harbordesk.db" ] && [ -e "$legacy_dir/harbordesk.db" ]; then
+      echo "WARNING: Existing HarborDesk database found at $legacy_dir/harbordesk.db, but configured dataDir is $data_dir (no database found there yet)." >&2
+      echo "WARNING: Automatic migration is disabled. Stop harbordesk and harbordesk-syshelper, copy or move $legacy_dir to $data_dir preserving ownership/permissions, or set homestead.harbordesk.dataDir = \"$legacy_dir\"." >&2
+    fi
   '';
 
   # Enter dataPath after prepareDirs creates it so systemd does not fail CHDIR on first start.
@@ -114,6 +135,10 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       assertion = (!openFirewall) || trustedInterfaces != [ ];
       message = "Set samba.trustedInterfaces before enabling harbordesk.openFirewall.";
     }
+    {
+      assertion = trustedProxiesValid;
+      message = "homestead.harbordesk.trustedProxies must be empty or a comma-separated list of IPv4/IPv6 addresses or CIDRs without spaces.";
+    }
   ];
 
   environment.systemPackages = [ harbordeskPkg ];
@@ -145,7 +170,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       HARBORDESK_DATA_DIR = dataPath;
       HARBORDESK_STACKS_DIR = stacksPath;
       HARBORDESK_AUTO_MNT_DIR = mountsPath;
-      HARBORDESK_MOUNTS = "storage:${homestead.storage.mountPoint}:rw";
+      HARBORDESK_MOUNTS = defaultMountsValue;
       HARBORDESK_DEMO = "0";
       DOCKER_HOST = "unix:///var/run/docker.sock";
       # Set homestead.harbordesk.cookieSecure = true when serving over HTTPS.

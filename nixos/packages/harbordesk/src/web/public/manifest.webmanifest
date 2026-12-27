@@ -4,8 +4,8 @@
   "description": "统一控制文件空间、容器与栈、共享与主机系统的 NAS 工作台",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d1118",
-  "theme_color": "#0d1118",
+  "background_color": "#1c1e22",
+  "theme_color": "#1c1e22",
   "icons": [
     {
       "src": "/favicon.svg",

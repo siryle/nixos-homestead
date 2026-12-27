@@ -974,7 +974,7 @@ export function FileActionModal({
                 <a
                   href={shareUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-[var(--accent)]"
                 >
                   {shareUrl}

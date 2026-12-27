@@ -6,7 +6,8 @@ let
   adminName = homestead.admin.name;
   storageMount = homestead.storage.mountPoint;
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
-  dataPath = "${storageMount}/appdata/harbordesk";
+  dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
+  legacyDataPath = "${storageMount}/appdata/harbordesk";
   stateDir = "${dataPath}/syshelper";
   socketDir = "/run/harbordesk-syshelper";
   socketPath = "${socketDir}/helper.sock";
@@ -14,9 +15,14 @@ let
   flakeAttr = cfg.flakeAttr;
   ssd = homestead.ssdData;
 
-  protectPaths = lib.concatStringsSep "," (
-    [ dataPath ] ++ lib.optional (homestead.storage.enable && ssd.enable) "${ssd.mountPoint}/docker"
-  );
+  protectPaths = lib.concatStringsSep "," (lib.unique (
+    [
+      dataPath
+      "${storageMount}/system"
+      legacyDataPath
+      "/var/lib/harbordesk"
+    ] ++ lib.optional (homestead.storage.enable && ssd.enable) "${ssd.mountPoint}/docker"
+  ));
 
   # Fixed allowlisted wrapper executed inside a detached transient systemd unit
   # (`harbordesk-nixos-job.service`) so `nixos-rebuild switch` survives restarts
@@ -26,8 +32,10 @@ let
     runtimeInputs = with pkgs; [
       bash
       coreutils
+      gawk
       git
       gnugrep
+      gnused
       jq
       nix
       nixos-rebuild
@@ -42,6 +50,7 @@ let
       MODE="''${1:-}"
       ARG="''${2:-}"
       JOB_ID="''${HARBORDESK_JOB_ID:-manual}"
+      DATA_DIR="''${HARBORDESK_DATA_DIR:-${dataPath}}"
       STATE_DIR="''${HARBORDESK_STATE_DIR:-${stateDir}}"
       FLAKE_ROOT="''${HARBORDESK_FLAKE_ROOT:-${flakeRoot}}"
       FLAKE_ATTR="''${HARBORDESK_FLAKE_ATTR:-${flakeAttr}}"
@@ -52,8 +61,20 @@ let
       STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       RESULT_PATH=""
       DIFF_SUMMARY=""
+      PREFLIGHT_WARNINGS_JSON="[]"
       TARGET_GEN=0
       CURRENT_STAGE="init"
+      _HD_PREVIEW_DIR=""
+      _HD_FLAKE_FILE=""
+      _HD_LOCK_FILE=""
+      _HD_FLAKE_BAK=""
+      _HD_LOCK_BAK=""
+      _HD_LOCK_EXISTED=0
+      _HD_FLAKE_OWNER=""
+      _HD_FLAKE_MODE=""
+      _HD_LOCK_OWNER=""
+      _HD_LOCK_MODE=""
+      _HD_RESTORED=0
 
       mkdir -p "$STATE_DIR"
       touch "$LOG_FILE"
@@ -76,6 +97,7 @@ let
           --arg diffSummary "$DIFF_SUMMARY" \
           --arg unit "harbordesk-nixos-job.service" \
           --argjson targetGen "$TARGET_GEN" \
+          --argjson preflight "$PREFLIGHT_WARNINGS_JSON" \
           --arg exitCode "$exit_code" \
           '{
             id: $id,
@@ -89,6 +111,7 @@ let
           + (if $err != "" then {error: $err} else {} end)
           + (if $resultPath != "" then {resultPath: $resultPath} else {} end)
           + (if $diffSummary != "" then {diffSummary: $diffSummary} else {} end)
+          + (if ($preflight | length) > 0 then {preflightWarnings: $preflight} else {} end)
           + (if $targetGen > 0 then {targetGen: $targetGen} else {} end)
           + (if $exitCode != "" then {exitCode: ($exitCode | tonumber)} else {} end)' > "$tmp"
         chmod 0640 "$tmp"
@@ -97,7 +120,7 @@ let
 
       should_emit_alert() {
         case "$MODE" in
-          update|update_switch|pull_switch|switch|set_channel|set_channel_build|rollback|switch-gen)
+          update|update_switch|pull_switch|switch|set_channel|rollback|switch-gen)
             return 0
             ;;
           *)
@@ -111,28 +134,37 @@ let
         if ! should_emit_alert; then
           return 0
         fi
-        if ! mountpoint -q -- "$STORAGE_MP"; then
+        case "$DATA_DIR" in
+          "$STORAGE_MP"|"$STORAGE_MP"/*)
+            if ! mountpoint -q -- "$STORAGE_MP"; then
+              return 0
+            fi
+            ;;
+        esac
+        if [ ! -d "$DATA_DIR" ]; then
           return 0
         fi
-        if [ ! -d "$STORAGE_MP/appdata/harbordesk" ]; then
-          return 0
-        fi
-        local queue_dir="$STORAGE_MP/appdata/harbordesk/runtime/alert-queue"
+        local queue_dir="$DATA_DIR/runtime/alert-queue"
         if [ ! -d "$queue_dir" ]; then
           install -d -m 0770 -o "$ADMIN_USER" -g "$ADMIN_USER" -- "$queue_dir" || return 0
         fi
-        local at id tmp dest
+        local at id tmp dest dedup_key
         at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         id="nixos-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-        tmp="$queue_dir/.$id.json.tmp"
+        dedup_key="nixos:$MODE"
+        tmp="$(mktemp "$queue_dir/nixos-XXXXXX.json.tmp")" || return 0
         dest="$queue_dir/$id.json"
-        jq -n \
+        if ! jq -n \
           --arg event "nixosUpgrade" \
           --arg severity "$severity" \
           --arg title "$title" \
           --arg body "$body" \
           --arg at "$at" \
-          '{event: $event, severity: $severity, title: $title, body: $body, at: $at}' > "$tmp" || return 0
+          --arg dedupKey "$dedup_key" \
+          '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
+          rm -f "$tmp"
+          return 0
+        fi
         chmod 0640 "$tmp" || true
         chown "$ADMIN_USER:$ADMIN_USER" "$tmp" 2>/dev/null || true
         mv "$tmp" "$dest" || rm -f "$tmp"
@@ -144,6 +176,108 @@ let
         write_state "error" "$CURRENT_STAGE" "$msg" "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         emit_alert "critical" "NixOS $MODE failed ($CURRENT_STAGE)" "$msg"
         exit "$code"
+      }
+
+      append_preflight_warning() {
+        local msg="$1"
+        echo "[PREFLIGHT WARNING] $msg"
+        local updated
+        if updated="$(jq -c --arg m "$msg" '. + [$m]' <<< "$PREFLIGHT_WARNINGS_JSON" 2>/dev/null)"; then
+          PREFLIGHT_WARNINGS_JSON="$updated"
+        fi
+      }
+
+      collect_preflight_warnings() {
+        local target_channel="''${1:-}"
+        PREFLIGHT_WARNINGS_JSON="[]"
+        echo "=== preflight checks ==="
+
+        # 1. Root filesystem free space check (< 10 GiB warning).
+        local free_mb free_gb
+        free_mb="$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+        if [[ "$free_mb" =~ ^[0-9]+$ ]]; then
+          free_gb="$(awk -v m="$free_mb" 'BEGIN {printf "%.1f", m/1024}')"
+          echo "[PREFLIGHT] 根分区可用空间: ''${free_gb} GiB (''${free_mb} MiB)"
+          if [ "$free_mb" -lt 10240 ]; then
+            append_preflight_warning "根分区可用空间仅 ''${free_gb} GiB（''${free_mb} MiB），低于建议值 10 GiB，构建可能失败；建议先清理旧世代 (GC)。"
+          fi
+        fi
+
+        # 2. Detect cross-major NixOS upgrade against /etc/os-release VERSION_ID.
+        local current_ver="" target_ref="" is_cross_major=0 is_channel_upgrade=0
+        if [ -r /etc/os-release ]; then
+          current_ver="$(sed -nE 's/^VERSION_ID="?([0-9]+\.[0-9]+).*"?/\1/p' /etc/os-release | head -n1 || true)"
+        fi
+        if [ -n "$target_channel" ]; then
+          target_ref="$target_channel"
+          is_channel_upgrade=1
+        elif [ -f "$FLAKE_ROOT/nixos/flake.nix" ]; then
+          target_ref="$(sed -nE 's/.*inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS\/nixpkgs\/([^"]+)".*/\1/p' "$FLAKE_ROOT/nixos/flake.nix" | head -n1 || true)"
+        fi
+        if [ "$MODE" = "update_switch" ] || [ "$MODE" = "update" ] || [ "$MODE" = "flake_update_build" ]; then
+          is_channel_upgrade=1
+        fi
+
+        if [ -n "$current_ver" ] && [ -n "$target_ref" ]; then
+          if [ "$target_ref" = "nixos-unstable" ]; then
+            is_cross_major=1
+          elif [[ "$target_ref" =~ ^nixos-([0-9]{2}\.(05|11))$ ]]; then
+            local target_ver="''${BASH_REMATCH[1]}"
+            if [ "$target_ver" != "$current_ver" ]; then
+              is_cross_major=1
+            fi
+          fi
+        fi
+
+        local hd_default_nix="$FLAKE_ROOT/nixos/packages/harbordesk/default.nix"
+        local has_go_override=0
+        if [ -f "$hd_default_nix" ] && grep -q 'go\.overrideAttrs' "$hd_default_nix"; then
+          has_go_override=1
+        fi
+
+        if [ "$is_cross_major" -eq 1 ]; then
+          append_preflight_warning "检测到跨大版本/通道变更（当前 ''${current_ver:-unknown} -> 目标 ''${target_ref}）：请勿修改 system.stateVersion（保持初始安装值）。"
+          local lecoo_hint="若启用了 hardware.lecooEcHwmon，请确认 lecoo-ec-hwmon 内核模块兼容目标内核。"
+          local host_settings="$FLAKE_ROOT/nixos/hosts/$FLAKE_ATTR/settings.nix"
+          if [ -f "$host_settings" ] && grep -qE 'lecooEcHwmon[[:space:]]*=[[:space:]]*true' "$host_settings"; then
+            lecoo_hint="当前主机已启用 hardware.lecooEcHwmon = true，请先验证 lecoo-ec-hwmon 内核模块能否在目标内核编译通过。"
+          fi
+          append_preflight_warning "$lecoo_hint"
+          if [ "$has_go_override" -eq 1 ]; then
+            append_preflight_warning "nixos/packages/harbordesk/default.nix 仍包含 go.overrideAttrs 覆盖，跨大版本升级时请检查新 nixpkgs 的 Go 版本并确认补丁兼容。"
+          fi
+        elif [ "$is_channel_upgrade" -eq 1 ] && [ "$has_go_override" -eq 1 ]; then
+          append_preflight_warning "提示：nixos/packages/harbordesk/default.nix 仍包含 go.overrideAttrs，若新 nixpkgs 自带 Go >= 1.27.5 可评估移除以减少构建时间。"
+        fi
+      }
+
+      capture_nvd_diff() {
+        local target_path="$1"
+        CURRENT_STAGE="diff"
+        write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== nvd diff /run/current-system $target_path ==="
+        local diff_file="$STATE_DIR/nixos-last-diff.txt"
+        if nvd diff /run/current-system "$target_path" > "$diff_file" 2>&1; then
+          cat "$diff_file"
+          local total_lines
+          total_lines="$(wc -l < "$diff_file" | tr -d '[:space:]')"
+          if [ "''${total_lines:-0}" -le 60 ]; then
+            DIFF_SUMMARY="$(< "$diff_file")"
+          else
+            DIFF_SUMMARY="$(awk '
+              NR <= 3 || /^(Version changes|Added packages|Removed packages|Closure size|Disk usage)/ || /(^|[^A-Za-z0-9_-])(linux|systemd|docker|samba|harbordesk|go)([^A-Za-z0-9_-]|$)/ {
+                print
+                n++
+                if (n >= 58) exit
+              }
+            ' "$diff_file")"
+            if [ -z "$DIFF_SUMMARY" ]; then
+              DIFF_SUMMARY="$(head -n 60 "$diff_file")"
+            else
+              DIFF_SUMMARY="$(printf '%s\n...(truncated, %s lines total; see nixos-last-diff.txt)' "$DIFF_SUMMARY" "$total_lines")"
+            fi
+          fi
+        fi
       }
 
       run_git_pull() {
@@ -204,6 +338,7 @@ let
       }
 
       run_build() {
+        collect_preflight_warnings ""
         CURRENT_STAGE="build"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== nixos-rebuild build (path:$FLAKE_ROOT/nixos#$FLAKE_ATTR) ==="
@@ -213,13 +348,40 @@ let
         fi
         RESULT_PATH="$(printf '%s\n' "$build_out" | tail -n1)"
         echo "Built: $RESULT_PATH"
-        CURRENT_STAGE="diff"
-        write_state "running" "$CURRENT_STAGE" "" "" ""
-        echo "=== nvd diff /run/current-system $RESULT_PATH ==="
-        if nvd diff /run/current-system "$RESULT_PATH" > "$STATE_DIR/nixos-last-diff.txt" 2>&1; then
-          cat "$STATE_DIR/nixos-last-diff.txt"
-          DIFF_SUMMARY="$(head -n 60 "$STATE_DIR/nixos-last-diff.txt")"
+        capture_nvd_diff "$RESULT_PATH"
+      }
+
+      cleanup_preview_dir() {
+        if [ -n "$_HD_PREVIEW_DIR" ] && [ -d "$_HD_PREVIEW_DIR" ]; then
+          rm -rf "$_HD_PREVIEW_DIR"
         fi
+        _HD_PREVIEW_DIR=""
+      }
+
+      restore_flake_files() {
+        if [ "$_HD_RESTORED" -eq 1 ]; then
+          return 0
+        fi
+        _HD_RESTORED=1
+        trap - EXIT INT TERM
+        if [ -n "$_HD_FLAKE_BAK" ] && [ -f "$_HD_FLAKE_BAK" ] && [ -n "$_HD_FLAKE_FILE" ]; then
+          cp -p "$_HD_FLAKE_BAK" "$_HD_FLAKE_FILE"
+          [ -n "$_HD_FLAKE_OWNER" ] && chown "$_HD_FLAKE_OWNER" "$_HD_FLAKE_FILE" 2>/dev/null || true
+          [ -n "$_HD_FLAKE_MODE" ] && chmod "$_HD_FLAKE_MODE" "$_HD_FLAKE_FILE" 2>/dev/null || true
+        fi
+        if [ "$_HD_LOCK_EXISTED" -eq 1 ]; then
+          if [ -n "$_HD_LOCK_BAK" ] && [ -f "$_HD_LOCK_BAK" ] && [ -n "$_HD_LOCK_FILE" ]; then
+            cp -p "$_HD_LOCK_BAK" "$_HD_LOCK_FILE"
+            [ -n "$_HD_LOCK_OWNER" ] && chown "$_HD_LOCK_OWNER" "$_HD_LOCK_FILE" 2>/dev/null || true
+            [ -n "$_HD_LOCK_MODE" ] && chmod "$_HD_LOCK_MODE" "$_HD_LOCK_FILE" 2>/dev/null || true
+          fi
+        elif [ -n "$_HD_LOCK_FILE" ]; then
+          rm -f "$_HD_LOCK_FILE"
+        fi
+        [ -n "$_HD_FLAKE_BAK" ] && rm -f "$_HD_FLAKE_BAK"
+        [ -n "$_HD_LOCK_BAK" ] && rm -f "$_HD_LOCK_BAK"
+        _HD_FLAKE_BAK=""
+        _HD_LOCK_BAK=""
       }
 
       run_set_channel() {
@@ -228,57 +390,82 @@ let
         if ! [[ "$target_channel" =~ ^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$ ]]; then
           fail 1 "不支持的 NixOS 通道名称: $target_channel"
         fi
-        local flake_file="$FLAKE_ROOT/nixos/flake.nix"
-        local lock_file="$FLAKE_ROOT/nixos/flake.lock"
-        if [ ! -f "$flake_file" ]; then
-          fail 1 "未找到 $flake_file"
+        _HD_FLAKE_FILE="$FLAKE_ROOT/nixos/flake.nix"
+        _HD_LOCK_FILE="$FLAKE_ROOT/nixos/flake.lock"
+        if [ ! -f "$_HD_FLAKE_FILE" ]; then
+          fail 1 "未找到 $_HD_FLAKE_FILE"
         fi
-        if ! grep -qE 'inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS/nixpkgs/[^"]+"' "$flake_file"; then
+        if ! grep -qE 'inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS/nixpkgs/[^"]+"' "$_HD_FLAKE_FILE"; then
           fail 1 "未能在 flake.nix 中识别 inputs.nixpkgs.url（仅支持 github:NixOS/nixpkgs/...）"
         fi
 
+        collect_preflight_warnings "$target_channel"
         CURRENT_STAGE="update"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== Switching NixOS nixpkgs input to github:NixOS/nixpkgs/$target_channel ==="
 
-        local flake_bak lock_bak flake_owner flake_mode lock_owner lock_mode
-        flake_owner="$(stat -c '%u:%g' "$flake_file" 2>/dev/null || true)"
-        flake_mode="$(stat -c '%a' "$flake_file" 2>/dev/null || true)"
-        flake_bak="$(mktemp)"
-        cp -p "$flake_file" "$flake_bak"
-        lock_bak=""
-        lock_owner=""
-        lock_mode=""
-        if [ -f "$lock_file" ]; then
-          lock_owner="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
-          lock_mode="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
-          lock_bak="$(mktemp)"
-          cp -p "$lock_file" "$lock_bak"
+        # Preview builds run inside an isolated temporary copy so the live repo is never modified.
+        if [ "$do_switch" != "1" ]; then
+          trap cleanup_preview_dir EXIT INT TERM
+          _HD_PREVIEW_DIR="$(mktemp -d)"
+          cp -a "$FLAKE_ROOT/nixos/." "$_HD_PREVIEW_DIR/"
+          chmod -R u+w "$_HD_PREVIEW_DIR"
+          sed -i -E "s|(inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*\")github:NixOS/nixpkgs/[^\"]+(\")|\1github:NixOS/nixpkgs/''${target_channel}\2|" "$_HD_PREVIEW_DIR/flake.nix"
+
+          if ! nix --extra-experimental-features 'nix-command flakes' flake update nixpkgs --flake "path:$_HD_PREVIEW_DIR"; then
+            cleanup_preview_dir
+            trap - EXIT INT TERM
+            fail 1 "更新通道 $target_channel 失败（临时预览目录已清理，原仓库未改动）"
+          fi
+
+          CURRENT_STAGE="build"
+          write_state "running" "$CURRENT_STAGE" "" "" ""
+          echo "=== nixos-rebuild build (preview in temp copy) for channel $target_channel ==="
+          local build_out
+          if ! build_out="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:$_HD_PREVIEW_DIR#nixosConfigurations.$FLAKE_ATTR.config.system.build.toplevel")"; then
+            cleanup_preview_dir
+            trap - EXIT INT TERM
+            fail 1 "通道 $target_channel 预构建或测试校验失败（临时预览目录已清理，原仓库未改动）"
+          fi
+          RESULT_PATH="$(printf '%s\n' "$build_out" | tail -n1)"
+          echo "Built: $RESULT_PATH"
+
+          capture_nvd_diff "$RESULT_PATH"
+          cleanup_preview_dir
+          trap - EXIT INT TERM
+          echo "[NOTE] 仅预构建预览完成；原 flake.nix 和 flake.lock 未被修改。确认无误后可执行切换。"
+          return 0
         fi
 
-        restore_flake_files() {
-          cp -p "$flake_bak" "$flake_file"
-          [ -n "$flake_owner" ] && chown "$flake_owner" "$flake_file" 2>/dev/null || true
-          [ -n "$flake_mode" ] && chmod "$flake_mode" "$flake_file" 2>/dev/null || true
-          if [ -n "$lock_bak" ] && [ -f "$lock_bak" ]; then
-            cp -p "$lock_bak" "$lock_file"
-            [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
-            [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
-          fi
-          rm -f "$flake_bak" "$lock_bak"
-        }
+        _HD_RESTORED=0
+        _HD_LOCK_EXISTED=0
+        _HD_FLAKE_BAK=""
+        _HD_LOCK_BAK=""
+        _HD_FLAKE_OWNER="$(stat -c '%u:%g' "$_HD_FLAKE_FILE" 2>/dev/null || true)"
+        _HD_FLAKE_MODE="$(stat -c '%a' "$_HD_FLAKE_FILE" 2>/dev/null || true)"
+        _HD_FLAKE_BAK="$(mktemp)"
+        cp -p "$_HD_FLAKE_FILE" "$_HD_FLAKE_BAK"
+        if [ -f "$_HD_LOCK_FILE" ]; then
+          _HD_LOCK_EXISTED=1
+          _HD_LOCK_OWNER="$(stat -c '%u:%g' "$_HD_LOCK_FILE" 2>/dev/null || true)"
+          _HD_LOCK_MODE="$(stat -c '%a' "$_HD_LOCK_FILE" 2>/dev/null || true)"
+          _HD_LOCK_BAK="$(mktemp)"
+          cp -p "$_HD_LOCK_FILE" "$_HD_LOCK_BAK"
+        fi
 
-        sed -i -E "s|(inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*\")github:NixOS/nixpkgs/[^\"]+(\")|\1github:NixOS/nixpkgs/''${target_channel}\2|" "$flake_file"
-        [ -n "$flake_owner" ] && chown "$flake_owner" "$flake_file" 2>/dev/null || true
-        [ -n "$flake_mode" ] && chmod "$flake_mode" "$flake_file" 2>/dev/null || true
+        trap restore_flake_files EXIT INT TERM
 
-        if ! nix --extra-experimental-features 'nix-command flakes' flake update --flake "path:$FLAKE_ROOT/nixos"; then
+        sed -i -E "s|(inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*\")github:NixOS/nixpkgs/[^\"]+(\")|\1github:NixOS/nixpkgs/''${target_channel}\2|" "$_HD_FLAKE_FILE"
+        [ -n "$_HD_FLAKE_OWNER" ] && chown "$_HD_FLAKE_OWNER" "$_HD_FLAKE_FILE" 2>/dev/null || true
+        [ -n "$_HD_FLAKE_MODE" ] && chmod "$_HD_FLAKE_MODE" "$_HD_FLAKE_FILE" 2>/dev/null || true
+
+        if ! nix --extra-experimental-features 'nix-command flakes' flake update nixpkgs --flake "path:$FLAKE_ROOT/nixos"; then
           restore_flake_files
           fail 1 "更新通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
         fi
-        if [ -f "$lock_file" ]; then
-          [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
-          [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+        if [ -f "$_HD_LOCK_FILE" ]; then
+          [ -n "$_HD_LOCK_OWNER" ] && chown "$_HD_LOCK_OWNER" "$_HD_LOCK_FILE" 2>/dev/null || true
+          [ -n "$_HD_LOCK_MODE" ] && chmod "$_HD_LOCK_MODE" "$_HD_LOCK_FILE" 2>/dev/null || true
         fi
 
         CURRENT_STAGE="build"
@@ -292,30 +479,22 @@ let
         RESULT_PATH="$(printf '%s\n' "$build_out" | tail -n1)"
         echo "Built: $RESULT_PATH"
 
-        CURRENT_STAGE="diff"
-        write_state "running" "$CURRENT_STAGE" "" "" ""
-        echo "=== nvd diff /run/current-system $RESULT_PATH ==="
-        if nvd diff /run/current-system "$RESULT_PATH" > "$STATE_DIR/nixos-last-diff.txt" 2>&1; then
-          cat "$STATE_DIR/nixos-last-diff.txt"
-          DIFF_SUMMARY="$(head -n 60 "$STATE_DIR/nixos-last-diff.txt")"
-        fi
+        capture_nvd_diff "$RESULT_PATH"
 
-        if [ "$do_switch" = "1" ]; then
-          CURRENT_STAGE="switch"
-          write_state "running" "$CURRENT_STAGE" "" "" ""
-          echo "=== nixos-rebuild switch for channel $target_channel ==="
-          if ! nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
-            restore_flake_files
-            fail 1 "切换至通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
-          fi
-          RESULT_PATH="$(readlink -f /run/current-system)"
-        else
-          # Preview-only build succeeded; restore original flake files so workspace stays clean.
+        CURRENT_STAGE="switch"
+        write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== nixos-rebuild switch for channel $target_channel ==="
+        if ! nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
           restore_flake_files
-          echo "[NOTE] 仅预构建预览完成；原 flake.nix 和 flake.lock 已保持不变。确认无误后可执行切换。"
-          return 0
+          fail 1 "切换至通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
         fi
-        rm -f "$flake_bak" "$lock_bak"
+        RESULT_PATH="$(readlink -f /run/current-system)"
+        trap - EXIT INT TERM
+        [ -n "$_HD_FLAKE_BAK" ] && rm -f "$_HD_FLAKE_BAK"
+        [ -n "$_HD_LOCK_BAK" ] && rm -f "$_HD_LOCK_BAK"
+        _HD_FLAKE_BAK=""
+        _HD_LOCK_BAK=""
+        echo "[NOTE] 已切换至通道 $target_channel。nixos/flake.nix 和 nixos/flake.lock 存在未提交改动，请确认后在 Git 中提交以免后续 git pull 冲突。"
       }
 
       run_switch() {
@@ -496,7 +675,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       ProtectSystem = "strict";
       # homestead.storage.mountPoint is required so smb_linux.go can create and chown
       # new SMB share directories under /srv/storage/<share>.
-      ReadWritePaths = [
+      ReadWritePaths = lib.unique [
+        dataPath
         stateDir
         storageMount
         "-/srv/pools"

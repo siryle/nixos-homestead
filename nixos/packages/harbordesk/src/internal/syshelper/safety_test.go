@@ -465,3 +465,74 @@ func TestSymlinkBypassRejected(t *testing.T) {
 		t.Fatal("expected symlinked mergerfs branch aliasing mountPoint rejected")
 	}
 }
+
+func TestValidateSharePathBlocksSystemAndDataDirs(t *testing.T) {
+	orig := evalPathSymlinks
+	t.Cleanup(func() { evalPathSymlinks = orig })
+	evalPathSymlinks = func(p string) (string, error) {
+		switch p {
+		case "/srv/storage/syslink":
+			return "/srv/storage/system/harbordesk", nil
+		case "/srv/storage/customlink":
+			return "/srv/custom/hd-data", nil
+		default:
+			return p, nil
+		}
+	}
+
+	for _, bad := range []string{
+		"/srv/storage",
+		"/srv/storage/system",
+		"/srv/storage/system/harbordesk",
+		"/srv/storage/system/harbordesk/cache",
+		"/srv/storage/appdata/harbordesk",
+		"/srv/storage/appdata/harbordesk/syshelper",
+		"/var/lib/harbordesk",
+		"/var/lib/harbordesk/data",
+		"/srv/data-ssd",
+		"/srv/data-ssd/docker",
+		"/srv/storage/syslink",
+	} {
+		if err := ValidateSharePath(bad); err == nil {
+			t.Errorf("expected ValidateSharePath(%q) to reject sensitive path", bad)
+		}
+	}
+
+	for _, bad := range []string{
+		"/srv/custom/hd-data",
+		"/srv/custom/hd-data/db",
+		"/srv/custom",
+		"/srv/storage/customlink",
+	} {
+		if err := ValidateSharePathWithProtected(bad, []string{"/srv/custom/hd-data"}); err == nil {
+			t.Errorf("expected ValidateSharePathWithProtected(%q) to reject custom DataDir path", bad)
+		}
+	}
+
+	for _, ok := range []string{
+		"/srv/storage/data",
+		"/srv/storage/system2",
+		"/srv/pools/movies",
+		"/mnt/backup",
+	} {
+		if err := ValidateSharePathWithProtected(ok, []string{"/srv/custom/hd-data"}); err != nil {
+			t.Errorf("expected %q allowed, got %v", ok, err)
+		}
+	}
+}
+
+func TestValidateConnNameAndSSIDRejectTraversal(t *testing.T) {
+	if err := ValidateConnName("homelab-lan"); err != nil {
+		t.Fatalf("expected valid conn name, got %v", err)
+	}
+	for _, bad := range []string{"../etc/passwd", "foo..bar", ".."} {
+		if err := ValidateConnName(bad); err == nil {
+			t.Errorf("expected ValidateConnName(%q) rejected", bad)
+		}
+	}
+	for _, bad := range []string{"wifi/evil", "wifi..evil", "../ap", "/ap"} {
+		if err := ValidateSSID(bad); err == nil {
+			t.Errorf("expected ValidateSSID(%q) rejected", bad)
+		}
+	}
+}

@@ -219,6 +219,7 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 	case store.MountKindSMB:
 		cfg := existing.ParseSMBConfig()
 		previous := cfg
+		passwordProvided := false
 		if req.ConfigSMB != nil {
 			if req.ConfigSMB.Host != "" {
 				cfg.Host = strings.TrimSpace(req.ConfigSMB.Host)
@@ -234,9 +235,30 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 			cfg.BasePath = req.ConfigSMB.BasePath
 			if req.ConfigSMB.Password != "" {
 				cfg.Password = req.ConfigSMB.Password
+				passwordProvided = true
 			} else if cfg.Host != previous.Host || cfg.Port != previous.Port || cfg.Username != previous.Username || cfg.Domain != previous.Domain {
 				cfg.Password = ""
 			}
+		}
+		if cfg.Port <= 0 {
+			cfg.Port = 445
+		}
+		connChanged := cfg.Host != previous.Host ||
+			cfg.Port != previous.Port ||
+			cfg.Share != previous.Share ||
+			cfg.Username != previous.Username ||
+			cfg.Domain != previous.Domain ||
+			cfg.BasePath != previous.BasePath ||
+			passwordProvided
+		if connChanged {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			conn, derr := smbclient.Dial(ctx, cfg)
+			cancel()
+			if derr != nil {
+				writeError(w, http.StatusBadRequest, derr.Error())
+				return
+			}
+			conn.Close()
 		}
 		raw, _ := json.Marshal(cfg)
 		configJSON = string(raw)

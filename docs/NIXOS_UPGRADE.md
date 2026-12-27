@@ -12,8 +12,8 @@
   - `nixos/hosts/homeserver/` 保留为通用模板，继续供离线 ISO 安装器使用。
   - `harbordesk.flakeAttr = "homeserver-prod"` 让 HarborDesk UI 与 `harbordesk-syshelper` 自动针对 `#homeserver-prod` 执行构建与切换。
 - **HarborDesk Web 管理入口**：`http://10.10.10.10` → **控制面板 → 系统更新与电源**
-- **底层执行机制**：所有升级、回滚、GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元执行白名单包装脚本 `harbordesk-nixos-action`，任务状态与日志持久化在 `/srv/storage/appdata/harbordesk/syshelper/nixos-job.{json,log}`，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断任务。
-- **关键前提提醒**：[nixos/flake.nix](../nixos/flake.nix) 当前锁定了具体的 `nixpkgs` commit SHA（`1fbe61b5b2...`），而不是滚动分支 `nixos-26.11`。因此直接在 UI 点「更新 `flake.lock` 并切换」**不会**拉取更新的 `nixpkgs` 提交。
+- **底层执行机制**：所有升级、回滚、GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元执行白名单包装脚本 `harbordesk-nixos-action`，任务状态与日志持久化在 `/srv/storage/system/harbordesk/syshelper/nixos-job.{json,log}`（若自定义了 `harbordesk.dataDir` 则位于对应目录下），切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断任务。
+- **通道与锁文件**：[nixos/flake.nix](../nixos/flake.nix) 跟踪滚动稳定分支 `github:NixOS/nixpkgs/nixos-26.11`，精确已验证提交锁定在 `nixos/flake.lock`。在 UI 点「更新 `flake.lock` 并切换」会拉取 `nixos-26.11` 分支最新提交。通道切换预构建（`set_channel_build`）在临时副本目录中执行，不会改动实时仓库文件；执行正式切换（`set_channel`）时仅更新 `nixpkgs` 输入，成功后会在 Git 工作区保留未提交的 `flake.nix`/`flake.lock` 改动，请确认后提交。
 
 ---
 
@@ -31,7 +31,45 @@
    - 一步到位：直接点 **「拉取更新并切换」**，在确认弹窗输入 `SWITCH` 并确认。
 4. 观察 4 步流水线（`1. 拉取更新 → 2. 预构建校验 → 3. nvd 对比 → 4. 切换生效`）和实时终端日志。切换期间页面可能短暂重连，刷新后可见新世代号与 `任务状态：已完成 (pull_switch)`。
 
-### 方式二：通过 SSH 命令行
+### 方式二：一键发布脚本（VMware 优先，本地/WSL Nix 兜底，严禁实机编译）
+
+本项目提供跨平台一键发布脚本 [scripts/deploy-from-vm.ps1](../scripts/deploy-from-vm.ps1)（Windows PowerShell 5.1）和 [scripts/deploy-from-vm.sh](../scripts/deploy-from-vm.sh)（Linux / macOS / WSL Bash）：
+
+- **构建机选择规则**：优先探测 VMware 构建机（默认 `192.168.80.129`）；若不可达，自动回退到本地 `nix` 或 WSL `nix`；**若均不可用则直接报错退出，绝不在生产机 `10.10.10.10` 上执行编译**。
+- **核心流程**：校验干净 `HEAD` → `git archive` 打包 `nixos/` → 在构建机构建 `nixosConfigurations.<FlakeAttr>.config.system.build.toplevel`（可选同时构建并 SHA-256 校验 `installerIso`）→ 按 LF 规范化闭包列表计算与实机 `/run/current-system` 的差集 → 仅上传缺失 store 路径（`nix-store --export | gzip -1`）与 `git bundle` → 检查旧数据库路径安全 → `nix-store --import` + `git merge --ff-only` + `switch-to-configuration switch` → 自动探活 `/`、`/healthz`、`/readyz`、`/api/harbordesk/status` → 清理全部临时文件。
+
+Windows PowerShell 示例：
+
+```powershell
+# 预览将选择的构建机和发布计划（不修改任何机器）
+.\scripts\deploy-from-vm.ps1 -DryRun
+
+# 构建并发布到实机 10.10.10.10（免密 sudo 或指定密码文件）
+.\scripts\deploy-from-vm.ps1
+.\scripts\deploy-from-vm.ps1 -SudoPasswordFile D:\secrets\prod-sudo.txt
+
+# 同时构建离线安装 ISO、校验 SHA-256 并导出到本地/VM 目录（跳过实机切换）
+.\scripts\deploy-from-vm.ps1 -BuildIso -SkipProd
+```
+
+Linux / Bash 示例：
+
+```bash
+./scripts/deploy-from-vm.sh --dry-run
+./scripts/deploy-from-vm.sh
+./scripts/deploy-from-vm.sh --build-iso --skip-prod --export-iso-dir "$PWD"
+```
+
+> **⚠️ 一次性数据目录迁移提示（`appdata/harbordesk` → `system/harbordesk`）**
+> 发布脚本在切换前若检测到 `/srv/storage/appdata/harbordesk/harbordesk.db` 存在而 `/srv/storage/system/harbordesk/harbordesk.db` 尚不存在，会自动中止切换并打印迁移命令，避免 HarborDesk 以空库启动。请在确认维护窗口内执行一次迁移（或显式设置 `harbordesk.dataDir = "/srv/storage/appdata/harbordesk"`）：
+> ```bash
+> sudo systemctl stop harbordesk harbordesk-syshelper
+> sudo install -d -m 0770 -o sean -g sean /srv/storage/system
+> sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk
+> # 迁移完成后重新运行发布脚本，或重启 harbordesk 与 harbordesk-syshelper
+> ```
+
+### 方式三：通过 SSH 命令行
 
 ```bash
 sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homestead pull --ff-only
@@ -56,18 +94,18 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 
 ## 3. 场景 B：升级 NixOS 系统内核与全部软件包
 
-由于 `nixos/flake.nix` 当前固定了 `nixpkgs` commit SHA，系统级升级需先在开发机更新锁文件并经 VMware 虚拟机验证。
+`nixos/flake.nix` 跟踪 `nixos-26.11` 稳定分支，日常小版本/安全更新既可在 HarborDesk UI 点击 **「更新 `flake.lock` 并切换」**，也可先在开发机更新锁文件并经 VMware 验证后再推送。
 
 ### 步骤 1：在开发机更新 `nixpkgs`
 
 - **同大版本更新（例如 `26.11` 补丁/内核小版本）**：
-  - 将 `nixos/flake.nix` 中的 `inputs.nixpkgs.url` 更新为新的 `nixpkgs` commit SHA，或改为滚动分支 `github:NixOS/nixpkgs/nixos-26.11`。
+  - 保持 `inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11"` 不变，直接更新锁文件即可。
 - **跨大版本升级（例如 `26.11 → 27.05`）**：
   - 修改 `inputs.nixpkgs.url` 为目标稳定分支（如 `github:NixOS/nixpkgs/nixos-27.05`）。
   - **不要修改** `nixos/hosts/homeserver/default.nix` 中的 `system.stateVersion = "26.11"`（保持初始安装版本）。
 - 更新锁文件：
   ```bash
-  nix --extra-experimental-features 'nix-command flakes' flake update --flake path:./nixos
+  nix --extra-experimental-features 'nix-command flakes' flake update nixpkgs --flake path:./nixos
   ```
 
 ### 步骤 2：检查兼容性
@@ -75,7 +113,6 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 - 检查 [nixos/packages/harbordesk/default.nix](../nixos/packages/harbordesk/default.nix) 中的 Go `1.27.5` 源码覆盖补丁（`compiler = go.overrideAttrs ...`）：
   - 如果新 `nixpkgs` 自带的 Go 已 `>= 1.27.5`，可移除该临时覆盖以节省自编译 Go 工具链时间。
   - 如果仍需覆盖，确认 `go.overrideAttrs` 补丁仍可正常应用。
-- 如改为滚动分支 `nixos-26.11`，之后就可以直接在 HarborDesk UI 点击 **「更新 `flake.lock` 并切换」** 触发小版本升级。
 
 ### 步骤 3：在 VMware Linux 虚拟机预验证
 
@@ -159,15 +196,17 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 
 离线 ISO（`nixos/installer/iso.nix`）打包的是不含 `.git` 的源码快照，不联网装机。新装机完成后，UI 的「仅 git pull / 拉取并预构建 / 拉取更新并切换」会置灰，但本地预构建、回滚、`nvd` 对比、GC 和电源控制全部正常。
 
-联网后如需开启 UI `git pull`，可执行一次转换（先确认仓库地址可达）：
+联网后如需开启 UI `git pull`，建议为新主机创建独立目录 `nixos/hosts/<hostname>/`（而非对模板 `homeserver/settings.nix` 设置 `skip-worktree`，避免后续与上游冲突），并设置 `harbordesk.flakeAttr = "<hostname>"`：
 
 ```bash
 sudo bash -c '
 set -euo pipefail
+HOST_ATTR="myserver"  # 替换为实际主机配置目录名
 git clone https://gitea.331213.xyz:7999/sean/nixos-homestead.git /tmp/nixos-homestead-git
-cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/hardware-configuration.nix /tmp/nixos-homestead-git/nixos/hosts/homeserver/
-cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/settings.nix /tmp/nixos-homestead-git/nixos/hosts/homeserver/
-git -C /tmp/nixos-homestead-git update-index --skip-worktree nixos/hosts/homeserver/settings.nix
+mkdir -p "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}"
+cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/hardware-configuration.nix "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}/"
+cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/settings.nix "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}/"
+# 参考 nixos/hosts/homeserver-prod/default.nix 创建 default.nix，并在 settings.nix 中设置 harbordesk.flakeAttr = "'"${HOST_ATTR}"'";
 mv /etc/nixos/nixos-homestead "/etc/nixos/nixos-homestead-backup-$(date +%Y%m%d-%H%M%S)"
 mv /tmp/nixos-homestead-git /etc/nixos/nixos-homestead
 chown -R root:root /etc/nixos/nixos-homestead
@@ -208,9 +247,11 @@ sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homest
 ### Q4：查看升级任务原始日志
 
 ```bash
-sudo tail -n 100 /srv/storage/appdata/harbordesk/syshelper/nixos-job.log
-sudo cat /srv/storage/appdata/harbordesk/syshelper/nixos-job.json
+sudo tail -n 100 /srv/storage/system/harbordesk/syshelper/nixos-job.log
+sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 ```
+
+> 若主机尚未从旧目录迁移（或显式设置了 `harbordesk.dataDir = "/srv/storage/appdata/harbordesk"`），路径仍位于 `/srv/storage/appdata/harbordesk/syshelper/`。
 
 ---
 

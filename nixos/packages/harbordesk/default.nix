@@ -13,11 +13,17 @@ let
   source = lib.cleanSourceWith {
     name = "source";
     src = ./src;
+    # Keep scripts/ because web/test/version.test.mjs imports ../../scripts/bump-version.mjs.
     filter = path: type:
-      let name = baseNameOf path; in
-      !(builtins.elem name [ ".git" "node_modules" "bin" "data" "coverage" "result" ])
-      && !(lib.hasSuffix ".tsbuildinfo" name)
-      && !(lib.hasSuffix "/docs/validation" path || lib.hasInfix "/docs/validation/" path);
+      let
+        name = baseNameOf path;
+        rel = lib.removePrefix (toString ./src + "/") path;
+      in
+      !(builtins.elem name [ ".git" "node_modules" "bin" "data" "coverage" "result" ".version-state.json" ])
+      && !(builtins.elem rel [ "deploy" "docs" ])
+      && !(lib.hasPrefix "deploy/" rel)
+      && !(lib.hasPrefix "docs/" rel)
+      && !(lib.hasSuffix ".tsbuildinfo" name);
   };
   frontend = buildNpmPackage {
     pname = "harbordesk-web";
@@ -67,10 +73,10 @@ in
       ./internal/httpx \
       ./internal/webui \
       ./internal/workspace \
+      ./internal/fileshelf/... \
+      ./internal/server \
       ./cmd/harbordesk-syshelper \
       ./cmd/harbordesk
-    go test -count=1 ./internal/server \
-      -run '^TestNewDeploymentDefaultsToPort80AndPreservesSavedPort$'
     runHook postCheck
   '';
   passthru = { inherit frontend; };

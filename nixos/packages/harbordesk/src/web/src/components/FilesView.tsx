@@ -113,12 +113,12 @@ export function FilesView({
     onPageChange?.(next);
   };
   const [subFolder, setSubFolder] = useState(initialFolder);
-  const [navHistory, setNavHistory] = useState<
-    Array<{ mount: MountId; folder: string }>
-  >(() => [{ mount, folder: initialFolder }]);
-  const [navIdx, setNavIdx] = useState(0);
-  const navIdxRef = useRef(0);
-  navIdxRef.current = navIdx;
+  const [navState, setNavState] = useState<{
+    history: Array<{ mount: MountId; folder: string }>;
+    index: number;
+  }>(() => ({ history: [{ mount, folder: initialFolder }], index: 0 }));
+  const navHistory = navState.history;
+  const navIdx = navState.index;
   const pendingFolderRef = useRef<string | null>(null);
   const historyNavRef = useRef(false);
   const [editingPath, setEditingPath] = useState(false);
@@ -182,11 +182,13 @@ export function FilesView({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [revision, setRevision] = useState(0);
+  const [dropFolderId, setDropFolderId] = useState<string | null>(null);
   const [action, setAction] = useState<{
     mode: 'create' | 'upload' | 'transfer' | 'share';
     files: DemoFile[];
     uploads?: File[];
     move?: boolean;
+    folder?: string;
   } | null>(null);
   const files = live ? liveFiles : demoFiles;
   const permanentDelete = (file: DemoFile) => {
@@ -199,17 +201,14 @@ export function FilesView({
     Boolean(subFolder) && starredPaths.has(currentFolderKey);
 
   function pushNavHistory(nextMount: MountId, nextFolder: string) {
-    const idx = navIdxRef.current;
-    setNavHistory((prev) => {
-      const base = prev.slice(0, idx + 1);
+    setNavState((prev) => {
+      const base = prev.history.slice(0, prev.index + 1);
       const last = base[base.length - 1];
       if (last && last.mount === nextMount && last.folder === nextFolder) {
         return prev;
       }
-      const next = [...base, { mount: nextMount, folder: nextFolder }];
-      navIdxRef.current = next.length - 1;
-      queueMicrotask(() => setNavIdx(next.length - 1));
-      return next;
+      const history = [...base, { mount: nextMount, folder: nextFolder }];
+      return { history, index: history.length - 1 };
     });
   }
 
@@ -236,7 +235,7 @@ export function FilesView({
     setQuickLookId(null);
     setSelectedId(null);
     setChecked([]);
-    setNavIdx(targetIdx);
+    setNavState((prev) => ({ ...prev, index: targetIdx }));
     if (target.mount !== mount) {
       pendingFolderRef.current = target.folder;
       onMountChange(target.mount);
@@ -721,11 +720,13 @@ export function FilesView({
       return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
     });
 
+  const listResetKey = `${mount}::${subFolder}::${page}::${query}::${sort}::${sortDir}::${viewMode}`;
   const listVirtual = useVirtualList(visibleFiles, {
     rowHeight: 40,
     overscan: 8,
     threshold: 80,
     enabled: viewMode === 'list',
+    resetKey: listResetKey,
   });
   const listColSpan = countVisibleListColumns(visibleCols);
 
@@ -901,6 +902,38 @@ export function FilesView({
     </div>
   );
 
+  function folderDropProps(f: DemoFile) {
+    if (!live || page !== 'files' || f.kind !== 'dir') return {};
+    return {
+      'data-drop-folder': f.name,
+      onDragOver: (e: React.DragEvent) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (dropFolderId !== f.id) setDropFolderId(f.id);
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDropFolderId((cur) => (cur === f.id ? null : cur));
+      },
+      onDrop: (e: React.DragEvent) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setDropFolderId(null);
+        if (document.querySelector('[role=dialog][aria-modal="true"]')) return;
+        const targetFolder =
+          f.relPath ?? (subFolder ? `${subFolder}/${f.name}` : f.name);
+        setAction({
+          mode: 'upload',
+          files: [],
+          uploads: Array.from(e.dataTransfer.files),
+          folder: targetFolder,
+        });
+      },
+    };
+  }
+
   return (
     <div
       className="flex flex-col h-full min-h-0"
@@ -908,7 +941,13 @@ export function FilesView({
         if (live && page === 'files' && e.dataTransfer.types.includes('Files'))
           e.preventDefault();
       }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDropFolderId(null);
+        }
+      }}
       onDrop={(e) => {
+        setDropFolderId(null);
         if (!live || page !== 'files' || !e.dataTransfer.files.length) return;
         e.preventDefault();
         if (document.querySelector('[role=dialog][aria-modal="true"]')) return;
@@ -1170,12 +1209,14 @@ export function FilesView({
               {visibleFiles.map((f) => {
                 const isChecked = checked.includes(f.id);
                 const isSelected = multiMode ? isChecked : selectedId === f.id;
+                const isDropTarget = dropFolderId === f.id;
                 const shortMtime = /^\d{4}-(\d{2}-\d{2} \d{2}:\d{2})/.exec(
                   f.mtime,
                 )?.[1] ?? f.mtime;
                 return (
                   <button
                     key={f.id}
+                    {...folderDropProps(f)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setSelectedId(f.id);
@@ -1185,9 +1226,11 @@ export function FilesView({
                     onClick={() => openItem(f)}
                     title={f.name}
                     className={`relative min-w-0 rounded-xl px-2 py-2 border transition-colors cursor-pointer select-none flex flex-col gap-1.5 ${
-                      isSelected
-                        ? 'bg-[var(--selected)] border-[var(--selected-border)]'
-                        : 'bg-transparent border-transparent hover:bg-[var(--hover)]/65'
+                      isDropTarget
+                        ? 'ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]/50 border-[var(--selected-border)]'
+                        : isSelected
+                          ? 'bg-[var(--selected)] border-[var(--selected-border)]'
+                          : 'bg-transparent border-transparent hover:bg-[var(--hover)]/65'
                     }`}
                   >
                     <div className="relative mx-auto w-full max-w-[116px]">
@@ -1350,9 +1393,12 @@ export function FilesView({
                     const isSelected = multiMode
                       ? isChecked
                       : selectedId === f.id;
+                    const isDropTarget = dropFolderId === f.id;
                     return (
                       <tr
                         key={f.id}
+                        data-virtual-row="true"
+                        {...folderDropProps(f)}
                         onClick={() => openItem(f)}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -1364,9 +1410,11 @@ export function FilesView({
                           });
                         }}
                         className={`border-b last:border-b-0 border-[var(--border)] text-[13px] cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-[var(--selected)]'
-                            : 'hover:bg-[var(--hover)]/60'
+                          isDropTarget
+                            ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/50'
+                            : isSelected
+                              ? 'bg-[var(--selected)]'
+                              : 'hover:bg-[var(--hover)]/60'
                         }`}
                       >
                         <td className="py-2 pl-4 pr-3 w-full min-w-[200px] max-w-0">
@@ -1918,7 +1966,7 @@ export function FilesView({
           files={action.files}
           mounts={mounts}
           mountId={mount}
-          folder={subFolder}
+          folder={action.folder ?? subFolder}
           onClose={() => setAction(null)}
           onDone={() => {
             setRevision((n) => n + 1);

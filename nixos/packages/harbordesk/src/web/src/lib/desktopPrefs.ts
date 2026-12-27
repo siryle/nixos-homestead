@@ -113,7 +113,7 @@ export function syncThemeColorMeta(isDark: boolean): void {
   if (typeof document === 'undefined') return;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', isDark ? '#0d1118' : '#2563EB');
+    meta.setAttribute('content', isDark ? '#1c1e22' : '#2563EB');
   }
 }
 

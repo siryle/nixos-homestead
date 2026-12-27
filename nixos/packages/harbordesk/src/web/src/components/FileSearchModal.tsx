@@ -75,6 +75,7 @@ export function FileSearchModal({
   onOpenSettingsTab,
   onFocusWindow,
   onRunCommand,
+  onOpenShortcuts,
   onAction,
   onToast,
   onOpenStackEditor,
@@ -94,6 +95,7 @@ export function FileSearchModal({
   onOpenSettingsTab?: (tab: string) => void;
   onFocusWindow?: (page: PageId) => void;
   onRunCommand?: (cmd: CommandItem) => void;
+  onOpenShortcuts?: () => void;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (message: string) => void;
   onOpenStackEditor: (name: string, compose?: string) => void;
@@ -109,6 +111,7 @@ export function FileSearchModal({
   const [loading, setLoading] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const scrollActiveIntoViewRef = useRef(false);
 
   // Lazy-fetch user scripts once for admin command palette
   useEffect(() => {
@@ -181,6 +184,14 @@ export function FileSearchModal({
     for (const cmd of commands) {
       push(cmd);
     }
+    push({
+      id: 'action:shortcuts',
+      group: 'action',
+      actionId: 'shortcuts',
+      title: '快捷键速查',
+      subtitle: '查看键盘快捷键列表（?）',
+      keywords: 'shortcuts keyboard help keymap ? 快捷键 帮助 速查',
+    });
     for (const w of openWindows) {
       push({
         id: `win:${w.id}`,
@@ -286,10 +297,32 @@ export function FileSearchModal({
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [query, kind, mount, combinedItems.length]);
+  }, [query, kind, mount]);
+
+  useEffect(() => {
+    setActiveIdx((i) =>
+      combinedItems.length === 0 ? 0 : Math.min(i, combinedItems.length - 1),
+    );
+  }, [combinedItems.length]);
+
+  useEffect(() => {
+    if (!scrollActiveIntoViewRef.current) return;
+    scrollActiveIntoViewRef.current = false;
+    const el = listRef.current?.querySelector(`[data-active-idx="${activeIdx}"]`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIdx]);
 
   const executeItem = (item: CommandItem) => {
     if (item.group === 'action') {
+      if (item.actionId === 'shortcuts') {
+        if (onOpenShortcuts) onOpenShortcuts();
+        else if (onRunCommand) onRunCommand(item);
+        else window.dispatchEvent(new Event('harbordesk:shortcuts'));
+        onClose();
+        return;
+      }
       onRunCommand?.(item);
       onClose();
       return;
@@ -363,9 +396,15 @@ export function FileSearchModal({
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
-                  setActiveIdx((i) => Math.min(combinedItems.length - 1, i + 1));
+                  scrollActiveIntoViewRef.current = true;
+                  setActiveIdx((i) =>
+                    combinedItems.length === 0
+                      ? 0
+                      : Math.min(combinedItems.length - 1, i + 1),
+                  );
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault();
+                  scrollActiveIntoViewRef.current = true;
                   setActiveIdx((i) => Math.max(0, i - 1));
                 } else if (e.key === 'Enter' && combinedItems[activeIdx]) {
                   e.preventDefault();
@@ -443,6 +482,7 @@ export function FileSearchModal({
                   <div
                     role="option"
                     aria-selected={selected}
+                    data-active-idx={idx}
                     onMouseEnter={() => setActiveIdx(idx)}
                     className={`p-2.5 flex items-center gap-2.5 transition-colors ${
                       selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--hover)]/60'

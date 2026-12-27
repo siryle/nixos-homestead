@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -31,15 +32,22 @@ func (s *Server) handleHostSMB(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var status syshelper.SMBStatus
+		var helperErr error
 		if hm.helper.SocketExists() {
 			if err := hm.helper.Call(r.Context(), "smb.status", actor, nil, &status); err == nil {
 				status.HostAddress = s.preferredHostIP(r)
 				writeJSON(w, http.StatusOK, status)
 				return
+			} else {
+				log.Printf("[host/smb] smb.status call failed: %v", err)
+				helperErr = err
 			}
 		}
 		// Read-only fallback directly from host smb.conf
 		status = readOnlySMBStatus()
+		if helperErr != nil {
+			status.Notice = fmt.Sprintf("harbordesk-syshelper 调用失败：%v（当前仅展示只读 smb.conf 内容）", helperErr)
+		}
 		status.HostAddress = s.preferredHostIP(r)
 		writeJSON(w, http.StatusOK, status)
 
@@ -57,7 +65,7 @@ func (s *Server) handleHostSMB(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := syshelper.ValidateSharePath(sh.Path); err != nil {
+		if err := syshelper.ValidateSharePathWithProtected(sh.Path, []string{s.cfg.DataDir}); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}

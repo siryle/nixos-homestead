@@ -110,7 +110,7 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
     </Modal>}
     {open && action && <Modal title={action === 'reboot' ? '确认重启服务器' : '确认关闭服务器'} onClose={() => { if (!busy) setAction(null); }} footer={<>
       <button type="button" disabled={busy} className={buttonClass} onClick={() => setAction(null)}>取消</button>
-      <button type="button" disabled={Boolean(disabled) || confirmText !== (action === 'reboot' ? 'REBOOT' : 'POWEROFF')} className="rounded-[10px] px-4 py-2 bg-[var(--danger)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer" onClick={() => void submit(action)}>{busy ? '正在提交…' : action === 'reboot' ? '确认重启' : '确认关机'}</button>
+      <button type="button" disabled={Boolean(disabled) || confirmText !== (action === 'reboot' ? 'REBOOT' : 'POWEROFF')} className="rounded-[10px] px-4 py-2 bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors" onClick={() => void submit(action)}>{busy ? '正在提交…' : action === 'reboot' ? '确认重启' : '确认关机'}</button>
     </>}>
       <div className="flex flex-col gap-4 text-xs">
         <p className="m-0">确认后将在 5 秒倒计时结束时{action === 'reboot' ? '重启' : '关闭'}服务器，期间可取消。</p>
