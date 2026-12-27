@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Power, RotateCcw } from 'lucide-react';
 import { fetchSystemOverview, sendSystemPower, type HostSystemOverview } from '../hostApi';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { RestartWorkbenchButton } from './RestartWorkbenchButton';
@@ -14,6 +15,19 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
   const [action, setAction] = useState<'reboot' | 'poweroff' | null>(null);
   const [confirmText, setConfirmText] = useState('');
   const revision = useRef(0);
+
+  useEffect(() => {
+    const onOpenPower = () => {
+      setOverview(null);
+      setLoadError('');
+      setError('');
+      setAction(null);
+      setConfirmText('');
+      setOpen(true);
+    };
+    window.addEventListener('harbordesk:open-power-menu', onOpenPower);
+    return () => window.removeEventListener('harbordesk:open-power-menu', onOpenPower);
+  }, []);
 
   useEffect(() => {
     if (!open || busy) return;
@@ -34,13 +48,22 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
     return () => { stopped = true; clearTimeout(timer); };
   }, [open, busy]);
 
-  useEffect(() => {
-    if (!open || !overview?.power?.pending) return;
-    const timer = setInterval(() => setOverview(prev => prev?.power.pending
-      ? { ...prev, power: { ...prev.power, remainingSec: Math.max(0, (prev.power.remainingSec ?? 0) - 1) } }
-      : prev), 1000);
-    return () => clearInterval(timer);
-  }, [open, overview?.power?.pending]);
+  useVisibilityPoll(
+    () => {
+      setOverview((prev) => {
+        if (!prev?.power.pending) return prev;
+        const remainingSec =
+          typeof prev.power.executeAtUnix === 'number' && prev.power.executeAtUnix > 0
+            ? Math.max(0, Math.ceil(prev.power.executeAtUnix - Date.now() / 1000))
+            : Math.max(0, (prev.power.remainingSec ?? 0) - 1);
+        return remainingSec === prev.power.remainingSec
+          ? prev
+          : { ...prev, power: { ...prev.power, remainingSec } };
+      });
+    },
+    1000,
+    open && Boolean(overview?.power?.pending),
+  );
 
   const locked = busy || !overview || Boolean(loadError) || overview.job?.status === 'running' || overview.power?.pending;
   const disabled = locked || !overview?.helperConnected;

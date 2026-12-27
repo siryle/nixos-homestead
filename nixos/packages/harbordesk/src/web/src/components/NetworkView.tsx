@@ -34,6 +34,7 @@ import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { ManagementPortPanel } from './ManagementPortPanel';
+import { ProxySecurityPanel } from './ProxySecurityPanel';
 
 type NetTab = 'interfaces' | 'routes' | 'diag';
 
@@ -623,6 +624,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                 <h2 className="text-sm font-semibold m-0">监听端口</h2>
               </div>
               <ManagementPortPanel />
+              <ProxySecurityPanel onToast={onToast} />
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">

@@ -22,6 +22,14 @@ func demoSystemOverview() syshelper.SystemOverview {
 		RootFreeBytes:  76 * 1024 * 1024 * 1024,
 		FlakeRoot:      syshelper.DefaultFlakeRoot,
 		FlakeAttr:      syshelper.DefaultFlakeAttr,
+		Flake: syshelper.SystemFlakeInfo{
+			NixpkgsURL:   "github:NixOS/nixpkgs/nixos-26.11",
+			Mode:         "channel",
+			Channel:      "nixos-26.11",
+			LockedRev:    "1fbe61b",
+			LockedDate:   "2026-12-20T00:40:16Z",
+			StateVersion: "26.11",
+		},
 		Git: syshelper.SystemGitInfo{
 			IsRepo:      true,
 			Branch:      "main",
@@ -124,7 +132,7 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			formatHostErr(w, err)
 			return
 		}
-		s.recordHostAudit("system", "INFO", "启动 NixOS 更新任务", fmt.Sprintf("actor=%s mode=%s job=%s", actor, req.Mode, job.ID))
+		s.recordHostAudit("system", "INFO", "启动 NixOS 更新任务", fmt.Sprintf("actor=%s mode=%s channel=%s job=%s", actor, req.Mode, req.Channel, job.ID))
 		writeJSON(w, http.StatusOK, job)
 
 	case "generations/diff":

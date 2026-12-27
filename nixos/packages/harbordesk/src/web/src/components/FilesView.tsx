@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Archive,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  Archive,
   Cloud,
   Copy,
   Download,
@@ -20,7 +18,6 @@ import {
   PanelRight,
   Plus,
   RotateCcw,
-  RotateCw,
   Search,
   Server,
   Share2,
@@ -29,6 +26,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { copyText } from '../lib/clipboard';
 import type {
   DemoFile,
   DemoMount,
@@ -49,10 +47,20 @@ import {
   formatFileTimestamp,
   MONO_META_KEYS,
 } from '../lib/fileMeta';
+import { useVirtualList } from '../lib/useVirtualList';
 import { FileActionModal } from './FileActionModal';
 import { ActionDialog } from './ManagementUI';
 import { FileContextModal } from './FileContextModal';
 import { FileGlyph } from './FileIcons';
+import { FilesPathBar } from './files/FilesPathBar';
+import {
+  countVisibleListColumns,
+  formatListDate,
+  LIST_COLUMN_DEFS,
+  loadListColumns,
+  saveListColumns,
+  type ListColumns,
+} from './files/fileViewHelpers';
 import { QuickLookModal } from './QuickLookModal';
 import { ShareAddressButton } from './ShareAddressButton';
 
@@ -71,52 +79,6 @@ interface FilesViewProps {
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
   onOpenStackEditor: (stackName: string, compose?: string) => void;
-}
-
-function formatListDate(f: DemoFile): string {
-  return formatFileTimestamp(f.modifiedAt, f.mtime);
-}
-
-type ListColumnKey =
-  | 'size'
-  | 'type'
-  | 'mtime'
-  | 'ctime'
-  | 'atime'
-  | 'perm'
-  | 'owner'
-  | 'group';
-type ListColumns = Record<ListColumnKey, boolean>;
-const DEFAULT_LIST_COLUMNS: ListColumns = {
-  size: true,
-  type: true,
-  mtime: true,
-  ctime: false,
-  atime: false,
-  perm: false,
-  owner: false,
-  group: false,
-};
-const LIST_COLUMNS_KEY = 'harbordesk-file-columns';
-
-function loadListColumns(): ListColumns {
-  try {
-    const raw = window.localStorage.getItem(LIST_COLUMNS_KEY);
-    if (!raw) return DEFAULT_LIST_COLUMNS;
-    const parsed = JSON.parse(raw) as Partial<ListColumns>;
-    return {
-      size: typeof parsed.size === 'boolean' ? parsed.size : true,
-      type: typeof parsed.type === 'boolean' ? parsed.type : true,
-      mtime: typeof parsed.mtime === 'boolean' ? parsed.mtime : true,
-      ctime: typeof parsed.ctime === 'boolean' ? parsed.ctime : false,
-      atime: typeof parsed.atime === 'boolean' ? parsed.atime : false,
-      perm: typeof parsed.perm === 'boolean' ? parsed.perm : false,
-      owner: typeof parsed.owner === 'boolean' ? parsed.owner : false,
-      group: typeof parsed.group === 'boolean' ? parsed.group : false,
-    };
-  } catch {
-    return DEFAULT_LIST_COLUMNS;
-  }
 }
 
 export function FilesView({
@@ -180,11 +142,7 @@ export function FilesView({
   }, [preferences]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(LIST_COLUMNS_KEY, JSON.stringify(visibleCols));
-    } catch {
-      /* ignore storage quota/privacy errors */
-    }
+    saveListColumns(visibleCols);
   }, [visibleCols]);
 
   useEffect(() => {
@@ -612,8 +570,7 @@ export function FilesView({
                       <button
                         type="button"
                         onClick={() =>
-                          void navigator.clipboard
-                            .writeText(s.url)
+                          void copyText(s.url)
                             .then(() => onToast('已复制分享链接'))
                             .catch(() => onToast('复制失败，请手动复制链接'))
                         }
@@ -763,6 +720,14 @@ export function FilesView({
       }
       return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
     });
+
+  const listVirtual = useVirtualList(visibleFiles, {
+    rowHeight: 40,
+    overscan: 8,
+    threshold: 80,
+    enabled: viewMode === 'list',
+  });
+  const listColSpan = countVisibleListColumns(visibleCols);
 
   function toggleColumnSort(col: FileSort) {
     setPreferences((current) => ({
@@ -1149,168 +1114,30 @@ export function FilesView({
           </button>
         </div>
       ) : page === 'files' ? (
-        <div
-          aria-label="路径导航栏"
-          className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface)]/60 shrink-0"
-        >
-          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
-              <div className="inline-flex items-center h-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] overflow-hidden shrink-0">
-                <button
-                  type="button"
-                  disabled={navIdx <= 0}
-                  onClick={() => goHistory(-1)}
-                  aria-label="后退"
-                  title="后退"
-                  className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <span
-                  className="w-px h-4 bg-[var(--border-strong)] shrink-0"
-                  aria-hidden="true"
-                />
-                <button
-                  type="button"
-                  disabled={navIdx >= navHistory.length - 1}
-                  onClick={() => goHistory(1)}
-                  aria-label="前进"
-                  title="前进"
-                  className="w-8 h-full grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] disabled:text-[var(--fg-3)] disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setRevision((n) => n + 1)}
-                aria-label="刷新目录"
-                title="刷新目录"
-                className="h-8 w-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] grid place-items-center shrink-0 cursor-pointer transition-colors"
-              >
-                <RotateCw
-                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-                />
-              </button>
-
-              <div
-                className={`flex-1 min-w-[160px] h-8 rounded-[10px] border bg-[var(--surface-solid)] px-2.5 flex items-center gap-1 transition-all ${
-                  editingPath
-                    ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
-                    : 'border-[var(--border-strong)] hover:border-[var(--fg-3)]/50 cursor-text'
-                }`}
-                onClick={(e) => {
-                  if (editingPath) return;
-                  if (e.target === e.currentTarget) beginEditPath();
-                }}
-              >
-                {editingPath ? (
-                  <input
-                    ref={pathInputRef}
-                    type="text"
-                    aria-label="编辑路径"
-                    value={pathDraft}
-                    onChange={(e) => setPathDraft(e.target.value)}
-                    onBlur={() => setEditingPath(false)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        commitEditPath();
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setEditingPath(false);
-                      }
-                    }}
-                    className="flex-1 min-w-0 h-full bg-transparent outline-none text-[13px] font-medium text-[var(--fg)] selection:bg-[var(--accent-soft)] selection:text-[var(--fg)]"
-                  />
-                ) : (
-                  <>
-                    <nav
-                      aria-label="面包屑路径"
-                      className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => navigateLocation(mount, '')}
-                        className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap hover:bg-[var(--hover)] cursor-pointer transition-colors shrink-0 ${
-                          subFolder ? 'text-[var(--fg-2)]' : 'text-[var(--fg)]'
-                        }`}
-                      >
-                        {activeMountObj?.name ?? '根目录'}
-                      </button>
-                      {subFolder
-                        .split('/')
-                        .filter(Boolean)
-                        .map((part, i, parts) => {
-                          const targetPath = parts.slice(0, i + 1).join('/');
-                          const isLast = i === parts.length - 1;
-                          return (
-                            <div
-                              key={targetPath}
-                              className="flex items-center gap-0.5 shrink-0"
-                            >
-                              <ChevronRight
-                                className="w-3.5 h-3.5 text-[var(--fg-3)] shrink-0"
-                                aria-hidden="true"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => navigateLocation(mount, targetPath)}
-                                className={`px-1.5 py-0.5 rounded-[6px] text-[13px] font-medium whitespace-nowrap truncate max-w-[180px] hover:bg-[var(--hover)] cursor-pointer transition-colors ${
-                                  isLast ? 'text-[var(--fg)]' : 'text-[var(--fg-2)]'
-                                }`}
-                              >
-                                {part}
-                              </button>
-                            </div>
-                          );
-                        })}
-                    </nav>
-                    <div
-                      className="flex-1 h-full min-w-[24px] cursor-text"
-                      title="点击编辑路径"
-                      onClick={beginEditPath}
-                    />
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!live || !subFolder || starBusy}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void toggleCurrentFolderStar();
-                  }}
-                  aria-label={isCurrentFolderStarred ? '取消收藏目录' : '收藏当前目录'}
-                  title={
-                    !live
-                      ? '演示模式暂不支持收藏目录'
-                      : !subFolder
-                        ? '进入子目录后可收藏'
-                        : isCurrentFolderStarred
-                          ? '取消收藏当前目录'
-                          : '收藏当前目录'
-                  }
-                  className={`h-6 w-6 rounded-[6px] grid place-items-center shrink-0 transition-colors ${
-                    isCurrentFolderStarred
-                      ? 'text-amber-400 hover:bg-amber-400/10 cursor-pointer'
-                      : !live || !subFolder
-                        ? 'text-[var(--fg-3)] opacity-45 cursor-not-allowed'
-                        : 'text-[var(--fg-3)] hover:text-amber-500 hover:bg-[var(--hover)] cursor-pointer'
-                  }`}
-                >
-                  <Star
-                    className="w-4 h-4"
-                    fill="currentColor"
-                    strokeWidth={isCurrentFolderStarred ? 1.5 : 1}
-                  />
-                </button>
-              </div>
-            </div>
-
-          {viewControls}
-        </div>
+        <FilesPathBar
+          live={live}
+          loading={loading}
+          mount={mount}
+          activeMountObj={activeMountObj}
+          subFolder={subFolder}
+          canGoBack={navIdx > 0}
+          canGoForward={navIdx < navHistory.length - 1}
+          editingPath={editingPath}
+          pathDraft={pathDraft}
+          pathInputRef={pathInputRef}
+          isCurrentFolderStarred={isCurrentFolderStarred}
+          starBusy={starBusy}
+          onGoBack={() => goHistory(-1)}
+          onGoForward={() => goHistory(1)}
+          onRefresh={() => setRevision((n) => n + 1)}
+          onBeginEditPath={beginEditPath}
+          onPathDraftChange={setPathDraft}
+          onCommitEditPath={commitEditPath}
+          onCancelEditPath={() => setEditingPath(false)}
+          onNavigate={navigateLocation}
+          onToggleStar={() => void toggleCurrentFolderStar()}
+          viewControls={viewControls}
+        />
       ) : null}
 
       {loading && (
@@ -1329,7 +1156,10 @@ export function FilesView({
 
       {/* Workspace + Optional Right Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 overflow-auto p-6 space-y-5">
+        <div
+          ref={listVirtual.containerRef}
+          className="flex-1 min-w-0 overflow-auto p-6 space-y-5"
+        >
           {/* File Grid / List */}
           {visibleFiles.length === 0 ? (
             <div className="py-16 text-center text-sm text-[var(--fg-2)]">
@@ -1507,7 +1337,15 @@ export function FilesView({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleFiles.map((f) => {
+                  {listVirtual.virtualized && listVirtual.paddingTop > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={listColSpan}
+                        style={{ height: listVirtual.paddingTop, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                  {listVirtual.visibleItems.map((f) => {
                     const isChecked = checked.includes(f.id);
                     const isSelected = multiMode
                       ? isChecked
@@ -1610,6 +1448,14 @@ export function FilesView({
                       </tr>
                     );
                   })}
+                  {listVirtual.virtualized && listVirtual.paddingBottom > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={listColSpan}
+                        style={{ height: listVirtual.paddingBottom, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
                 </tbody>
               </table>
               {colMenuPos && (
@@ -1624,18 +1470,7 @@ export function FilesView({
                     <input type="checkbox" checked disabled />
                     <span>名称</span>
                   </label>
-                  {(
-                    [
-                      ['size', '大小'],
-                      ['type', '文件类型'],
-                      ['mtime', '修改日期'],
-                      ['ctime', '创建日期'],
-                      ['atime', '最近访问时间'],
-                      ['perm', '权限'],
-                      ['owner', '拥有者'],
-                      ['group', '群组'],
-                    ] as const
-                  ).map(([key, label]) => (
+                  {LIST_COLUMN_DEFS.map(([key, label]) => (
                     <label
                       key={key}
                       className="flex items-center gap-2.5 px-3.5 py-2 text-[12.5px] text-[var(--fg)] hover:bg-[var(--hover)] cursor-pointer select-none transition-colors"
@@ -1742,15 +1577,14 @@ export function FilesView({
               <button
                 type="button"
                 onClick={() =>
-                  void navigator.clipboard
-                    .writeText(
-                      location.origin +
-                        (selectedFile.webdavUrl ??
-                          '/dav/' +
-                            selectedFile.mount +
-                            '/' +
-                            selectedFile.name),
-                    )
+                  void copyText(
+                    location.origin +
+                      (selectedFile.webdavUrl ??
+                        '/dav/' +
+                          selectedFile.mount +
+                          '/' +
+                          selectedFile.name),
+                  )
                     .then(() => onToast('已复制 WebDAV 地址'))
                     .catch(() => onToast('复制失败，请手动复制'))
                 }

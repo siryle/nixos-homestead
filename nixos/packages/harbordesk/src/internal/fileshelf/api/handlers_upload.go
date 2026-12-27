@@ -25,7 +25,7 @@ func (s *Server) handleZipDownload(w http.ResponseWriter, r *http.Request) {
 		MountID int64    `json:"mountId"`
 		Paths   []string `json:"paths"`
 	}
-	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+	if err := readJSON(w, r, &req); err != nil || len(req.Paths) == 0 {
 		writeError(w, http.StatusBadRequest, "请选择需要打包的文件")
 		return
 	}
@@ -67,7 +67,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 		MountID int64  `json:"mountId"`
 		Path    string `json:"path"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数不完整")
 		return
 	}
@@ -166,7 +166,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		TotalSize int64  `json:"totalSize"`
 		ChunkSize int64  `json:"chunkSize"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -219,7 +219,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		UploadID string `json:"uploadId"`
 		MountID  int64  `json:"mountId"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}

@@ -1,0 +1,1187 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BellRing,
+  ChevronDown,
+  ChevronRight,
+  Mail,
+  RefreshCw,
+  Save,
+  Send,
+  Webhook,
+} from 'lucide-react';
+import { request } from '../api';
+import { formatTime } from '../lib/format';
+import { buttonClass, fieldClass } from './ManagementUI';
+
+export type NotificationChannelId = 'webhook' | 'ntfy' | 'telegram' | 'smtp';
+
+export interface NotificationEvents {
+  smart: boolean;
+  temp: boolean;
+  diskSpace: boolean;
+  container: boolean;
+  backup: boolean;
+  imageUpdate: boolean;
+  nixosUpgrade: boolean;
+}
+
+export interface NotificationWebhookConfig {
+  enabled: boolean;
+  url: string;
+  hasSecret?: boolean;
+}
+
+export interface NotificationNtfyConfig {
+  enabled: boolean;
+  serverUrl: string;
+  topic: string;
+  hasToken?: boolean;
+}
+
+export interface NotificationTelegramConfig {
+  enabled: boolean;
+  hasBotToken?: boolean;
+  chatId: string;
+}
+
+export interface NotificationSmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  tlsMode: 'starttls' | 'tls' | 'none';
+  username: string;
+  hasPassword?: boolean;
+  from: string;
+  to: string;
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  cooldownMinutes: number;
+  tempThresholdC: number;
+  diskFreePctThreshold: number;
+  events: NotificationEvents;
+  webhook: NotificationWebhookConfig;
+  ntfy: NotificationNtfyConfig;
+  telegram: NotificationTelegramConfig;
+  smtp: NotificationSmtpConfig;
+}
+
+export interface NotificationDeliveryResult {
+  channel: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface NotificationHistoryEntry {
+  id?: string | number;
+  at: string;
+  event: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  title: string;
+  body?: string;
+  dedupKey?: string;
+  test?: boolean;
+  results?: NotificationDeliveryResult[];
+}
+
+interface NotificationHistoryRow {
+  key: string;
+  event: string;
+  severity: string;
+  title: string;
+  channel: string;
+  ok: boolean | null;
+  at: string;
+  error?: string;
+}
+
+interface SecretDrafts {
+  webhookSecret: string;
+  clearWebhookSecret: boolean;
+  ntfyToken: string;
+  clearNtfyToken: boolean;
+  telegramBotToken: string;
+  clearTelegramBotToken: boolean;
+  smtpPassword: string;
+  clearSmtpPassword: boolean;
+}
+
+const EMPTY_SECRETS: SecretDrafts = {
+  webhookSecret: '',
+  clearWebhookSecret: false,
+  ntfyToken: '',
+  clearNtfyToken: false,
+  telegramBotToken: '',
+  clearTelegramBotToken: false,
+  smtpPassword: '',
+  clearSmtpPassword: false,
+};
+
+const DEFAULT_SETTINGS: NotificationSettings = {
+  enabled: false,
+  cooldownMinutes: 30,
+  tempThresholdC: 55,
+  diskFreePctThreshold: 10,
+  events: {
+    smart: true,
+    temp: true,
+    diskSpace: true,
+    container: true,
+    backup: true,
+    imageUpdate: true,
+    nixosUpgrade: true,
+  },
+  webhook: { enabled: false, url: '', hasSecret: false },
+  ntfy: { enabled: false, serverUrl: 'https://ntfy.sh', topic: '', hasToken: false },
+  telegram: { enabled: false, hasBotToken: false, chatId: '' },
+  smtp: {
+    enabled: false,
+    host: '',
+    port: 587,
+    tlsMode: 'starttls',
+    username: '',
+    hasPassword: false,
+    from: '',
+    to: '',
+  },
+};
+
+const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string, string])[] = [
+  ['smart', 'SMART 异常', '硬盘健康状态异常或出现坏道警告'],
+  ['temp', '温度过高', '硬盘温度超过上方阈值'],
+  ['diskSpace', '磁盘空间不足', '存储卷可用空间低于上方百分比阈值'],
+  ['container', '容器崩溃/不健康', '容器异常退出或健康检查失败'],
+  ['backup', '备份失败', '定时配置或工作台备份任务出错'],
+  ['imageUpdate', '镜像更新失败', '定时镜像拉取或应用栈升级出错'],
+  ['nixosUpgrade', 'NixOS 升级/回滚完成', '系统构建、切换或回滚任务结束'],
+];
+
+function normalizeTlsMode(raw?: string): NotificationSmtpConfig['tlsMode'] {
+  if (raw === 'tls' || raw === 'none' || raw === 'starttls') return raw;
+  return 'starttls';
+}
+
+function normalizeSettings(raw?: Partial<NotificationSettings> | null): NotificationSettings {
+  return {
+    enabled: Boolean(raw?.enabled),
+    cooldownMinutes:
+      typeof raw?.cooldownMinutes === 'number' && Number.isFinite(raw.cooldownMinutes)
+        ? raw.cooldownMinutes
+        : DEFAULT_SETTINGS.cooldownMinutes,
+    tempThresholdC:
+      typeof raw?.tempThresholdC === 'number' && Number.isFinite(raw.tempThresholdC)
+        ? raw.tempThresholdC
+        : DEFAULT_SETTINGS.tempThresholdC,
+    diskFreePctThreshold:
+      typeof raw?.diskFreePctThreshold === 'number' &&
+      Number.isFinite(raw.diskFreePctThreshold)
+        ? raw.diskFreePctThreshold
+        : DEFAULT_SETTINGS.diskFreePctThreshold,
+    events: {
+      ...DEFAULT_SETTINGS.events,
+      ...(raw?.events ?? {}),
+    },
+    webhook: { ...DEFAULT_SETTINGS.webhook, ...(raw?.webhook ?? {}) },
+    ntfy: { ...DEFAULT_SETTINGS.ntfy, ...(raw?.ntfy ?? {}) },
+    telegram: { ...DEFAULT_SETTINGS.telegram, ...(raw?.telegram ?? {}) },
+    smtp: {
+      ...DEFAULT_SETTINGS.smtp,
+      ...(raw?.smtp ?? {}),
+      tlsMode: normalizeTlsMode(raw?.smtp?.tlsMode),
+    },
+  };
+}
+
+function flattenHistory(
+  raw: NotificationHistoryEntry[] | { items?: NotificationHistoryEntry[] } | null | undefined,
+): NotificationHistoryRow[] {
+  const entries = Array.isArray(raw) ? raw : raw && Array.isArray(raw.items) ? raw.items : [];
+  const rows: NotificationHistoryRow[] = [];
+  entries.forEach((entry, entryIdx) => {
+    const baseKey = String(entry.id ?? `${entry.at}-${entry.event}-${entryIdx}`);
+    const results = Array.isArray(entry.results) ? entry.results : [];
+    if (results.length === 0) {
+      rows.push({
+        key: baseKey,
+        event: entry.event,
+        severity: entry.severity,
+        title: entry.title,
+        channel: '—',
+        ok: null,
+        at: entry.at,
+      });
+      return;
+    }
+    results.forEach((r, resIdx) => {
+      rows.push({
+        key: `${baseKey}:${r.channel}:${resIdx}`,
+        event: entry.event,
+        severity: entry.severity,
+        title: entry.title,
+        channel: r.channel,
+        ok: Boolean(r.ok),
+        at: entry.at,
+        error: r.error,
+      });
+    });
+  });
+  return rows;
+}
+
+function severityBadge(severity: string) {
+  const s = severity.toLowerCase();
+  if (s === 'critical' || s === 'error') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--danger-soft)] text-[var(--danger)]">
+        严重
+      </span>
+    );
+  }
+  if (s === 'warning' || s === 'warn') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--warning-soft)] text-[var(--warning)]">
+        警告
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--accent-soft)] text-[var(--accent)]">
+      通知
+    </span>
+  );
+}
+
+function statusBadge(ok: boolean | null) {
+  if (ok === true) {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
+        已发送
+      </span>
+    );
+  }
+  if (ok === false) {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--danger-soft)] text-[var(--danger)]">
+        失败
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--surface-2)] border border-[var(--border)] text-[var(--fg-2)]">
+      无通道
+    </span>
+  );
+}
+
+function SecretField({
+  label,
+  value,
+  hasSaved,
+  clearChecked,
+  placeholder,
+  ariaLabel,
+  disabled,
+  onChange,
+  onToggleClear,
+}: {
+  label: string;
+  value: string;
+  hasSaved: boolean;
+  clearChecked: boolean;
+  placeholder: string;
+  ariaLabel: string;
+  disabled: boolean;
+  onChange: (next: string) => void;
+  onToggleClear: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-[var(--fg-2)]">{label}</span>
+        {hasSaved && (
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-3)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={clearChecked}
+              onChange={(e) => {
+                onToggleClear(e.target.checked);
+                if (e.target.checked) onChange('');
+              }}
+            />
+            清除
+          </label>
+        )}
+      </div>
+      <input
+        type="password"
+        autoComplete="new-password"
+        aria-label={ariaLabel}
+        disabled={disabled || clearChecked}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          if (e.target.value && clearChecked) onToggleClear(false);
+        }}
+        placeholder={hasSaved ? '已保存（留空保持不变）' : placeholder}
+        className={`${fieldClass} h-9 font-mono-num disabled:opacity-55`}
+      />
+      {hasSaved && (
+        <span className="text-[11px] text-[var(--fg-3)]">
+          {clearChecked ? '保存后将清除已保存密钥' : '已保存（留空保持不变）'}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function NotificationsPanel({
+  onToast,
+}: {
+  onToast: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState<NotificationSettings>(DEFAULT_SETTINGS);
+  const [secrets, setSecrets] = useState<SecretDrafts>(EMPTY_SECRETS);
+  const [history, setHistory] = useState<NotificationHistoryRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [historyError, setHistoryError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [testingChannel, setTestingChannel] = useState<NotificationChannelId | 'all' | null>(null);
+  const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [openChannels, setOpenChannels] = useState<Record<NotificationChannelId, boolean>>({
+    webhook: true,
+    ntfy: true,
+    telegram: false,
+    smtp: false,
+  });
+
+  const dirtyRef = useRef(false);
+  const [dirty, setDirty] = useState(false);
+
+  const markDirty = useCallback(() => {
+    dirtyRef.current = true;
+    setDirty(true);
+  }, []);
+
+  const loadHistory = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await request<
+        NotificationHistoryEntry[] | { items?: NotificationHistoryEntry[] }
+      >('/api/harbordesk/notifications/history', { signal });
+      if (!signal?.aborted) {
+        setHistory(flattenHistory(res));
+        setHistoryError('');
+      }
+    } catch (e) {
+      if (!signal?.aborted) {
+        setHistoryError((e as Error).message);
+      }
+    }
+  }, []);
+
+  const loadAll = useCallback(
+    async (opts?: { force?: boolean; signal?: AbortSignal }) => {
+      if (opts?.force) {
+        setLoading(true);
+      }
+      try {
+        const raw = await request<NotificationSettings>(
+          '/api/harbordesk/notifications/settings',
+          { signal: opts?.signal },
+        );
+        if (!opts?.signal?.aborted) {
+          if (opts?.force || !dirtyRef.current) {
+            setDraft(normalizeSettings(raw));
+            setSecrets(EMPTY_SECRETS);
+            dirtyRef.current = false;
+            setDirty(false);
+          }
+          setLoadError('');
+        }
+      } catch (e) {
+        if (!opts?.signal?.aborted) {
+          setLoadError((e as Error).message);
+        }
+      } finally {
+        if (!opts?.signal?.aborted) {
+          setLoading(false);
+        }
+      }
+      await loadHistory(opts?.signal);
+    },
+    [loadHistory],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadAll({ force: true, signal: controller.signal });
+    return () => controller.abort();
+  }, [loadAll]);
+
+  const busy = saving || testingChannel !== null;
+
+  const toggleChannelOpen = (ch: NotificationChannelId) => {
+    setOpenChannels((prev) => ({ ...prev, [ch]: !prev[ch] }));
+  };
+
+  async function handleSave() {
+    if (busy) return;
+    setSaving(true);
+    setTestBanner(null);
+    try {
+      const payload = {
+        enabled: draft.enabled,
+        cooldownMinutes: Math.max(0, Math.round(Number(draft.cooldownMinutes) || 0)),
+        tempThresholdC: Math.max(20, Math.round(Number(draft.tempThresholdC) || 55)),
+        diskFreePctThreshold: Math.min(
+          95,
+          Math.max(1, Math.round(Number(draft.diskFreePctThreshold) || 10)),
+        ),
+        events: { ...draft.events },
+        webhook: {
+          enabled: draft.webhook.enabled,
+          url: draft.webhook.url.trim(),
+          ...(secrets.clearWebhookSecret
+            ? { clearSecret: true }
+            : secrets.webhookSecret
+              ? { secret: secrets.webhookSecret }
+              : {}),
+        },
+        ntfy: {
+          enabled: draft.ntfy.enabled,
+          serverUrl: draft.ntfy.serverUrl.trim(),
+          topic: draft.ntfy.topic.trim(),
+          ...(secrets.clearNtfyToken
+            ? { clearToken: true }
+            : secrets.ntfyToken
+              ? { token: secrets.ntfyToken }
+              : {}),
+        },
+        telegram: {
+          enabled: draft.telegram.enabled,
+          chatId: draft.telegram.chatId.trim(),
+          ...(secrets.clearTelegramBotToken
+            ? { clearBotToken: true }
+            : secrets.telegramBotToken
+              ? { botToken: secrets.telegramBotToken }
+              : {}),
+        },
+        smtp: {
+          enabled: draft.smtp.enabled,
+          host: draft.smtp.host.trim(),
+          port: Math.max(1, Math.min(65535, Math.round(Number(draft.smtp.port) || 587))),
+          tlsMode: draft.smtp.tlsMode,
+          username: draft.smtp.username.trim(),
+          from: draft.smtp.from.trim(),
+          to: draft.smtp.to.trim(),
+          ...(secrets.clearSmtpPassword
+            ? { clearPassword: true }
+            : secrets.smtpPassword
+              ? { password: secrets.smtpPassword }
+              : {}),
+        },
+      };
+      const saved = await request<NotificationSettings>(
+        '/api/harbordesk/notifications/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+      );
+      setDraft(normalizeSettings(saved));
+      setSecrets(EMPTY_SECRETS);
+      dirtyRef.current = false;
+      setDirty(false);
+      setLoadError('');
+      onToast('已保存通知与告警设置');
+      setTestBanner({ ok: true, text: '通知与告警设置已保存' });
+    } catch (e) {
+      const msg = (e as Error).message;
+      setTestBanner({ ok: false, text: `保存失败：${msg}` });
+      onToast(`保存失败：${msg}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTest(channel?: NotificationChannelId) {
+    if (busy) return;
+    setTestingChannel(channel ?? 'all');
+    setTestBanner(null);
+    try {
+      const res = await request<{
+        message?: string;
+        ok?: boolean;
+        results?: NotificationDeliveryResult[];
+      }>('/api/harbordesk/notifications/test', {
+        method: 'POST',
+        body: JSON.stringify(channel ? { channel } : {}),
+      });
+      const label = channel ? channel.toUpperCase() : '全部通道';
+      const detail =
+        res?.message ||
+        (Array.isArray(res?.results) && res.results.length > 0
+          ? res.results
+              .map((r) => `${r.channel}: ${r.ok ? '成功' : r.error || '失败'}`)
+              .join('；')
+          : `${label} 测试通知已发送`);
+      const failed =
+        res?.ok === false ||
+        (Array.isArray(res?.results) && res.results.some((r) => !r.ok));
+      setTestBanner({ ok: !failed, text: detail });
+      onToast(detail);
+      await loadHistory();
+    } catch (e) {
+      const msg = (e as Error).message;
+      setTestBanner({ ok: false, text: `测试发送失败：${msg}` });
+      onToast(`测试发送失败：${msg}`);
+    } finally {
+      setTestingChannel(null);
+    }
+  }
+
+  const updateWebhook = (patch: Partial<NotificationWebhookConfig>) => {
+    markDirty();
+    setDraft((prev) => ({ ...prev, webhook: { ...prev.webhook, ...patch } }));
+  };
+  const updateNtfy = (patch: Partial<NotificationNtfyConfig>) => {
+    markDirty();
+    setDraft((prev) => ({ ...prev, ntfy: { ...prev.ntfy, ...patch } }));
+  };
+  const updateTelegram = (patch: Partial<NotificationTelegramConfig>) => {
+    markDirty();
+    setDraft((prev) => ({ ...prev, telegram: { ...prev.telegram, ...patch } }));
+  };
+  const updateSmtp = (patch: Partial<NotificationSmtpConfig>) => {
+    markDirty();
+    setDraft((prev) => ({ ...prev, smtp: { ...prev.smtp, ...patch } }));
+  };
+
+  return (
+    <div className="space-y-5 text-xs">
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[var(--danger)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>读取通知配置失败：{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadAll({ force: true })}
+            className="text-xs underline cursor-pointer"
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {testBanner && (
+        <div
+          role="status"
+          className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+            testBanner.ok
+              ? 'border-[var(--success)]/35 bg-[var(--success-soft)] text-[var(--success)]'
+              : 'border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)]'
+          }`}
+        >
+          {testBanner.text}
+        </div>
+      )}
+
+      {/* Master Switch & Thresholds */}
+      <section className="rounded-[14px] hd-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border)]">
+          <div className="flex items-center gap-2">
+            <BellRing className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold m-0">告警总开关与阈值</h2>
+            {dirty && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--warning-soft)] text-[var(--warning)]">
+                有未保存修改
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || loading}
+              onClick={() => void loadAll({ force: false })}
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+            </button>
+            <button
+              type="button"
+              disabled={busy || loading}
+              onClick={() => void handleTest()}
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              {testingChannel === 'all' ? '测试中…' : '发送全部测试'}
+            </button>
+            <button
+              type="button"
+              disabled={busy || loading}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" /> {saving ? '保存中…' : '保存设置'}
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-4 py-3 cursor-pointer">
+            <div>
+              <div className="text-xs font-semibold text-[var(--fg)]">启用系统告警通知</div>
+              <div className="text-[11px] text-[var(--fg-3)] mt-0.5">
+                开启后，下方勾选的事件将按冷却时间推送到已启用的通道
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="启用告警通知"
+              disabled={busy}
+              checked={draft.enabled}
+              onChange={(e) => {
+                markDirty();
+                setDraft((prev) => ({ ...prev, enabled: e.target.checked }));
+              }}
+              className="w-4 h-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">告警冷却时间（分钟）</span>
+              <input
+                type="number"
+                min={0}
+                max={1440}
+                disabled={busy}
+                aria-label="告警冷却时间"
+                value={draft.cooldownMinutes}
+                onChange={(e) => {
+                  markDirty();
+                  setDraft((prev) => ({ ...prev, cooldownMinutes: Number(e.target.value) }));
+                }}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">磁盘温度阈值（°C）</span>
+              <input
+                type="number"
+                min={20}
+                max={100}
+                disabled={busy}
+                aria-label="磁盘温度阈值"
+                value={draft.tempThresholdC}
+                onChange={(e) => {
+                  markDirty();
+                  setDraft((prev) => ({ ...prev, tempThresholdC: Number(e.target.value) }));
+                }}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">磁盘剩余空间阈值（%）</span>
+              <input
+                type="number"
+                min={1}
+                max={95}
+                disabled={busy}
+                aria-label="磁盘剩余空间阈值"
+                value={draft.diskFreePctThreshold}
+                onChange={(e) => {
+                  markDirty();
+                  setDraft((prev) => ({
+                    ...prev,
+                    diskFreePctThreshold: Number(e.target.value),
+                  }));
+                }}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {/* Event Subscriptions */}
+      <section className="rounded-[14px] hd-card p-5 space-y-3">
+        <h2 className="text-sm font-semibold m-0">订阅事件</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {EVENT_ITEMS.map(([key, label, desc]) => (
+            <label
+              key={key}
+              className="flex items-start gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 hover:bg-[var(--hover)]/60 cursor-pointer transition-colors"
+            >
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={draft.events[key]}
+                onChange={(e) => {
+                  markDirty();
+                  setDraft((prev) => ({
+                    ...prev,
+                    events: { ...prev.events, [key]: e.target.checked },
+                  }));
+                }}
+                className="mt-0.5 accent-[var(--accent)]"
+              />
+              <span className="min-w-0">
+                <span className="block font-medium text-[var(--fg)]">{label}</span>
+                <span className="block text-[11px] text-[var(--fg-3)] mt-0.5">{desc}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </section>
+
+      {/* 4 Channel Cards */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {/* Webhook */}
+        <section className="rounded-[14px] hd-card overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => toggleChannelOpen('webhook')}
+              className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
+            >
+              {openChannels.webhook ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              )}
+              <Webhook className="w-4 h-4 text-[var(--accent)]" />
+              <span>Webhook</span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="启用 Webhook"
+                  disabled={busy}
+                  checked={draft.webhook.enabled}
+                  onChange={(e) => updateWebhook({ enabled: e.target.checked })}
+                />
+                启用
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="测试 Webhook"
+                onClick={() => void handleTest('webhook')}
+                className={`h-7 px-2.5 ${buttonClass}`}
+              >
+                {testingChannel === 'webhook' ? '测试中…' : '测试'}
+              </button>
+            </div>
+          </div>
+          {openChannels.webhook && (
+            <div className="p-4 space-y-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">回调 URL</span>
+                <input
+                  type="url"
+                  aria-label="Webhook URL"
+                  disabled={busy}
+                  value={draft.webhook.url}
+                  onChange={(e) => updateWebhook({ url: e.target.value })}
+                  placeholder="https://hooks.example.com/harbordesk"
+                  className={`${fieldClass} h-9 font-mono-num`}
+                />
+              </label>
+              <SecretField
+                label="HMAC 签名密钥（可选）"
+                ariaLabel="Webhook Secret"
+                value={secrets.webhookSecret}
+                hasSaved={Boolean(draft.webhook.hasSecret)}
+                clearChecked={secrets.clearWebhookSecret}
+                placeholder="留空则不签名"
+                disabled={busy}
+                onChange={(val) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, webhookSecret: val }));
+                }}
+                onToggleClear={(checked) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, clearWebhookSecret: checked }));
+                }}
+              />
+            </div>
+          )}
+        </section>
+
+        {/* ntfy */}
+        <section className="rounded-[14px] hd-card overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => toggleChannelOpen('ntfy')}
+              className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
+            >
+              {openChannels.ntfy ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              )}
+              <BellRing className="w-4 h-4 text-[var(--accent)]" />
+              <span>ntfy</span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="启用 ntfy"
+                  disabled={busy}
+                  checked={draft.ntfy.enabled}
+                  onChange={(e) => updateNtfy({ enabled: e.target.checked })}
+                />
+                启用
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="测试 ntfy"
+                onClick={() => void handleTest('ntfy')}
+                className={`h-7 px-2.5 ${buttonClass}`}
+              >
+                {testingChannel === 'ntfy' ? '测试中…' : '测试'}
+              </button>
+            </div>
+          </div>
+          {openChannels.ntfy && (
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">服务地址</span>
+                  <input
+                    type="url"
+                    aria-label="ntfy 服务地址"
+                    disabled={busy}
+                    value={draft.ntfy.serverUrl}
+                    onChange={(e) => updateNtfy({ serverUrl: e.target.value })}
+                    placeholder="https://ntfy.sh"
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">Topic</span>
+                  <input
+                    type="text"
+                    aria-label="ntfy Topic"
+                    disabled={busy}
+                    value={draft.ntfy.topic}
+                    onChange={(e) => updateNtfy({ topic: e.target.value })}
+                    placeholder="harbordesk-alerts"
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+              </div>
+              <SecretField
+                label="访问令牌（可选）"
+                ariaLabel="ntfy Token"
+                value={secrets.ntfyToken}
+                hasSaved={Boolean(draft.ntfy.hasToken)}
+                clearChecked={secrets.clearNtfyToken}
+                placeholder="tk_..."
+                disabled={busy}
+                onChange={(val) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, ntfyToken: val }));
+                }}
+                onToggleClear={(checked) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, clearNtfyToken: checked }));
+                }}
+              />
+            </div>
+          )}
+        </section>
+
+        {/* Telegram */}
+        <section className="rounded-[14px] hd-card overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => toggleChannelOpen('telegram')}
+              className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
+            >
+              {openChannels.telegram ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              )}
+              <Send className="w-4 h-4 text-[var(--accent)]" />
+              <span>Telegram</span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="启用 Telegram"
+                  disabled={busy}
+                  checked={draft.telegram.enabled}
+                  onChange={(e) => updateTelegram({ enabled: e.target.checked })}
+                />
+                启用
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="测试 Telegram"
+                onClick={() => void handleTest('telegram')}
+                className={`h-7 px-2.5 ${buttonClass}`}
+              >
+                {testingChannel === 'telegram' ? '测试中…' : '测试'}
+              </button>
+            </div>
+          </div>
+          {openChannels.telegram && (
+            <div className="p-4 space-y-3">
+              <SecretField
+                label="Bot Token"
+                ariaLabel="Telegram Bot Token"
+                value={secrets.telegramBotToken}
+                hasSaved={Boolean(draft.telegram.hasBotToken)}
+                clearChecked={secrets.clearTelegramBotToken}
+                placeholder="123456:ABC-DEF..."
+                disabled={busy}
+                onChange={(val) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, telegramBotToken: val }));
+                }}
+                onToggleClear={(checked) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, clearTelegramBotToken: checked }));
+                }}
+              />
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">Chat ID</span>
+                <input
+                  type="text"
+                  aria-label="Telegram Chat ID"
+                  disabled={busy}
+                  value={draft.telegram.chatId}
+                  onChange={(e) => updateTelegram({ chatId: e.target.value })}
+                  placeholder="-1001234567890"
+                  className={`${fieldClass} h-9 font-mono-num`}
+                />
+              </label>
+            </div>
+          )}
+        </section>
+
+        {/* SMTP */}
+        <section className="rounded-[14px] hd-card overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => toggleChannelOpen('smtp')}
+              className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
+            >
+              {openChannels.smtp ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
+              )}
+              <Mail className="w-4 h-4 text-[var(--accent)]" />
+              <span>SMTP 邮件</span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="启用 SMTP"
+                  disabled={busy}
+                  checked={draft.smtp.enabled}
+                  onChange={(e) => updateSmtp({ enabled: e.target.checked })}
+                />
+                启用
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="测试 SMTP"
+                onClick={() => void handleTest('smtp')}
+                className={`h-7 px-2.5 ${buttonClass}`}
+              >
+                {testingChannel === 'smtp' ? '测试中…' : '测试'}
+              </button>
+            </div>
+          </div>
+          {openChannels.smtp && (
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex flex-col gap-1.5 sm:col-span-2">
+                  <span className="font-medium text-[var(--fg-2)]">SMTP 主机</span>
+                  <input
+                    type="text"
+                    aria-label="SMTP 主机"
+                    disabled={busy}
+                    value={draft.smtp.host}
+                    onChange={(e) => updateSmtp({ host: e.target.value })}
+                    placeholder="smtp.example.com"
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">端口</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    aria-label="SMTP 端口"
+                    disabled={busy}
+                    value={draft.smtp.port}
+                    onChange={(e) => updateSmtp({ port: Number(e.target.value) })}
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">加密方式</span>
+                  <select
+                    aria-label="SMTP 加密方式"
+                    disabled={busy}
+                    value={draft.smtp.tlsMode}
+                    onChange={(e) =>
+                      updateSmtp({ tlsMode: e.target.value as NotificationSmtpConfig['tlsMode'] })
+                    }
+                    className={`${fieldClass} h-9`}
+                  >
+                    <option value="starttls">STARTTLS</option>
+                    <option value="tls">TLS (SMTPS)</option>
+                    <option value="none">不加密</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">用户名</span>
+                  <input
+                    type="text"
+                    aria-label="SMTP 用户名"
+                    disabled={busy}
+                    value={draft.smtp.username}
+                    onChange={(e) => updateSmtp({ username: e.target.value })}
+                    className={`${fieldClass} h-9`}
+                  />
+                </label>
+              </div>
+              <SecretField
+                label="SMTP 密码 / 授权码"
+                ariaLabel="SMTP 密码"
+                value={secrets.smtpPassword}
+                hasSaved={Boolean(draft.smtp.hasPassword)}
+                clearChecked={secrets.clearSmtpPassword}
+                placeholder="输入密码或应用授权码"
+                disabled={busy}
+                onChange={(val) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, smtpPassword: val }));
+                }}
+                onToggleClear={(checked) => {
+                  markDirty();
+                  setSecrets((s) => ({ ...s, clearSmtpPassword: checked }));
+                }}
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">发件人 (From)</span>
+                  <input
+                    type="email"
+                    aria-label="SMTP 发件人"
+                    disabled={busy}
+                    value={draft.smtp.from}
+                    onChange={(e) => updateSmtp({ from: e.target.value })}
+                    placeholder="nas@example.com"
+                    className={`${fieldClass} h-9`}
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">收件人 (To)</span>
+                  <input
+                    type="text"
+                    aria-label="SMTP 收件人"
+                    disabled={busy}
+                    value={draft.smtp.to}
+                    onChange={(e) => updateSmtp({ to: e.target.value })}
+                    placeholder="admin@example.com"
+                    className={`${fieldClass} h-9`}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* History */}
+      <section className="rounded-[14px] hd-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
+          <h2 className="text-sm font-semibold m-0">最近告警记录</h2>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void loadHistory()}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 ${buttonClass}`}
+          >
+            <RefreshCw className="w-3 h-3" /> 刷新记录
+          </button>
+        </div>
+        {historyError && (
+          <p role="alert" className="px-5 py-2.5 m-0 text-[var(--danger)]">
+            加载记录失败：{historyError}
+          </p>
+        )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse">
+            <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
+              <tr>
+                <th className="text-left px-4 py-2 font-medium whitespace-nowrap">事件</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">级别</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">标题</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">通道</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">状态</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
+                <th className="text-left px-4 py-2 font-medium whitespace-nowrap">错误详情</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {history.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-[var(--fg-3)]">
+                    暂无告警发送记录
+                  </td>
+                </tr>
+              ) : (
+                history.map((row) => (
+                  <tr key={row.key}>
+                    <td className="px-4 py-2 font-mono-num whitespace-nowrap">{row.event}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">{severityBadge(row.severity)}</td>
+                    <td className="px-3 py-2 max-w-[220px] truncate" title={row.title}>
+                      {row.title}
+                    </td>
+                    <td className="px-3 py-2 font-mono-num whitespace-nowrap">{row.channel}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">{statusBadge(row.ok)}</td>
+                    <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
+                      {formatTime(row.at)}
+                    </td>
+                    <td
+                      className="px-4 py-2 text-[var(--danger)] max-w-[240px] truncate"
+                      title={row.error || ''}
+                    >
+                      {row.error || '—'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

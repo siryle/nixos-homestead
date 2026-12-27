@@ -2,13 +2,14 @@ package auth
 
 import (
 	"container/list"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"harbordesk/internal/httpx"
 )
 
 const maxAuthBuckets = 4096
@@ -79,9 +80,9 @@ func (l *AttemptLimiter) attempt(r *http.Request, scope, subject string, consume
 	if l == nil {
 		return true
 	}
-	host := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	host := httpx.ClientIP(r)
+	if host == "" {
+		host = r.RemoteAddr
 	}
 	key := scope + ":" + host
 	if scope == "setup" {

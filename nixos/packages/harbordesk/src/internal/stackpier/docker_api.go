@@ -850,8 +850,13 @@ func (e *Engine) streamEventsOnce() error {
 		var ev struct {
 			Type   string `json:"Type"`
 			Action string `json:"Action"`
+			Actor  struct {
+				ID         string            `json:"ID"`
+				Attributes map[string]string `json:"Attributes"`
+			} `json:"Actor"`
 		}
 		if err := json.Unmarshal([]byte(line), &ev); err == nil {
+			e.handleDockerEvent(ev.Type, ev.Action, ev.Actor.ID, ev.Actor.Attributes)
 			if strings.HasPrefix(ev.Action, "exec_") || strings.HasPrefix(ev.Action, "health_status") {
 				continue
 			}
@@ -859,6 +864,39 @@ func (e *Engine) streamEventsOnce() error {
 		e.Invalidate()
 	}
 	return scanner.Err()
+}
+
+func (e *Engine) handleDockerEvent(evType, action, actorID string, attrs map[string]string) {
+	if evType != "container" || e.OnAlert == nil {
+		return
+	}
+	name := strings.TrimPrefix(strings.TrimSpace(attrs["name"]), "/")
+	if name == "" {
+		if len(actorID) > 12 {
+			name = actorID[:12]
+		} else {
+			name = actorID
+		}
+	}
+	if name == "" {
+		name = "unknown"
+	}
+	image := strings.TrimSpace(attrs["image"])
+	detail := fmt.Sprintf("容器：%s", name)
+	if image != "" {
+		detail += fmt.Sprintf("\n镜像：%s", image)
+	}
+	switch {
+	case action == "oom":
+		e.emitAlert("container", "critical", name+":oom", fmt.Sprintf("容器发生 OOM：%s", name), detail+"\n事件：内存溢出被终止")
+	case action == "die":
+		exitCode := strings.TrimSpace(attrs["exitCode"])
+		if exitCode != "" && exitCode != "0" {
+			e.emitAlert("container", "warning", name+":die", fmt.Sprintf("容器异常退出：%s", name), detail+fmt.Sprintf("\n退出码：%s", exitCode))
+		}
+	case action == "health_status: unhealthy":
+		e.emitAlert("container", "warning", name+":unhealthy", fmt.Sprintf("容器健康检查失败：%s", name), detail+"\n状态：unhealthy")
+	}
 }
 
 func splitRepoTag(ref string) (repo, tag string) {

@@ -485,4 +485,7 @@ func (s *Server) checkSmartOnce(ctx context.Context) {
 	if alerts == 0 {
 		s.recordHostAudit("system", "INFO", "SMART 定期巡检正常", fmt.Sprintf("disks=%d", len(ov.Disks)))
 	}
+	if s.notifications != nil {
+		s.checkDiskOverviewAlerts(ctx, s.notifications.snapshotSettings(), ov)
+	}
 }

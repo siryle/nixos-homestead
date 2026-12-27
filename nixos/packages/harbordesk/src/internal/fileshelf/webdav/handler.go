@@ -2,7 +2,11 @@ package webdav
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -11,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	xwebdav "golang.org/x/net/webdav"
@@ -22,22 +27,88 @@ import (
 	"harbordesk/internal/fileshelf/store"
 )
 
+const (
+	webdavAuthCacheTTL     = 60 * time.Second
+	webdavAuthCacheMaxSize = 512
+)
+
+type cachedAuthEntry struct {
+	userID  int64
+	expires time.Time
+}
+
 type Server struct {
-	db       *store.DB
-	authSvc  *auth.Service
-	storage  *storage.Manager
-	lockSys  xwebdav.LockSystem
-	attempts *auth.AttemptLimiter
+	db        *store.DB
+	authSvc   *auth.Service
+	storage   *storage.Manager
+	lockSys   xwebdav.LockSystem
+	attempts  *auth.AttemptLimiter
+	cacheMu   sync.Mutex
+	authCache map[string]cachedAuthEntry
 }
 
 func New(db *store.DB, authSvc *auth.Service, st *storage.Manager, attempts *auth.AttemptLimiter) *Server {
 	return &Server{
-		db:       db,
-		authSvc:  authSvc,
-		storage:  st,
-		lockSys:  xwebdav.NewMemLS(),
-		attempts: attempts,
+		db:        db,
+		authSvc:   authSvc,
+		storage:   st,
+		lockSys:   xwebdav.NewMemLS(),
+		attempts:  attempts,
+		authCache: make(map[string]cachedAuthEntry),
 	}
+}
+
+func (s *Server) authCacheKey(username, password string, tokenVersion int64) string {
+	mac := hmac.New(sha256.New, s.authSvc.Secret)
+	fmt.Fprintf(mac, "%d:%s\x00%d:%s\x00%d", len(username), username, len(password), password, tokenVersion)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) authenticateWebDAV(username, password string) (*store.User, error) {
+	u, err := s.db.GetUserByUsername(username)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		// Delegate dummy bcrypt compare to avoid timing oracle on missing users.
+		return s.authSvc.AuthenticateBasic(username, password)
+	}
+	key := s.authCacheKey(username, password, u.TokenVersion)
+	now := time.Now()
+	s.cacheMu.Lock()
+	if entry, ok := s.authCache[key]; ok {
+		if entry.userID == u.ID && now.Before(entry.expires) {
+			s.cacheMu.Unlock()
+			return u, nil
+		}
+		delete(s.authCache, key)
+	}
+	s.cacheMu.Unlock()
+
+	if !auth.CheckPassword(u.PasswordHash, password) {
+		return nil, nil
+	}
+	s.cacheMu.Lock()
+	if len(s.authCache) >= webdavAuthCacheMaxSize {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.authCache {
+			if !now.Before(v.expires) {
+				delete(s.authCache, k)
+				continue
+			}
+			if oldestKey == "" || v.expires.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expires
+			}
+		}
+		if len(s.authCache) >= webdavAuthCacheMaxSize && oldestKey != "" {
+			delete(s.authCache, oldestKey)
+		}
+	}
+	s.authCache[key] = cachedAuthEntry{userID: u.ID, expires: now.Add(webdavAuthCacheTTL)}
+	s.cacheMu.Unlock()
+	return u, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +123,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "认证失败次数过多，请稍后重试", http.StatusTooManyRequests)
 		return
 	}
-	u, err := s.authSvc.AuthenticateBasic(user, pass)
+	u, err := s.authenticateWebDAV(user, pass)
 	if err != nil || u == nil {
 		s.attempts.Failed(r, user)
 		w.Header().Set("WWW-Authenticate", `Basic realm="FileShelf WebDAV"`)

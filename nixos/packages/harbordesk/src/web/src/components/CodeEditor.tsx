@@ -73,22 +73,24 @@ export function CodeEditor({
     wrapping = useRef(new Compartment());
   const change = useRef(onChange),
     position = useRef(onPosition),
-    initial = useRef(value);
+    valueRef = useRef(value);
   change.current = onChange;
   position.current = onPosition;
+  valueRef.current = value;
   useLayoutEffect(() => {
     if (!host.current) return;
+    const currentValue = valueRef.current;
     const extension = /\.json$/i.test(name)
       ? json()
       : /\.ya?ml$/i.test(name)
         ? yaml()
-        : isShellFileName(name, initial.current)
+        : isShellFileName(name, currentValue)
           ? shellLanguage
           : (selectCodeLanguage(name) ?? []);
     const editor = new EditorView({
       parent: host.current,
       state: EditorState.create({
-        doc: initial.current,
+        doc: currentValue,
         extensions: [
           oneDark,
           lineNumbers(),
@@ -99,7 +101,7 @@ export function CodeEditor({
           keymap.of([...searchKeymap, ...defaultKeymap, ...historyKeymap]),
           EditorState.tabSize.of(2),
           EditorState.lineSeparator.of(
-            initial.current.match(/\r\n|\r|\n/)?.[0] ?? '\n',
+            currentValue.match(/\r\n|\r|\n/)?.[0] ?? '\n',
           ),
           access.current.of([
             EditorState.readOnly.of(readOnly),

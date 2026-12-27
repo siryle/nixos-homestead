@@ -1,38 +1,52 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  cfg = host.harbordesk;
-  openFirewall = cfg.openFirewall or false;
-  trustedInterfaces = host.samba.trustedInterfaces or [ ];
+  homestead = config.homestead;
+  cfg = homestead.harbordesk;
+  openFirewall = cfg.openFirewall;
+  cookieSecure = cfg.cookieSecure;
+  trustedProxies = cfg.trustedProxies;
+  trustedInterfaces = homestead.samba.trustedInterfaces;
+  # Declarative firewall only opens cfg.port; if the port is changed later in
+  # the HarborDesk Web UI, update homestead.harbordesk.port and rebuild to match.
   firewallPorts = [ cfg.port ];
   probeHost =
     if cfg.host == "0.0.0.0" then "127.0.0.1"
-    else if cfg.host == "::" then "::1"
+    else if cfg.host == "::" then "[::1]"
+    else if lib.hasInfix ":" cfg.host && !(lib.hasPrefix "[" cfg.host) then "[${cfg.host}]"
     else cfg.host;
 
-  ssd = host.ssdData or { enable = false; mountPoint = "/srv/data-ssd"; };
-  ssdEnabled = host.storage.enable && ssd.enable;
+  ssd = homestead.ssdData;
+  ssdEnabled = homestead.storage.enable && ssd.enable;
 
-  dataPath = "${host.storage.mountPoint}/appdata/harbordesk";
+  dataPath = "${homestead.storage.mountPoint}/appdata/harbordesk";
   mountsPath = "${dataPath}/mounts";
-  stacksPath = "${host.storage.mountPoint}/stacks";
+  alertQueuePath = "${dataPath}/runtime/alert-queue";
+  stacksPath = "${homestead.storage.mountPoint}/stacks";
   ssdFilesPath = "${ssd.mountPoint}/files";
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
 
-  dirsToPrepare = [ dataPath mountsPath stacksPath ]
+  dirsToPrepare = [ dataPath mountsPath alertQueuePath stacksPath ]
     ++ lib.optional ssdEnabled ssdFilesPath;
 
   serviceDeps = [ "docker.service" "homelab-storage-ready.service" ]
     ++ lib.optional ssdEnabled "homelab-data-ssd-ready.service";
 
-  adminName = host.admin.name;
+  adminName = homestead.admin.name;
 
   # Only create missing directories on mounted data disks; never chown existing trees.
   prepareDirs = pkgs.writeShellScript "harbordesk-prepare-dirs" ''
     set -eu
+    admin_uid="$(${pkgs.coreutils}/bin/id -u ${lib.escapeShellArg adminName})"
+    admin_gid="$(${pkgs.coreutils}/bin/id -g ${lib.escapeShellArg adminName})"
     for directory in ${lib.concatMapStringsSep " " lib.escapeShellArg dirsToPrepare}; do
       if [ ! -d "$directory" ]; then
         ${pkgs.coreutils}/bin/install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- "$directory"
+      elif [ "$directory" = ${lib.escapeShellArg dataPath} ]; then
+        owner_ug="$(${pkgs.coreutils}/bin/stat -c '%u:%g' -- "$directory")"
+        if [ "$owner_ug" != "$admin_uid:$admin_gid" ] && ! ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg adminName} -- ${pkgs.coreutils}/bin/test -w "$directory" -a -x "$directory"; then
+          echo "ERROR: $directory is owned by $owner_ug and not writable by ${adminName} ($admin_uid:$admin_gid). Fix ownership manually if migrating UID/GID (auto-chown is disabled)." >&2
+        fi
       fi
     done
   '';
@@ -82,7 +96,7 @@ let
     exit 0
   '';
 in
-lib.mkIf (host.storage.enable && cfg.enable) {
+lib.mkIf (homestead.storage.enable && cfg.enable) {
   assertions = [
     {
       assertion = config.virtualisation.docker.enable;
@@ -131,12 +145,13 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       HARBORDESK_DATA_DIR = dataPath;
       HARBORDESK_STACKS_DIR = stacksPath;
       HARBORDESK_AUTO_MNT_DIR = mountsPath;
-      HARBORDESK_MOUNTS = "storage:${host.storage.mountPoint}:rw";
+      HARBORDESK_MOUNTS = "storage:${homestead.storage.mountPoint}:rw";
       HARBORDESK_DEMO = "0";
       DOCKER_HOST = "unix:///var/run/docker.sock";
-      # Set to "1" only when accessing the workbench over HTTPS.
-      HARBORDESK_COOKIE_SECURE = "0";
-      TZ = host.timeZone;
+      # Set homestead.harbordesk.cookieSecure = true when serving over HTTPS.
+      HARBORDESK_COOKIE_SECURE = if cookieSecure then "1" else "0";
+      HARBORDESK_TRUSTED_PROXIES = trustedProxies;
+      TZ = homestead.timeZone;
     };
 
     serviceConfig = {
@@ -150,6 +165,8 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       ExecStartPost = [ "+${cleanupBootstrap}" ];
       Restart = "on-failure";
       RestartSec = "5s";
+      # Exceed the 120s cleanupBootstrap poll loop so systemd does not kill it at 90s.
+      TimeoutStartSec = "150s";
       TimeoutStopSec = "45s";
       UMask = "0007";
       # Allow privileged HTTP ports without running the workbench as root.
@@ -157,7 +174,21 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
       NoNewPrivileges = true;
       PrivateTmp = true;
+      # Do NOT enable PrivateDevices=true: local terminal PTY needs /dev/ptmx and /dev/pts/*.
       ProtectSystem = "full";
+      ProtectHome = true;
+      ProtectHostname = true;
+      ProtectClock = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      RestrictNamespaces = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+      SystemCallArchitectures = "native";
     };
   };
 }

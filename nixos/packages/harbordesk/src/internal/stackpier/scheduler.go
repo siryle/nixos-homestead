@@ -422,7 +422,11 @@ func (a *App) runSchedules(at time.Time) {
 			if err != nil {
 				return err
 			}
-			return a.autoUpdateImages(ctx, out, true, at)
+			err = a.autoUpdateImages(ctx, out, true, at)
+			if err != nil {
+				a.emitAlert("imageUpdate", "warning", "scheduled-auto-update", "定时自动更新镜像失败", err.Error())
+			}
+			return err
 		}, taskLane{
 			key:        "update",
 			priority:   taskBackground,
@@ -460,6 +464,9 @@ func (a *App) runSchedules(at time.Time) {
 			}
 			a.mu.Unlock()
 			_, err = a.backupConfig("定时配置备份", out, nil)
+			if err != nil {
+				a.emitAlert("backup", "warning", "scheduled-backup", "定时配置备份失败", err.Error())
+			}
 			return err
 		}, taskLane{
 			key:        "scheduled-backup",

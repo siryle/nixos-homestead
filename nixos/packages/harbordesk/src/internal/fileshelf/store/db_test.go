@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -67,5 +68,40 @@ func TestOpenMemoryDBReusesSinglePool(t *testing.T) {
 	defer db.Close()
 	if db.ReadSQL != db.SQL {
 		t.Fatal("in-memory DB must reuse single connection pool")
+	}
+}
+
+func TestOpenDropsLegacyFileEntriesTables(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`
+		CREATE TABLE file_entries (id INTEGER PRIMARY KEY, name TEXT, rel_path TEXT, ext TEXT);
+		CREATE VIRTUAL TABLE file_entries_fts USING fts5(name, rel_path, ext, content='file_entries', content_rowid='id');
+		CREATE TRIGGER file_entries_ai AFTER INSERT ON file_entries BEGIN
+			INSERT INTO file_entries_fts(rowid, name, rel_path, ext) VALUES (new.id, new.name, new.rel_path, new.ext);
+		END;
+		INSERT INTO file_entries(name, rel_path, ext) VALUES ('a.txt', 'a.txt', 'txt');
+	`)
+	if err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy DB failed: %v", err)
+	}
+	defer db.Close()
+
+	var leftover int
+	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('file_entries','file_entries_fts','file_entries_ai','file_entries_ad','file_entries_au')`).Scan(&leftover); err != nil {
+		t.Fatal(err)
+	}
+	if leftover != 0 {
+		t.Fatalf("expected legacy file_entries tables/triggers dropped, found %d", leftover)
 	}
 }

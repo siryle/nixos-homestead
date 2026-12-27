@@ -99,7 +99,7 @@ func (s *Server) handleToggleFavorite(w http.ResponseWriter, r *http.Request) {
 		MountID int64  `json:"mountId"`
 		Path    string `json:"path"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -426,6 +426,10 @@ func (s *Server) handleTasksSSE(w http.ResponseWriter, r *http.Request) {
 				send(filtered)
 			}
 		case <-ticker.C:
+			fresh, err := s.Auth.AuthenticateRequest(r)
+			if err != nil || fresh == nil || fresh.ID != u.ID || fresh.TokenVersion != u.TokenVersion || fresh.Role != u.Role {
+				return
+			}
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}

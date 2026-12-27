@@ -250,7 +250,7 @@ func TestRuntimeRestartChangesPortAndPreservesSession(t *testing.T) {
 	waitFor(next, after["instanceId"].(string), cookies)
 }
 
-func TestManagementRecoveryOverrideReplacesSavedPort(t *testing.T) {
+func TestManagementRecoveryOverridePreservesSavedPort(t *testing.T) {
 	root := t.TempDir()
 	cfg := Config{Host: "127.0.0.1", Port: "8090", DataDir: root, StacksDir: filepath.Join(root, "stacks")}
 	embedded := fstest.MapFS{"index.html": {Data: []byte("HarborDesk")}}
@@ -265,7 +265,15 @@ func TestManagementRecoveryOverrideReplacesSavedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	if app.cfg.Port != "8092" {
-		t.Fatal("recovery override ignored")
+		t.Fatal("recovery override ignored at runtime")
+	}
+	view := app.managementView()
+	if view["httpPort"] != 8090 || view["runningPort"] != 8092 || view["restartRequired"] != true {
+		t.Fatalf("unexpected recovery managementView: %+v", view)
+	}
+	active, err := workspace.ReadManagementPort(root, 8090)
+	if err != nil || active != 8092 {
+		t.Fatalf("healthcheck should read running override port 8092, got %d %v", active, err)
 	}
 	app.Close()
 	cfg.Port, cfg.HTTPPortOverride = "8090", false
@@ -274,7 +282,7 @@ func TestManagementRecoveryOverrideReplacesSavedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
-	if app.cfg.Port != "8092" {
-		t.Fatal("saved management port lost on process restart")
+	if app.cfg.Port != "8090" {
+		t.Fatalf("saved DB port must be preserved after recovery override, got %q", app.cfg.Port)
 	}
 }

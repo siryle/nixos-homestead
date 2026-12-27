@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { request } from '../../api';
+import { avatarUrl } from '../../lib/avatar';
 import { PowerMenuButton } from '../PowerMenuButton';
 import type { AuthUser, PageId } from '../../types';
 import {
@@ -45,6 +46,7 @@ interface DesktopTopBarProps {
   onToggleWidget: () => void;
   onOpenSearch: () => void;
   onLogout: () => void;
+  onToast?: (msg: string) => void;
 }
 
 function formatClock(d: Date): string {
@@ -83,6 +85,7 @@ export function DesktopTopBar({
   onToggleWidget,
   onOpenSearch,
   onLogout,
+  onToast,
 }: DesktopTopBarProps) {
   const [clock, setClock] = useState(() => formatClock(new Date()));
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -317,7 +320,11 @@ export function DesktopTopBar({
                                 void request(
                                   `/api/harbordesk/tasks/${encodeURIComponent(t.id)}/cancel`,
                                   { method: 'POST', body: '{}' },
-                                ).catch(() => {});
+                                ).catch((e) =>
+                                  onToast?.(
+                                    `终止任务失败：${e instanceof Error ? e.message : String(e)}`,
+                                  ),
+                                );
                               }}
                               className="text-white/55 hover:text-rose-300 shrink-0 cursor-pointer"
                             >
@@ -516,7 +523,7 @@ export function DesktopTopBar({
             <span className="w-[18px] h-[18px] rounded-full bg-white/18 text-[10px] font-semibold grid place-items-center overflow-hidden shrink-0">
               {!avatarMissing && authUser ? (
                 <img
-                  src={`/api/harbordesk/avatar?v=${avatarVer}`}
+                  src={avatarUrl(avatarVer)}
                   alt={authUser.username}
                   className="w-full h-full object-cover"
                   onError={onAvatarError}

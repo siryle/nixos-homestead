@@ -1,15 +1,16 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  ssd = host.ssdData or { enable = false; mountPoint = "/srv/data-ssd"; };
-  ssdEnabled = host.storage.enable && ssd.enable;
+  cfg = config.homestead;
+  ssd = cfg.ssdData;
+  ssdEnabled = cfg.storage.enable && ssd.enable;
   dockerDataRoot = "${ssd.mountPoint}/docker";
   storageDeps = [ "homelab-storage-ready.service" ]
     ++ lib.optional ssdEnabled "homelab-data-ssd-ready.service";
 
-  autoAllowHostNetwork = host.docker.autoAllowHostNetwork or true;
-  trustedInterfaces = host.samba.trustedInterfaces or [ ];
-  hostFwEnabled = host.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
+  autoAllowHostNetwork = cfg.docker.autoAllowHostNetwork;
+  trustedInterfaces = cfg.samba.trustedInterfaces;
+  hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
 
   dockerHostFwScript = pkgs.writeShellApplication {
     name = "homelab-docker-host-fw";
@@ -110,11 +111,19 @@ let
             proto = $1
             if (proto != "tcp" && proto != "udp") next
             local_addr = $5
-            if (local_addr ~ /^127\./ || local_addr ~ /^\[::1\]/ || local_addr ~ /^::1:/) next
+            if (local_addr ~ /^\[?(::ffff:)?127\./ || local_addr ~ /^\[?::1(\]|%|:[0-9]+$)/) next
             if (match(local_addr, /:[0-9]+$/)) {
+              host = substr(local_addr, 1, RSTART - 1)
               port = substr(local_addr, RSTART + 1, RLENGTH - 1)
             } else {
               next
+            }
+            if (host == "*" || host == "[::]" || host == "::") {
+              fam = "both"
+            } else if (host ~ /^\[/ || host ~ /:/) {
+              fam = "6"
+            } else {
+              fam = "4"
             }
             rest = $0
             matched = 0
@@ -127,33 +136,45 @@ let
               rest = substr(rest, RSTART + RLENGTH)
             }
             if (matched && (port + 0) >= 1 && (port + 0) <= 65535) {
-              print proto ":" port
+              print fam ":" proto ":" port
             }
           }
         ' "$pid_file" - | sort -u
       }
 
+      apply_family_rules() {
+        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
+        if ! "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
+          return 0
+        fi
+        ensure_chain "$cmd"
+        local payload="*filter\n-F $CHAIN\n"
+        if [ -n "$ifaces_text" ] && [ -n "$ports_text" ]; then
+          local iface entry efam rest proto port
+          while IFS= read -r iface; do
+            [ -n "$iface" ] || continue
+            while IFS= read -r entry; do
+              [ -n "$entry" ] || continue
+              efam="''${entry%%:*}"
+              rest="''${entry#*:}"
+              proto="''${rest%%:*}"
+              port="''${rest#*:}"
+              if [ "$efam" = "both" ] || [ "$efam" = "$fam" ]; then
+                payload+="-A $CHAIN -i $iface -p $proto -m $proto --dport $port -j nixos-fw-accept\n"
+              fi
+            done <<< "$ports_text"
+          done <<< "$ifaces_text"
+        fi
+        payload+="COMMIT\n"
+        printf '%b' "$payload" | "''${cmd}-restore" -w --noflush
+      }
+
       apply_rules() {
         local ifaces_text="$1" ports_text="$2"
-        ensure_chain iptables
-        ensure_chain ip6tables
-        flush_chain iptables
-        flush_chain ip6tables
-
-        [ -n "$ifaces_text" ] || return 0
-        [ -n "$ports_text" ] || return 0
-
-        local iface entry proto port
-        while IFS= read -r iface; do
-          [ -n "$iface" ] || continue
-          while IFS= read -r entry; do
-            [ -n "$entry" ] || continue
-            proto="''${entry%%:*}"
-            port="''${entry#*:}"
-            iptables -w -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
-            ip6tables -w -A "$CHAIN" -i "$iface" -p "$proto" -m "$proto" --dport "$port" -j nixos-fw-accept
-          done <<< "$ports_text"
-        done <<< "$ifaces_text"
+        apply_family_rules iptables 4 "$ifaces_text" "$ports_text"
+        if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
+          printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact.\n' >&2
+        fi
       }
 
       last_sig="__INIT__"
@@ -163,7 +184,10 @@ let
         ports_text="$(collect_host_ports)"
         sig="ifaces=[$ifaces_text]|ports=[$ports_text]"
 
-        if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1 || ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+        if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+          chain_ok=0
+        fi
+        if ip6tables -w -nL nixos-fw >/dev/null 2>&1 && ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
         fi
 
@@ -188,7 +212,7 @@ in
 {
   imports = [ ./docker-published-firewall.nix ];
 
-  config = lib.mkIf host.storage.enable {
+  config = lib.mkIf cfg.storage.enable {
   virtualisation.docker = {
     enable = true;
     daemon.settings = {
@@ -245,6 +269,12 @@ in
       ExecStopPost = "${dockerHostFwScript}/bin/homelab-docker-host-fw --flush";
       Restart = "on-failure";
       RestartSec = "5s";
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectHome = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      SystemCallArchitectures = "native";
     };
   };
   };

@@ -1,10 +1,18 @@
 import type { AuthUser, DemoSnapshot, HardwareInfo, SystemStatus } from './types';
 
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (
+    init?.body !== undefined &&
+    !(init.body instanceof FormData) &&
+    !headers.has('Content-Type')
+  ) {
+    headers.set('Content-Type', 'application/json');
+  }
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   });
   const text = await res.text();
   let data: unknown = {};
@@ -16,7 +24,12 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    const errMsg =
+      (data as { error?: string; message?: string })?.error ||
+      (data as { message?: string })?.message ||
+      text ||
+      `HTTP ${res.status}`;
+    throw new Error(errMsg);
   }
   return data as T;
 }

@@ -44,7 +44,7 @@ export const WALLPAPER_PRESETS: readonly WallpaperPreset[] = [
     id: 'silk',
     name: '柔光绸面',
     desc: '默认高清丝绸光影壁纸',
-    image: '/wallpaper-silk.jpg',
+    image: '/wallpaper-silk.webp',
     css: 'linear-gradient(135deg, #10192b 0%, #1d2d4a 52%, #0c1220 100%)',
     swatch: 'linear-gradient(135deg, #3b4b6b 0%, #18233a 55%, #0e172a 100%)',
   },

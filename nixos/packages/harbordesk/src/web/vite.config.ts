@@ -8,7 +8,12 @@ export default defineConfig({
     outDir: '../internal/webui/dist',
     emptyOutDir: true,
     rollupOptions: {
-      output: { manualChunks: { markdown: ['marked', 'dompurify'] } },
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          markdown: ['marked', 'dompurify'],
+        },
+      },
     },
   },
   server: {

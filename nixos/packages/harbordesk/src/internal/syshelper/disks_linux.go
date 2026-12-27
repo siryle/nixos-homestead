@@ -285,6 +285,24 @@ func (s *Service) diskSelfTest(ctx context.Context, req DiskSelfTestRequest) (ma
 	return map[string]any{"device": req.Device, "mode": mode, "output": strings.TrimSpace(string(out))}, nil
 }
 
+func validateBlockChildrenForInit(children []lsblkNode) error {
+	for _, ch := range children {
+		for _, m := range ch.MountPoints {
+			if m != "" {
+				return fmt.Errorf("分区 %s 当前挂载在 %s，请先安全卸载", ch.Path, m)
+			}
+		}
+		typ := strings.ToLower(strings.TrimSpace(ch.Type))
+		if typ == "lvm" || typ == "crypt" || typ == "raid" || strings.HasPrefix(typ, "raid") {
+			return fmt.Errorf("检测到子设备 %s 类型为 %s，禁止直接初始化", ch.Path, ch.Type)
+		}
+		if err := validateBlockChildrenForInit(ch.Children); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) (lsblkNode, error) {
 	if err := ValidateBlockDevicePath(device); err != nil {
 		return lsblkNode{}, err
@@ -316,12 +334,8 @@ func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) 
 			return lsblkNode{}, fmt.Errorf("磁盘 %s 存在活跃挂载 %s，禁止初始化", device, m)
 		}
 	}
-	for _, ch := range target.Children {
-		for _, m := range ch.MountPoints {
-			if m != "" {
-				return lsblkNode{}, fmt.Errorf("分区 %s 当前挂载在 %s，请先安全卸载", ch.Path, m)
-			}
-		}
+	if err := validateBlockChildrenForInit(target.Children); err != nil {
+		return lsblkNode{}, err
 	}
 	return *target, nil
 }

@@ -20,7 +20,6 @@ import {
   saveSMBShare,
   saveSMBUser,
   type HostCapabilities,
-  type HostSMBShare,
   type HostSMBStatus,
 } from '../hostApi';
 import { WindowSidebarLayout } from './WindowSidebarLayout';

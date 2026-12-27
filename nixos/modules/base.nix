@@ -1,18 +1,13 @@
-{ host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  allowPasswordAuth = host.admin.allowPasswordAuth or false;
-  net = host.network or {
-    mode = "dhcp";
-    interface = null;
-    address = null;
-    prefixLength = null;
-    gateway = null;
-    dns = [ ];
-  };
-  netMode = net.mode or "dhcp";
+  cfg = config.homestead;
+  allowPasswordAuth = cfg.admin.allowPasswordAuth;
+  allowRootPasswordLogin = cfg.admin.allowRootPasswordLogin;
+  net = cfg.network;
+  netMode = net.mode;
   isStaticNet = netMode == "static";
-  dnsList = net.dns or [ ];
+  dnsList = net.dns;
   dnsValue = lib.concatStringsSep ";" dnsList + ";";
   ipv4Octet = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
   validIpv4 = ip:
@@ -22,7 +17,7 @@ in
 {
   assertions = [
     {
-      assertion = allowPasswordAuth || host.admin.authorizedKeys != [ ];
+      assertion = allowPasswordAuth || cfg.admin.authorizedKeys != [ ];
       message = "Set admin.authorizedKeys or enable admin.allowPasswordAuth before installing.";
     }
     {
@@ -31,19 +26,19 @@ in
     }
   ] ++ lib.optionals isStaticNet [
     {
-      assertion = builtins.isString (net.interface or null) && net.interface != "";
+      assertion = builtins.isString net.interface && net.interface != "";
       message = "Set network.interface when network.mode = \"static\".";
     }
     {
-      assertion = validIpv4 (net.address or null);
+      assertion = validIpv4 net.address;
       message = "Set network.address to a valid IPv4 address when network.mode = \"static\".";
     }
     {
-      assertion = builtins.isInt (net.prefixLength or null) && net.prefixLength >= 1 && net.prefixLength <= 32;
+      assertion = builtins.isInt net.prefixLength && net.prefixLength >= 1 && net.prefixLength <= 32;
       message = "Set network.prefixLength to an integer between 1 and 32 when network.mode = \"static\".";
     }
     {
-      assertion = validIpv4 (net.gateway or null);
+      assertion = validIpv4 net.gateway;
       message = "Set network.gateway to a valid IPv4 address when network.mode = \"static\".";
     }
     {
@@ -52,7 +47,7 @@ in
     }
   ];
 
-  networking.hostName = host.hostName;
+  networking.hostName = cfg.hostName;
   networking.networkmanager.enable = true;
   networking.networkmanager.ensureProfiles.profiles = lib.mkIf isStaticNet {
     homelab-lan = {
@@ -76,7 +71,7 @@ in
   };
 
   networking.firewall.enable = true;
-  time.timeZone = host.timeZone;
+  time.timeZone = cfg.timeZone;
 
   # Include redistributable Linux firmware on the installed system (RTL8125 NIC,
   # AMD Radeon 780M amdgpu, AMD CPU microcode, etc.). Already bundled in the offline ISO.
@@ -84,20 +79,20 @@ in
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
-  users.groups.${host.admin.name}.gid = host.admin.gid;
-  users.users.${host.admin.name} = {
+  users.groups.${cfg.admin.name}.gid = cfg.admin.gid;
+  users.users.${cfg.admin.name} = {
     isNormalUser = true;
-    uid = host.admin.uid;
-    group = host.admin.name;
+    uid = cfg.admin.uid;
+    group = cfg.admin.name;
     extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = host.admin.authorizedKeys;
+    openssh.authorizedKeys.keys = cfg.admin.authorizedKeys;
   };
   security.sudo.wheelNeedsPassword = true;
 
   services.openssh = {
     enable = true;
     settings = {
-      PermitRootLogin = if allowPasswordAuth then "yes" else "prohibit-password";
+      PermitRootLogin = if allowRootPasswordLogin then "yes" else "prohibit-password";
       PasswordAuthentication = allowPasswordAuth;
       KbdInteractiveAuthentication = false;
     };

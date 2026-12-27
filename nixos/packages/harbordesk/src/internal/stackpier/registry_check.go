@@ -266,7 +266,7 @@ func validateTokenRealmURL(ctx context.Context, target *url.URL, scheme string, 
 		defer cancel()
 		addrs, err := net.DefaultResolver.LookupIPAddr(resolveCtx, host)
 		if err != nil {
-			return nil
+			return fmt.Errorf("resolve token realm host %q failed: %w", host, err)
 		}
 		for _, a := range addrs {
 			ips = append(ips, a.IP)

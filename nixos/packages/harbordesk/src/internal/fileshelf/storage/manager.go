@@ -41,11 +41,12 @@ type DownloadTarget struct {
 }
 
 type Manager struct {
-	pagesMu   sync.Mutex
-	pages     []dirSnapshot
-	Pan115    *pan115.Client
-	Pan115QR  *pan115.QRManager
-	ProxyHTTP *http.Client
+	pagesMu      sync.Mutex
+	pages        []dirSnapshot
+	Pan115       *pan115.Client
+	Pan115QR     *pan115.QRManager
+	ProxyHTTP    *http.Client
+	UploadTmpDir string
 }
 
 func (m *Manager) newProxyRequest(ctx context.Context, method string, target *DownloadTarget) (*http.Request, error) {
@@ -643,7 +644,13 @@ func (m *Manager) ExtractRemote(ctx context.Context, mount *store.Mount, archive
 	if mount.Kind != store.MountKindSMB {
 		return errors.New("该挂载类型暂不支持在线解压写回")
 	}
-	tmpDir, err := os.MkdirTemp("", "fileshelf-extract-*")
+	tmpBase := m.UploadTmpDir
+	if tmpBase != "" {
+		if err := os.MkdirAll(tmpBase, 0o750); err != nil {
+			return err
+		}
+	}
+	tmpDir, err := os.MkdirTemp(tmpBase, "fileshelf-extract-*")
 	if err != nil {
 		return err
 	}

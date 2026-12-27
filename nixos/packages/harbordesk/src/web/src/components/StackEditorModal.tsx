@@ -145,7 +145,6 @@ export function StackEditorModal({
   }
 
   const activeText = tab === 'compose' ? compose : env;
-  const lineCount = activeText.split('\n').length;
 
   const modalNode = (
     <>

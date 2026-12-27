@@ -22,6 +22,8 @@ export function renderMarkdownSafe(source: string): string {
       'textarea',
       'button',
       'select',
+      'svg',
+      'math',
     ],
     FORBID_ATTR: [
       'style',

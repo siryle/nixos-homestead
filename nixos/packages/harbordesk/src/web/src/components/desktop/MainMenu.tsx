@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { LogOut, Moon, Search, Settings, Sun } from 'lucide-react';
-import type { AuthUser, PageId, ThemeMode } from '../../types';
+import { avatarUrl } from '../../lib/avatar';
+import type { AuthUser, PageId } from '../../types';
 import { DesktopAppIcon, visibleAppsFor } from './desktopApps';
 
 interface MainMenuProps {
@@ -8,7 +9,6 @@ interface MainMenuProps {
   isAdmin: boolean;
   isDemo: boolean;
   authUser: AuthUser | null;
-  theme: ThemeMode;
   isDark: boolean;
   avatarVer: number;
   avatarMissing: boolean;
@@ -73,7 +73,7 @@ export function MainMenu({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索应用、容器或设置…"
+          placeholder="搜索应用…"
           autoFocus
           className="w-full bg-transparent text-[12px] text-white placeholder:text-white/50 outline-none"
         />
@@ -153,7 +153,7 @@ export function MainMenu({
           <div className="w-6 h-6 rounded-full bg-white/16 text-white text-[11px] font-semibold grid place-items-center shrink-0 overflow-hidden">
             {!avatarMissing && authUser ? (
               <img
-                src={`/api/harbordesk/avatar?v=${avatarVer}`}
+                src={avatarUrl(avatarVer)}
                 alt={authUser.username}
                 className="w-full h-full object-cover"
                 onError={onAvatarError}

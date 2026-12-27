@@ -1,7 +1,7 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  enabled = host.storage.enable && config.networking.firewall.enable;
+  enabled = config.homestead.storage.enable && config.networking.firewall.enable;
   helper = pkgs.writeShellApplication {
     name = "homelab-docker-published-fw";
     runtimeInputs = [ pkgs.python3 config.virtualisation.docker.package pkgs.iptables ];
@@ -41,6 +41,12 @@ lib.mkIf enabled {
       ExecStopPost = "${helper}/bin/homelab-docker-published-fw --flush";
       Restart = "on-failure";
       RestartSec = "5s";
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectHome = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      SystemCallArchitectures = "native";
     };
   };
 }

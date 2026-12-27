@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  shell-and-python:
+    name: Installer & Firewall Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Syntax-check installer script
+        run: bash -n nixos/installer/homelab-install.sh
+
+      - name: ShellCheck installer script
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning nixos/installer/homelab-install.sh
+          else
+            echo "shellcheck not installed on runner; skipping"
+          fi
+
+      - name: Run Docker published firewall unit tests
+        run: python3 nixos/tests/docker-published-firewall.py
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check HarborDesk version consistency
+        run: node nixos/packages/harbordesk/src/scripts/bump-version.mjs --check
+
+  nix-eval:
+    name: Nix Flake Check (no build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Evaluate flake outputs
+        run: |
+          nix eval --no-write-lock-file --raw path:./nixos#nixosConfigurations.homeserver-prod.config.system.build.toplevel.drvPath
+          echo
+          nix eval --no-write-lock-file --raw path:./nixos#nixosConfigurations.installer.config.system.build.isoImage.drvPath
+          echo
+          nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.storage.drvPath
+          echo
+          nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.dockerPublishedFirewall.drvPath
+          echo

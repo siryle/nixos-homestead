@@ -85,6 +85,27 @@ func TestShareTokenEntropyAndPreUnlockRedaction(t *testing.T) {
 	if shareMap["hasPassword"] != true || shareMap["name"] != "secret.pdf" {
 		t.Fatalf("missing expected minimal metadata: %v", shareMap)
 	}
+
+	// Unlock cookie Path must be scoped to /api/public/shares/<token>.
+	unlockReq := httptest.NewRequest(http.MethodPost, "/api/public/shares/"+created.Share.Token+"/unlock", strings.NewReader(`{"password":"pw123"}`))
+	unlockW := httptest.NewRecorder()
+	s.Router().ServeHTTP(unlockW, unlockReq)
+	if unlockW.Code != http.StatusOK {
+		t.Fatalf("unlock share: %d %s", unlockW.Code, unlockW.Body.String())
+	}
+	wantPath := "/api/public/shares/" + created.Share.Token
+	foundScoped := false
+	for _, c := range unlockW.Result().Cookies() {
+		if c.Name == shareUnlockCookie(created.Share.Token) {
+			if c.Path != wantPath {
+				t.Fatalf("share cookie Path = %q, want %q", c.Path, wantPath)
+			}
+			foundScoped = true
+		}
+	}
+	if !foundScoped {
+		t.Fatal("missing share unlock cookie")
+	}
 }
 
 func TestEmptyTrashReturnsProperHTTPStatus(t *testing.T) {

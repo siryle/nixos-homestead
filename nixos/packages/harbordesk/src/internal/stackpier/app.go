@@ -28,9 +28,9 @@ type Options struct {
 	CookieSecure                                bool
 	TrustedAuth                                 bool
 	ValidateTrustedRequest                      func(*http.Request) bool
-	ClientIPHeader                              string
 	StaticFS                                    fs.FS
 	Runner                                      Runner
+	OnAlert                                     func(event, severity, dedupKey, title, body string)
 	StateStore                                  interface {
 		Load() ([]byte, error)
 		Save([]byte) error
@@ -227,6 +227,7 @@ func NewApp(opts Options) (*App, error) {
 	}
 	a.dockerConfig, a.dockerConfigPersisted = resolveDockerConfigDir(opts, dir)
 	a.engine = NewEngine(stacks, a.dockerConfig, opts.Runner)
+	a.engine.OnAlert = opts.OnAlert
 	if !opts.Demo {
 		a.releaseHeldContainers()
 	}
@@ -365,6 +366,12 @@ func (a *App) saveLocked() error {
 	}
 	return persist(a.stateFile, snap)
 }
+func (a *App) emitAlert(event, severity, dedupKey, title, body string) {
+	if a.opts.OnAlert != nil {
+		a.opts.OnAlert(event, severity, dedupKey, title, body)
+	}
+}
+
 func (a *App) eventLocked(title, detail, kind string) {
 	a.db.Events = append([]Activity{{randomID(6), title, detail, kind, now()}}, a.db.Events...)
 	if len(a.db.Events) > 100 {

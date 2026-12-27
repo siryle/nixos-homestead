@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+hd_rel="nixos/packages/harbordesk/src"
+hd_root="${repo_root}/${hd_rel}"
+bump_script="${hd_root}/scripts/bump-version.mjs"
+
+if [ ! -f "${bump_script}" ]; then
+  exit 0
+fi
+
+# Only run when this commit actually touches files under HarborDesk source.
+staged="$(git diff --cached --name-only -- "${hd_rel}/" || true)"
+if [ -z "${staged}" ]; then
+  exit 0
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[pre-commit] WARNING: node not found; skipping HarborDesk auto version bump." >&2
+  exit 0
+fi
+
+# Avoid computing a hash from unstaged HarborDesk functional edits that aren't in this commit.
+unstaged="$(git diff --name-only -- "${hd_rel}/" || true)"
+if [ -n "${unstaged}" ]; then
+  echo "[pre-commit] INFO: unstaged changes exist under ${hd_rel}/; checking staged files only is skipped." >&2
+  echo "[pre-commit]       Stage or stash them, or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
+  exit 0
+fi
+
+if node "${bump_script}" --check >/dev/null 2>&1; then
+  exit 0
+fi
+
+node "${bump_script}"
+git add -- \
+  "${hd_rel}/VERSION" \
+  "${hd_rel}/.version-state.json" \
+  "${hd_rel}/internal/server/server.go" \
+  "${hd_rel}/internal/fileshelf/api/server.go" \
+  "${hd_rel}/web/package.json"

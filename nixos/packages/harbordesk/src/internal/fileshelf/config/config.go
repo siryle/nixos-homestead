@@ -16,17 +16,18 @@ type InitialMount struct {
 }
 
 type Config struct {
-	Port         string
-	ConfigDir    string
-	CacheDir     string
-	UploadTmpDir string
-	DBPath       string
-	Secret       []byte
-	AdminUser    string
-	AdminPass    string
-	Mounts       []InitialMount
-	AutoScanMnt  string
-	CORSOrigins  []string
+	Port              string
+	ConfigDir         string
+	CacheDir          string
+	SearchIndexDBPath string
+	UploadTmpDir      string
+	DBPath            string
+	Secret            []byte
+	AdminUser         string
+	AdminPass         string
+	Mounts            []InitialMount
+	AutoScanMnt       string
+	CORSOrigins       []string
 }
 
 func loadOrCreateSecret(configDir, fromEnv string) ([]byte, error) {

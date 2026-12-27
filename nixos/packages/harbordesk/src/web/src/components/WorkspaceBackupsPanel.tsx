@@ -9,7 +9,7 @@ export function WorkspaceBackupsPanel() {
   const [remove,setRemove]=useState<Backup|null>(null),[restore,setRestore]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
-    const load=()=>{if(document.hidden)return;void request<Backup[]>('/api/harbordesk/backups',{signal:controller.signal}).then(data=>{setItems(data);setError('');}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});};
+    const load=()=>{if(document.hidden)return;void request<Backup[]>('/api/harbordesk/backups',{signal:controller.signal}).then(data=>{if(!controller.signal.aborted){setItems(data);setError('');}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});};
     load();const timer=window.setInterval(load,5000);return ()=>{controller.abort();window.clearInterval(timer);};
   },[]);
   return <section className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">

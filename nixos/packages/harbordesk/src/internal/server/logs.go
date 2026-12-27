@@ -256,6 +256,7 @@ func newWorkspaceLogsSQL(db *sql.DB, dataDir string, demo bool) *workspaceLogs {
 			ok INTEGER NOT NULL,
 			duration_ms INTEGER NOT NULL
 		)`)
+		_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_workspace_audit_events_seq ON workspace_audit_events(seq)`)
 		_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS workspace_log_state (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -708,11 +709,7 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 }
 
 func requestClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		host = strings.TrimSpace(r.RemoteAddr)
-	}
-	return sanitizeAuditClient(host)
+	return sanitizeAuditClient(httpx.ClientIP(r))
 }
 
 func classifyWorkspaceRequest(method, cleanPath string) (component, resource, resLabel, action, actionLabel, target string, skip bool) {
@@ -788,6 +785,16 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 			target = sanitizeAuditTarget(parts[3])
 		}
 		action, actionLabel = "update", "保存设置"
+	case strings.HasPrefix(cleanPath, "/api/harbordesk/notifications"):
+		component, resource, resLabel = "system", "notifications", "告警通知"
+		if len(parts) >= 4 {
+			target = sanitizeAuditTarget(parts[3])
+		}
+		if strings.HasSuffix(cleanPath, "/test") {
+			action, actionLabel = "test", "测试通知"
+		} else {
+			action, actionLabel = "update", "保存设置"
+		}
 	case strings.HasPrefix(cleanPath, "/api/harbordesk/backups"):
 		component, resource, resLabel = "system", "backup", "工作台备份"
 		if len(parts) >= 4 {

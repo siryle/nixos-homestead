@@ -23,7 +23,7 @@ func fileTestServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	s := NewServer(&config.Config{Secret: []byte(strings.Repeat("x", 64)), CacheDir: filepath.Join(root, "thumbs"), UploadTmpDir: filepath.Join(root, "uploads")}, db, nil)
-	t.Cleanup(func() { s.Tasks.Close(); db.Close() })
+	t.Cleanup(func() { s.Tasks.Close(); _ = s.Close(); db.Close() })
 	return s
 }
 

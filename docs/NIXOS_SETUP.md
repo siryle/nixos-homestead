@@ -104,7 +104,7 @@ ip -br link
 - 若已划分副数据分区（如 512G 系统盘剩余 `p4`），再填写 `ssdData.uuid`、`ssdData.fsType` 并将 `ssdData.enable = true`。
 
 按实际目录处理 `data`、`media`、`public`、`appdata/harbordesk` 和 `stacks`；启用 `ssdData` 后，服务会自动在缺失时创建 `/srv/data-ssd/docker` 和 `/srv/data-ssd/files`。
-如果数据盘中原本已有 Dockge 创建的 `stacks` 目录（通常属主为 `root` 且权限为 `0700`），配置不会自动递归改权限，需要按需通过管理组或 ACL 授权 `harbordesk` 用户读写。
+如果数据盘中原本已有旧服务创建的 `stacks` 目录（通常属主为 `root` 且权限为 `0700`），配置不会自动递归改权限，需要按需通过管理员属主（`${admin.name}`）或 ACL 授权读写。
 配置只创建缺失目录，不会自动搬迁原有文件，也不会递归改权限。
 Btrfs 多子卷、加密数据分区或其他文件系统需要补充对应挂载/解锁配置，再启用服务。
 
@@ -140,7 +140,7 @@ ssh -N -L 8090:127.0.0.1:80 <用户名>@服务器IP
 
 然后访问 `http://127.0.0.1:8090`。手动安装且未提供 `/etc/homelab/harbordesk-bootstrap.env` 时，可通过首次启动向导创建 HarborDesk 管理员账号。
 HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
-HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（默认为空的 `mounts/`；旧版 `linky/` 目录仅作历史迁移保留）。
+HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录为 `/srv/storage/appdata/harbordesk`（默认为空的 `mounts/`）。
 HarborDesk 默认已将 `/srv/storage` 自动注册为 `storage` 挂载（`rw`），并默认启用 `ffmpeg` 视频缩略图支持。
 HarborDesk 默认监听 `0.0.0.0:80`，并在 `samba.trustedInterfaces` 上放行 `80`（`v1.1.9` 起已移除 Linky 反代与 `7999` 端口）。
 如需关闭视频缩略图，可将 `settings.nix` 中的 `harbordesk.enableFFmpeg` 设为 `false`。

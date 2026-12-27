@@ -1,18 +1,13 @@
-{ config, host, lib, pkgs, utils, ... }:
+{ config, lib, pkgs, utils, ... }:
 
 let
-  ssd = host.ssdData or {
-    enable = false;
-    uuid = null;
-    fsType = null;
-    mountPoint = "/srv/data-ssd";
-  };
-  ssdEnabled = host.storage.enable && ssd.enable;
+  cfg = config.homestead;
+  ssd = cfg.ssdData;
+  ssdEnabled = cfg.storage.enable && ssd.enable;
 
   mkStorageConfig = { label, spec, readyUnit }:
     let
-      uuid = if spec.uuid == null then "" else spec.uuid;
-      uuidLower = lib.toLower uuid;
+      uuid = lib.toLower (if spec.uuid == null then "" else spec.uuid);
       fsType = if spec.fsType == null then "auto" else spec.fsType;
       device = "/dev/disk/by-uuid/${uuid}";
       mountUnit = "${utils.escapeSystemdPath spec.mountPoint}.mount";
@@ -20,7 +15,7 @@ let
     {
       assertions = [
         {
-          assertion = uuid != "" && builtins.match "[A-Fa-f0-9-]+" uuid != null;
+          assertion = uuid != "" && builtins.match "[a-f0-9-]+" uuid != null;
           message = "Set ${label}.uuid to the actual data partition UUID before enabling ${label}.";
         }
         {
@@ -49,8 +44,9 @@ let
       };
 
       # Auto-mount and run the UUID guard when the configured partition is inserted later.
+      # Use ACTION=="add" (not "change") to avoid spurious udevadm trigger change events restarting writers.
       services.udev.extraRules = ''
-        ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="${uuidLower}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="${mountUnit} ${readyUnit}.service"
+        ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="${uuid}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="${mountUnit} ${readyUnit}.service"
       '';
 
       # A failed/skipped directory check must not let dependent writers start.
@@ -76,7 +72,7 @@ let
 
   primaryCfg = mkStorageConfig {
     label = "storage";
-    spec = host.storage;
+    spec = cfg.storage;
     readyUnit = "homelab-storage-ready";
   };
 
@@ -87,17 +83,17 @@ let
   };
 in
 lib.mkMerge [
-  (lib.mkIf host.storage.enable primaryCfg)
+  (lib.mkIf cfg.storage.enable primaryCfg)
   (lib.mkIf ssdEnabled (lib.mkMerge [
     ssdCfg
     {
       assertions = [
         {
-          assertion = ssd.mountPoint != host.storage.mountPoint;
+          assertion = ssd.mountPoint != cfg.storage.mountPoint;
           message = "ssdData.mountPoint must differ from storage.mountPoint.";
         }
         {
-          assertion = ssd.uuid != host.storage.uuid;
+          assertion = lib.toLower (if ssd.uuid == null then "" else ssd.uuid) != lib.toLower (if cfg.storage.uuid == null then "" else cfg.storage.uuid);
           message = "ssdData.uuid must differ from storage.uuid.";
         }
       ];

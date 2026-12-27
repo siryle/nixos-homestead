@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { request } from '../api';
+import { copyText } from '../lib/clipboard';
 import { liveFileQuery } from '../liveAdapter';
 import {
   detectCodeLanguageLabel,
@@ -103,6 +104,23 @@ export function QuickLookModal({
     item.kind === 'text';
   const dirty = editing && draft !== content;
   useEffect(() => {
+    const initial = item.content ?? '';
+    setContent(initial);
+    setDraft(initial);
+    setLoadError('');
+    setLoading(false);
+    setEditing(false);
+    setMdSourceMode(false);
+    setZoom(100);
+  }, [item.id]);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(content);
+    }
+  }, [content, editing]);
+
+  useEffect(() => {
     if (!item.rawUrl || !isText) return;
     const controller = new AbortController();
     setLoading(true);
@@ -135,13 +153,6 @@ export function QuickLookModal({
     idx >= 0 && idx < previewables.length - 1
       ? previewables[idx + 1]
       : undefined;
-
-  useEffect(() => {
-    setEditing(false);
-    setMdSourceMode(false);
-    setDraft(content);
-    setZoom(100);
-  }, [item.id, content]);
 
   const requestClose = useCallback(() => {
     if (saving) return;
@@ -321,7 +332,7 @@ export function QuickLookModal({
       </header>
 
       {/* Window Body */}
-      <div className="flex flex-1 min-h-0 overflow-hidden bg-[var(--surface-2)]">
+      <div className="relative flex flex-1 min-h-0 overflow-hidden bg-[var(--surface-2)]">
         {/* Main Preview Canvas */}
         <div className="flex-1 min-w-0 flex flex-col p-3 sm:p-4 overflow-hidden">
           {isMarkdown && !editing && !mdSourceMode ? (
@@ -603,9 +614,15 @@ export function QuickLookModal({
           )}
         </div>
 
-        {/* Collapsible Right File Info Panel (matches FileShelf preview-editor.png) */}
+        {/* Collapsible Right File Info Panel (slide-over on mobile, docked on sm+) */}
         {infoOpen && (
-          <aside className="hidden sm:flex w-72 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-4 gap-4 overflow-auto">
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setInfoOpen(false)}
+              className="sm:hidden absolute inset-0 z-10 bg-black/35"
+            />
+            <aside className="absolute inset-y-0 right-0 z-20 flex w-72 max-w-[85vw] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] p-4 gap-4 overflow-auto shadow-xl sm:static sm:max-w-none sm:shadow-none">
             <div className="flex items-center justify-between pb-3 border-b border-[var(--border)]">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                 <Info className="w-4 h-4 text-[var(--accent)]" /> 文件信息
@@ -669,12 +686,11 @@ export function QuickLookModal({
               <button
                 type="button"
                 onClick={() =>
-                  void navigator.clipboard
-                    .writeText(
-                      location.origin +
-                        (item.webdavUrl ??
-                          '/dav/' + item.mount + '/' + item.name),
-                    )
+                  void copyText(
+                    location.origin +
+                      (item.webdavUrl ??
+                        '/dav/' + item.mount + '/' + item.name),
+                  )
                     .then(() => onToast('已复制 WebDAV 地址'))
                     .catch(() => onToast('复制失败，请手动复制'))
                 }
@@ -683,7 +699,8 @@ export function QuickLookModal({
                 <ExternalLink className="w-3.5 h-3.5" /> 复制 WebDAV 地址
               </button>
             </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
       </div>

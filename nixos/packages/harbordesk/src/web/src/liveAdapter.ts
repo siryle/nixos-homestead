@@ -1,3 +1,4 @@
+import { request } from './api';
 import { formatBytes, formatTime } from './lib/format';
 import { resolveShareURL } from './lib/shareLinks';
 import type {
@@ -18,36 +19,19 @@ import type {
 } from './types';
 
 async function apiReq<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const text = await res.text();
-  let data: unknown = {};
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { error: text };
-    }
-  }
-  if (!res.ok) {
-    const errMsg =
-      (data as { error?: string; message?: string })?.error ||
-      (data as { message?: string })?.message ||
-      text ||
-      `HTTP ${res.status}`;
-    throw new Error(errMsg);
-  }
+  const data = await request<T>(url, init);
   if (
     url.startsWith('/api/docker/') &&
     init?.method &&
     (data as { id?: string }).id
   ) {
-    window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: { ...(data as object), id: 'container:' + (data as {id:string}).id } }));
+    window.dispatchEvent(
+      new CustomEvent('harbordesk:task', {
+        detail: { ...(data as object), id: 'container:' + (data as { id: string }).id },
+      }),
+    );
   }
-  return data as T;
+  return data;
 }
 
 // StackPier backend reports stack/container memory in MiB (bytes / 1024^2).
@@ -112,7 +96,7 @@ function mountType(kind: string): DemoMount['type'] {
 
 function emptyAutomation(): DemoAutomation {
   return {
-    hostLabel: 'debian-nas',
+    hostLabel: 'homeserver',
     backupSchedule: 'off',
     updateCheckSchedule: 'off',
     autoUpdateSchedule: 'off',
@@ -212,8 +196,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         url: resolveShareURL({ token, url: typeof s.url === 'string' ? s.url : undefined }),
       };
     });
-  } catch {
-    // non-fatal
+  } catch (e) {
+    console.warn('Failed to load shares:', e);
   }
 
   try {
@@ -227,8 +211,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
       size: formatBytes(Number(t.size ?? 0), { zero: '—' }),
       deleted: formatTime(t.deletedAt),
     }));
-  } catch {
-    // non-fatal
+  } catch (e) {
+    console.warn('Failed to load trash:', e);
   }
 
   // 2. StackPier (admin only)
@@ -331,7 +315,7 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         ? (rawSettings.autoUpdateBlacklist as string[])
         : [];
       automation = {
-        hostLabel: String(rawSettings.hostLabel ?? 'debian-nas'),
+        hostLabel: String(rawSettings.hostLabel ?? 'homeserver'),
         backupSchedule: String(rawSettings.backupSchedule ?? 'off'),
         updateCheckSchedule: String(rawSettings.updateCheckSchedule ?? 'off'),
         autoUpdateSchedule: String(rawSettings.autoUpdateSchedule ?? 'off'),
@@ -507,16 +491,28 @@ export async function runLiveAction(
     case 'file.trash': {
       const ids = (payload.ids as string[]) ?? [];
       const permanentIds = (payload.permanentIds as string[]) ?? [];
+      const failures: string[] = [];
       for (const id of ids) {
         const [mountId, ...rest] = id.split('::');
-        await apiReq('/api/files/delete', {
-          method: 'POST',
-          body: JSON.stringify({
-            mountId: Number(mountId),
-            paths: [rest.join('::')],
-            permanent: permanentIds.includes(id),
-          }),
-        });
+        const relPath = rest.join('::');
+        try {
+          await apiReq('/api/files/delete', {
+            method: 'POST',
+            body: JSON.stringify({
+              mountId: Number(mountId),
+              paths: [relPath],
+              permanent: permanentIds.includes(id),
+            }),
+          });
+        } catch (e) {
+          failures.push(`${relPath || id}：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (failures.length > 0) {
+        const okCount = ids.length - failures.length;
+        throw new Error(
+          `部分删除失败（成功 ${okCount}/${ids.length}）：${failures.join('；')}`,
+        );
       }
       return permanentIds.length ? `已删除 ${ids.length} 项（远程文件永久删除，本地文件移入回收站）` : `已将 ${ids.length} 项移入回收站`;
     }

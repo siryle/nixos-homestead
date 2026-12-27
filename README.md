@@ -11,15 +11,15 @@
 - NixOS 原生管理用户、SSH、网络、防火墙和 Samba。
 - Docker 运行容器，HarborDesk（Linux 原生主程序，内嵌 FileShelf + StackPier，配合 syshelper）作为自定义 NixOS 项目部署，并通过 StackPier 管理应用 Compose 栈。
 - 支持通过定制**离线版**安装 ISO（`nixos/installer/iso.nix`）直接安装：启动后 `tty1` 自动拉起 `homelab-install` 向导（保留 `YES` 清盘确认与交互设密码），内置项目模板、HarborDesk、预构建 `homeserver` 闭包与 `nixpkgs` 源码，支持 `--offline` 优先离线安装。
-- 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`，同时允许 `root` SSH 密码登录）。
-- 数据盘配置 udev 热插拔与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
+- 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`）。`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时允许。
+- 数据盘配置 udev 热插拔（`ACTION=="add"`）与开机自动挂载规则：后续插入 1.8T XFS 原盘时自动挂载到 `/srv/storage` 并拉起 Samba、Docker 与 HarborDesk。
 - Samba 按 `samba.shares`（默认 `data`、`media`、`public`）直接共享主盘对应目录，均要求管理员认证、SMB3 和加密，且只依赖主盘；Docker 和 HarborDesk 依赖所需数据盘挂载与 UUID 校验，缺盘时不向系统盘空目录写入。
-- HarborDesk 默认监听 `0.0.0.0:80` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口。
+- HarborDesk 默认监听 `0.0.0.0:80` 并仅在 `samba.trustedInterfaces`（实际局域网网卡）上放行管理端口；可选 `harbordesk.cookieSecure = true`（HTTPS 场景）、`harbordesk.trustedProxies`（反向代理信任列表）与 `hardware.lecooEcHwmon = true`（仅 Lecoo MINI PRO-AHP 主机构建风扇 RPM 内核模块）。
 - v1.1.9 已移除 Linky，原有 `7999` 反代、DDNS 和证书自动续期不再由 HarborDesk 提供；旧配置中的 `enableProxy` / `proxyPort` 不再生效。此前通过该端口发布的站点需使用其独立服务入口。
 
 配置以 NixOS 26.11 稳定版为基础，Nixpkgs 输入固定到具体提交。
 `nixos/flake.lock` 已在 VMware 中生成并验证，随项目保留。
-HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（v1.2.0 经典侧栏版）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。
+HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（v1.2.0 经典侧栏版）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。执行 `git config core.hooksPath .githooks` 后，`.githooks/pre-commit` 会在功能代码变更时自动递增 HarborDesk 版本号。
 
 ## 从哪里开始
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-EXPECTED_MODEL="UMISRPEYJ512MML1QWQ"
-EXPECTED_SERIAL="5CDFB805B1C0282D"
-PROTECTED_DATA_UUID="1b56c28a-d39c-4677-847d-6d77b1c22979"
+EXPECTED_MODEL="${EXPECTED_MODEL:-UMISRPEYJ512MML1QWQ}"
+EXPECTED_SERIAL="${EXPECTED_SERIAL:-5CDFB805B1C0282D}"
+PROTECTED_DATA_UUID="${PROTECTED_DATA_UUID:-1b56c28a-d39c-4677-847d-6d77b1c22979}"
 DATA_DISK_FSTYPE="xfs"
 TEMPLATE_DIR="/etc/nixos/nixos-homestead-template"
 OFFLINE_NIXPKGS_DIR="/etc/nixos/nixpkgs-offline"
@@ -217,13 +217,43 @@ trim_id() {
   printf '%s' "$1" | sed -E 's/[[:space:].]+$//' | sed -E 's/^[[:space:]]+//'
 }
 
+resolve_parent_disk() {
+  local dev="$1" cur pk base slave s typ
+  cur="$(readlink -f "$dev" 2>/dev/null || printf '%s' "$dev")"
+  for _ in 1 2 3 4 5; do
+    pk="$(lsblk -no PKNAME "$cur" 2>/dev/null | head -n1 || true)"
+    if [[ -n "$pk" ]]; then
+      cur="/dev/$pk"
+      continue
+    fi
+    base="${cur##*/}"
+    if [[ "$base" == dm-* && -d "/sys/block/$base/slaves" ]]; then
+      slave=""
+      for s in "/sys/block/$base/slaves"/*; do
+        [[ -e "$s" ]] || continue
+        slave="${s##*/}"
+        break
+      done
+      if [[ -n "$slave" ]]; then
+        cur="/dev/$slave"
+        continue
+      fi
+    fi
+    break
+  done
+  typ="$(lsblk -dnro TYPE "$cur" 2>/dev/null || true)"
+  if [[ "$typ" == "disk" ]]; then
+    printf '%s' "$cur"
+  fi
+}
+
 boot_parent_disk=""
 for mp in /iso /run/archiso /run/media; do
   src="$(findmnt -no SOURCE "$mp" 2>/dev/null || true)"
   if [[ -n "$src" && "$src" == /dev/* ]]; then
-    pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1 || true)"
-    if [[ -n "$pk" ]]; then
-      boot_parent_disk="/dev/$pk"
+    resolved="$(resolve_parent_disk "$src" || true)"
+    if [[ -n "$resolved" ]]; then
+      boot_parent_disk="$resolved"
       break
     fi
   fi
@@ -278,6 +308,7 @@ if [[ -z "$TARGET_DISK" ]]; then
   fi
 fi
 
+TARGET_DISK="$(readlink -f "$TARGET_DISK")"
 [[ -b "$TARGET_DISK" ]] || die "Target disk is not a block device: $TARGET_DISK"
 [[ "$(lsblk -dnro TYPE "$TARGET_DISK")" == "disk" ]] || die "Target must be a whole disk, not a partition: $TARGET_DISK"
 if [[ -n "$boot_parent_disk" && "$TARGET_DISK" == "$boot_parent_disk" ]]; then
@@ -387,6 +418,9 @@ if ((is_interactive)); then
   LAN_IFACE="${input_iface:-${LAN_IFACE:-enp3s0}}"
 fi
 [[ -n "$LAN_IFACE" ]] || die "Could not determine LAN interface; pass --iface"
+if ! [[ "$LAN_IFACE" =~ ^[A-Za-z0-9_.:-]{1,15}$ ]]; then
+  die "Invalid LAN interface name '$LAN_IFACE' (expected ^[A-Za-z0-9_.:-]{1,15}$)"
+fi
 
 # Detect current network values as convenient interactive defaults.
 detected_cidr="$(ip -4 -o addr show dev "$LAN_IFACE" scope global 2>/dev/null | awk '{print $4; exit}' || true)"
@@ -606,7 +640,8 @@ if ((DRY_RUN)); then
 fi
 
 if [[ -n "$CONFIRM_WIPE" ]]; then
-  [[ "$CONFIRM_WIPE" == "$TARGET_DISK" ]] || die "--confirm-wipe ($CONFIRM_WIPE) does not match target disk ($TARGET_DISK)"
+  confirm_canon="$(readlink -f "$CONFIRM_WIPE" 2>/dev/null || printf '%s' "$CONFIRM_WIPE")"
+  [[ "$confirm_canon" == "$TARGET_DISK" ]] || die "--confirm-wipe ($CONFIRM_WIPE) does not match target disk ($TARGET_DISK)"
 else
   read -r -p "ALL DATA ON $TARGET_DISK WILL BE ERASED. Type YES to continue: " confirm
   [[ "$confirm" == "YES" ]] || die "Aborted by user."
@@ -716,12 +751,24 @@ if [[ -n "$ADMIN_PASS" ]]; then
   )
   chmod 0600 /mnt/etc/homelab/samba-bootstrap.pass /mnt/etc/homelab/harbordesk-bootstrap.env
   unset ADMIN_PASS
+elif [[ -n "$CONFIRM_WIPE" ]]; then
+  echo
+  log "WARNING: No password was set for '$ADMIN_USER' (non-interactive --confirm-wipe)."
+  log "WARNING: SSH password login will NOT work until you set a password via local console"
+  log "WARNING: or configure admin.authorizedKeys in $TARGET_REPO/nixos/hosts/homeserver/settings.nix."
 fi
 
 if ((is_interactive)); then
   echo
-  log "Set password for 'root' (SSH root login is enabled when password auth is enabled):"
+  log "Set password for 'root' (for local console recovery; SSH root password login is disabled by default unless admin.allowRootPasswordLogin = true):"
   nixos-enter --root /mnt -c 'passwd root'
+fi
+
+if ((is_interactive)); then
+  log "Syncing and unmounting /mnt..."
+  sync
+  umount -R /mnt || true
+  swapoff "$part2" || true
 fi
 
 display_ip="<server-ip>"
@@ -738,3 +785,6 @@ log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk wit
 log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
 log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
 log "5. Reminder: on existing Unraid data, adjust 99:100 ownership to ${ADMIN_UID}:${ADMIN_GID} when ready."
+if ((! is_interactive)); then
+  log "6. Note: /mnt and $part2 swap were left active for inspection; run 'sync && umount -R /mnt && swapoff $part2' if not rebooting immediately."
+fi

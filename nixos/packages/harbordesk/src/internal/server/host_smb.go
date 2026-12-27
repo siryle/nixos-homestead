@@ -187,8 +187,8 @@ func (s *Server) handleHostSMB(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if len(req.Password) < 6 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "SMB 密码长度至少为 6 位"})
+		if err := syshelper.ValidateSMBPassword(req.Password); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		if s.cfg.Demo {

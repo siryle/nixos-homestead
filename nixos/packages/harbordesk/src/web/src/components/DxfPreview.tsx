@@ -38,8 +38,37 @@ export function DxfPreview({ url, name }: DxfPreviewProps) {
     void fetch(url, { signal: controller.signal, credentials: 'same-origin' })
       .then(async (res) => {
         if (!res.ok) throw new Error(`读取图纸失败（HTTP ${res.status}）`);
-        if (Number(res.headers.get('Content-Length')) > 32 * 1024 * 1024) throw new Error('图纸超过 32 MB，请下载后使用 CAD 打开');
-        return res.arrayBuffer();
+        const limit = 32 * 1024 * 1024;
+        if (Number(res.headers.get('Content-Length')) > limit) {
+          throw new Error('图纸超过 32 MB，请下载后使用 CAD 打开');
+        }
+        if (!res.body) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > limit) {
+            throw new Error('图纸超过 32 MB，请下载后使用 CAD 打开');
+          }
+          return buf;
+        }
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > limit) {
+            await reader.cancel();
+            throw new Error('图纸超过 32 MB，请下载后使用 CAD 打开');
+          }
+          chunks.push(value);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return merged.buffer;
       })
       .then((buf) => {
         if (controller.signal.aborted) return;

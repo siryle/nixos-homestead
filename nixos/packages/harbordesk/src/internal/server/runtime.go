@@ -54,6 +54,9 @@ func Run(ctx context.Context, cfg Config, embedded fs.FS) error {
 		case err = <-done:
 		}
 		cancelRequests()
+		app.managementMu.Lock()
+		app.restarting = true
+		app.managementMu.Unlock()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		if shutdownErr := httpServer.Shutdown(shutdownCtx); shutdownErr != nil {
 			slog.Error("HTTP shutdown failed", "err", shutdownErr)

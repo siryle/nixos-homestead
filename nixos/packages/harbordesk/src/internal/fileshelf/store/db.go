@@ -185,6 +185,7 @@ func (db *DB) Close() error {
 	if db.ReadSQL != nil && db.ReadSQL != db.SQL {
 		readErr = db.ReadSQL.Close()
 	}
+	_, _ = db.SQL.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	writeErr := db.SQL.Close()
 	if writeErr != nil {
 		return writeErr
@@ -267,41 +268,6 @@ CREATE TABLE IF NOT EXISTS recent_access (
 	PRIMARY KEY(user_id, mount_id, rel_path)
 );
 
-CREATE TABLE IF NOT EXISTS file_entries (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	mount_id INTEGER NOT NULL REFERENCES mounts(id) ON DELETE CASCADE,
-	rel_path TEXT NOT NULL,
-	name TEXT NOT NULL,
-	ext TEXT NOT NULL DEFAULT '',
-	kind TEXT NOT NULL DEFAULT 'file',
-	size INTEGER NOT NULL DEFAULT 0,
-	is_dir INTEGER NOT NULL DEFAULT 0,
-	mtime INTEGER NOT NULL DEFAULT 0,
-	UNIQUE(mount_id, rel_path)
-);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS file_entries_fts USING fts5(
-	name,
-	rel_path,
-	ext,
-	content='file_entries',
-	content_rowid='id',
-	tokenize='unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS file_entries_ai AFTER INSERT ON file_entries BEGIN
-	INSERT INTO file_entries_fts(rowid, name, rel_path, ext) VALUES (new.id, new.name, new.rel_path, new.ext);
-END;
-
-CREATE TRIGGER IF NOT EXISTS file_entries_ad AFTER DELETE ON file_entries BEGIN
-	INSERT INTO file_entries_fts(file_entries_fts, rowid, name, rel_path, ext) VALUES('delete', old.id, old.name, old.rel_path, old.ext);
-END;
-
-CREATE TRIGGER IF NOT EXISTS file_entries_au AFTER UPDATE ON file_entries BEGIN
-	INSERT INTO file_entries_fts(file_entries_fts, rowid, name, rel_path, ext) VALUES('delete', old.id, old.name, old.rel_path, old.ext);
-	INSERT INTO file_entries_fts(rowid, name, rel_path, ext) VALUES (new.id, new.name, new.rel_path, new.ext);
-END;
-
 CREATE INDEX IF NOT EXISTS idx_trash_items_mount_id ON trash_items(mount_id);
 CREATE INDEX IF NOT EXISTS idx_shares_user_id ON shares(user_id);
 CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id, accessed_at DESC);
@@ -313,6 +279,23 @@ CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id,
 	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'`)
 	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`)
+
+	// Drop legacy search index tables moved to disposable cache/search-index.db.
+	var legacyExists int
+	if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','trigger') AND name IN ('file_entries','file_entries_fts','file_entries_ai','file_entries_ad','file_entries_au')`).Scan(&legacyExists); err == nil && legacyExists > 0 {
+		for _, stmt := range []string{
+			`DROP TRIGGER IF EXISTS file_entries_ai`,
+			`DROP TRIGGER IF EXISTS file_entries_ad`,
+			`DROP TRIGGER IF EXISTS file_entries_au`,
+			`DROP TABLE IF EXISTS file_entries_fts`,
+			`DROP TABLE IF EXISTS file_entries`,
+		} {
+			if _, err := db.SQL.Exec(stmt); err != nil {
+				return err
+			}
+		}
+		_, _ = db.SQL.Exec(`VACUUM`)
+	}
 	return nil
 }
 

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { request } from '../api';
-import type { AuthUser, DemoMount } from '../types';
+import { avatarUrl } from '../lib/avatar';
+import type { AuthUser } from '../types';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 
 async function prepareAvatarBlob(file: File): Promise<Blob> {
@@ -33,9 +34,7 @@ async function prepareAvatarBlob(file: File): Promise<Blob> {
 export function UsersPanel({
   currentUser,
 }: {
-  admin?: boolean;
   currentUser: AuthUser | null;
-  mounts?: DemoMount[];
 }) {
   const [error, setError] = useState('');
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -124,7 +123,7 @@ export function UsersPanel({
           >
             {!avatarMissing && currentUser ? (
               <img
-                src={`/api/harbordesk/avatar?v=${avatarVer}`}
+                src={avatarUrl(avatarVer)}
                 alt={currentUser.username}
                 className="w-full h-full object-cover"
                 onError={() => setAvatarMissing(true)}

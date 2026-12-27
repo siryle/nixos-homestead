@@ -130,7 +130,7 @@ func CreateBackup(ctx context.Context, db *sql.DB, root, stacks, output string) 
 		_, err = io.CopyN(writer, contextReader{ctx, input}, info.Size())
 		return err
 	}
-	manifest := Manifest{Format: "harbordesk/workspace-v1", CreatedAt: time.Now().UTC(), DataDir: root, StacksDir: stacks, Excluded: []string{"缓存和上传分片", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"}}
+	manifest := Manifest{Format: "harbordesk/workspace-v1", CreatedAt: time.Now().UTC(), DataDir: root, StacksDir: stacks, Excluded: []string{"缓存和上传分片", "搜索索引缓存", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"}}
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	writer, err := zw.Create("manifest.json")
 	if err == nil {

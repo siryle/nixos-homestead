@@ -5,11 +5,14 @@ package syshelper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,13 +21,83 @@ import (
 )
 
 var allowedUpgradeModes = map[string]bool{
-	"pull":          true,
-	"update":        true,
-	"build":         true,
-	"pull_build":    true,
-	"pull_switch":   true,
-	"update_switch": true,
-	"switch":        true,
+	"pull":              true,
+	"update":            true,
+	"build":             true,
+	"pull_build":        true,
+	"pull_switch":       true,
+	"update_switch":     true,
+	"switch":            true,
+	"set_channel_build": true,
+	"set_channel":       true,
+}
+
+var (
+	nixpkgsURLRe    = regexp.MustCompile(`inputs\.nixpkgs\.url\s*=\s*"([^"]+)"`)
+	nixosChannelRe  = regexp.MustCompile(`^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$`)
+	commitSHARe     = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	stateVersionRe  = regexp.MustCompile(`system\.stateVersion\s*=\s*"([^"]+)"`)
+)
+
+func validateNixOSChannel(channel string) error {
+	c := strings.TrimSpace(channel)
+	if !nixosChannelRe.MatchString(c) {
+		return fmt.Errorf("不支持的 NixOS 通道名称: %q（仅允许 nixos-YY.MM 或 nixos-unstable）", c)
+	}
+	return nil
+}
+
+func parseFlakeInfo(flakeRoot, flakeAttr string) SystemFlakeInfo {
+	info := SystemFlakeInfo{Mode: "unknown"}
+	if raw, err := os.ReadFile(filepath.Join(flakeRoot, "nixos", "flake.nix")); err == nil {
+		if m := nixpkgsURLRe.FindStringSubmatch(string(raw)); len(m) == 2 {
+			info.NixpkgsURL = m[1]
+			if strings.HasPrefix(m[1], "github:NixOS/nixpkgs/") {
+				ref := strings.TrimPrefix(m[1], "github:NixOS/nixpkgs/")
+				if commitSHARe.MatchString(ref) {
+					info.Mode = "pinned"
+				} else if nixosChannelRe.MatchString(ref) {
+					info.Mode = "channel"
+					info.Channel = ref
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(flakeRoot, "nixos", "flake.lock")); err == nil {
+		var lock struct {
+			Nodes struct {
+				Nixpkgs struct {
+					Locked struct {
+						Rev          string `json:"rev"`
+						LastModified int64  `json:"lastModified"`
+					} `json:"locked"`
+				} `json:"nixpkgs"`
+			} `json:"nodes"`
+		}
+		if json.Unmarshal(raw, &lock) == nil {
+			rev := lock.Nodes.Nixpkgs.Locked.Rev
+			if len(rev) > 7 {
+				rev = rev[:7]
+			}
+			info.LockedRev = rev
+			if lock.Nodes.Nixpkgs.Locked.LastModified > 0 {
+				info.LockedDate = time.Unix(lock.Nodes.Nixpkgs.Locked.LastModified, 0).UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	candidates := []string{
+		filepath.Join(flakeRoot, "nixos", "hosts", flakeAttr, "default.nix"),
+		filepath.Join(flakeRoot, "nixos", "hosts", "homeserver", "default.nix"),
+	}
+	for _, p := range candidates {
+		if raw, err := os.ReadFile(p); err == nil {
+			if m := stateVersionRe.FindStringSubmatch(string(raw)); len(m) == 2 {
+				info.StateVersion = m[1]
+				break
+			}
+		}
+	}
+	return info
 }
 
 func (s *Service) flakeRoot() string {
@@ -102,6 +175,7 @@ func (s *Service) systemOverview(ctx context.Context) (SystemOverview, error) {
 			ov.RootUsedBytes = ov.RootTotalBytes - ov.RootFreeBytes
 		}
 	}
+	ov.Flake = parseFlakeInfo(ov.FlakeRoot, ov.FlakeAttr)
 	ov.Git = inspectGitRepo(ctx, ov.FlakeRoot)
 	gens, active := s.listSystemGenerations(ctx)
 	ov.Generations = gens
@@ -262,7 +336,12 @@ func readLogTail(path string, maxLines int) []string {
 		offset = st.Size() - maxRead
 	}
 	buf := make([]byte, st.Size()-offset)
-	if _, err := f.ReadAt(buf, offset); err != nil {
+	n, err := f.ReadAt(buf, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	buf = buf[:n]
+	if len(buf) == 0 {
 		return nil
 	}
 	raw := strings.ReplaceAll(string(buf), "\r\n", "\n")
@@ -368,10 +447,18 @@ func (s *Service) systemUpgrade(ctx context.Context, req SystemUpgradeRequest) (
 	if !allowedUpgradeModes[mode] {
 		return SystemJobState{}, fmt.Errorf("不支持的升级模式: %s", mode)
 	}
-	if strings.Contains(mode, "switch") && req.Confirm != "SWITCH" {
+	arg := ""
+	if mode == "set_channel" || mode == "set_channel_build" {
+		ch := strings.TrimSpace(req.Channel)
+		if err := validateNixOSChannel(ch); err != nil {
+			return SystemJobState{}, err
+		}
+		arg = ch
+	}
+	if (mode == "set_channel" || strings.Contains(mode, "switch")) && req.Confirm != "SWITCH" {
 		return SystemJobState{}, fmt.Errorf("切换系统配置需要显式确认 SWITCH")
 	}
-	return s.startSystemJob(ctx, mode, "")
+	return s.startSystemJob(ctx, mode, arg)
 }
 
 func (s *Service) systemRollback(ctx context.Context, req SystemRollbackRequest) (SystemJobState, error) {

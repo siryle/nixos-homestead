@@ -460,6 +460,15 @@ type SystemPowerState struct {
 	RemainingSec  int    `json:"remainingSec,omitempty"`
 }
 
+type SystemFlakeInfo struct {
+	NixpkgsURL   string `json:"nixpkgsUrl,omitempty"`
+	Mode         string `json:"mode,omitempty"` // channel | pinned | unknown
+	Channel      string `json:"channel,omitempty"`
+	LockedRev    string `json:"lockedRev,omitempty"`
+	LockedDate   string `json:"lockedDate,omitempty"`
+	StateVersion string `json:"stateVersion,omitempty"`
+}
+
 type SystemOverview struct {
 	Hostname        string             `json:"hostname"`
 	NixOSVersion    string             `json:"nixosVersion,omitempty"`
@@ -471,6 +480,7 @@ type SystemOverview struct {
 	RootFreeBytes   uint64             `json:"rootFreeBytes"`
 	FlakeRoot       string             `json:"flakeRoot"`
 	FlakeAttr       string             `json:"flakeAttr"`
+	Flake           SystemFlakeInfo    `json:"flake"`
 	Git             SystemGitInfo      `json:"git"`
 	Generations     []SystemGeneration `json:"generations"`
 	Job             SystemJobState     `json:"job"`
@@ -482,7 +492,8 @@ type SystemOverview struct {
 }
 
 type SystemUpgradeRequest struct {
-	Mode    string `json:"mode"` // pull | update | build | pull_build | pull_switch | update_switch | switch
+	Mode    string `json:"mode"` // pull | update | build | pull_build | pull_switch | update_switch | switch | set_channel_build | set_channel
+	Channel string `json:"channel,omitempty"`
 	Confirm string `json:"confirm,omitempty"`
 }
 

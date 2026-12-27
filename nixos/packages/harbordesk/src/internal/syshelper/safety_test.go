@@ -399,3 +399,69 @@ func TestDefaultPasswdProgramPortable(t *testing.T) {
 		t.Fatalf("expected %q, got %q", fakePasswd, got)
 	}
 }
+
+func TestValidateSMBPassword(t *testing.T) {
+	for _, ok := range []string{"secret1", "P@ssw0rd!2026", strings.Repeat("a", 256)} {
+		if err := ValidateSMBPassword(ok); err != nil {
+			t.Errorf("expected valid SMB password len=%d, got %v", len(ok), err)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"12345",
+		"goodpass\n",
+		"goodpass\r\n",
+		"good\x00pass",
+		strings.Repeat("a", 257),
+	} {
+		if err := ValidateSMBPassword(bad); err == nil {
+			t.Errorf("expected SMB password %q rejected", bad)
+		}
+	}
+}
+
+func TestSymlinkBypassRejected(t *testing.T) {
+	orig := evalPathSymlinks
+	t.Cleanup(func() { evalPathSymlinks = orig })
+	evalPathSymlinks = func(p string) (string, error) {
+		switch p {
+		case "/srv/storage/escape":
+			return "/etc", nil
+		case "/srv/storage/docker-link":
+			return "/srv/data-ssd/docker", nil
+		case "/srv/pools/link-etc":
+			return "/etc/evil", nil
+		case "/srv/pools/link-storage":
+			return "/srv/storage/data", nil
+		case "/srv/pools/branch-link":
+			return "/srv/data-ssd/docker", nil
+		case "/srv/pools/nested-link":
+			return "/srv/pools/merged", nil
+		default:
+			if strings.HasPrefix(p, "/srv/storage/escape/") {
+				return "", os.ErrNotExist
+			}
+			return p, nil
+		}
+	}
+
+	// Non-existent child under a symlinked parent pointing to /etc must be rejected.
+	if err := ValidateSharePath("/srv/storage/escape/shadow"); err == nil {
+		t.Fatal("expected symlinked share path child pointing to /etc rejected")
+	}
+	if err := ValidateSharePath("/srv/storage/docker-link"); err == nil {
+		t.Fatal("expected symlinked share path pointing to docker dir rejected")
+	}
+	if err := ValidateMountPoint("/srv/pools/link-etc"); err == nil {
+		t.Fatal("expected symlinked mount point pointing to /etc rejected")
+	}
+	if err := ValidateMountPoint("/srv/pools/link-storage"); err == nil {
+		t.Fatal("expected symlinked mount point pointing to /srv/storage rejected")
+	}
+	if _, err := ValidateMergerFSBranches([]string{"/srv/pools/ok1", "/srv/pools/branch-link"}, "/srv/pools/merged"); err == nil {
+		t.Fatal("expected symlinked mergerfs branch pointing to docker dir rejected")
+	}
+	if _, err := ValidateMergerFSBranches([]string{"/srv/pools/ok1", "/srv/pools/nested-link"}, "/srv/pools/merged"); err == nil {
+		t.Fatal("expected symlinked mergerfs branch aliasing mountPoint rejected")
+	}
+}

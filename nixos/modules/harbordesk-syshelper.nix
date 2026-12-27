@@ -1,19 +1,21 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  cfg = host.harbordesk;
-  adminName = host.admin.name;
+  homestead = config.homestead;
+  cfg = homestead.harbordesk;
+  adminName = homestead.admin.name;
+  storageMount = homestead.storage.mountPoint;
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
-  dataPath = "${host.storage.mountPoint}/appdata/harbordesk";
+  dataPath = "${storageMount}/appdata/harbordesk";
   stateDir = "${dataPath}/syshelper";
   socketDir = "/run/harbordesk-syshelper";
   socketPath = "${socketDir}/helper.sock";
   flakeRoot = "/etc/nixos/nixos-homestead";
-  flakeAttr = cfg.flakeAttr or "homeserver";
-  ssd = host.ssdData or { enable = false; mountPoint = "/srv/data-ssd"; };
+  flakeAttr = cfg.flakeAttr;
+  ssd = homestead.ssdData;
 
   protectPaths = lib.concatStringsSep "," (
-    [ dataPath ] ++ lib.optional (host.storage.enable && ssd.enable) "${ssd.mountPoint}/docker"
+    [ dataPath ] ++ lib.optional (homestead.storage.enable && ssd.enable) "${ssd.mountPoint}/docker"
   );
 
   # Fixed allowlisted wrapper executed inside a detached transient systemd unit
@@ -32,6 +34,7 @@ let
       nvd
       openssh
       systemd
+      util-linux
     ];
     text = ''
       set -uo pipefail
@@ -42,6 +45,8 @@ let
       STATE_DIR="''${HARBORDESK_STATE_DIR:-${stateDir}}"
       FLAKE_ROOT="''${HARBORDESK_FLAKE_ROOT:-${flakeRoot}}"
       FLAKE_ATTR="''${HARBORDESK_FLAKE_ATTR:-${flakeAttr}}"
+      STORAGE_MP="${storageMount}"
+      ADMIN_USER="${adminName}"
       STATE_FILE="$STATE_DIR/nixos-job.json"
       LOG_FILE="$STATE_DIR/nixos-job.log"
       STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -90,10 +95,54 @@ let
         mv "$tmp" "$STATE_FILE"
       }
 
+      should_emit_alert() {
+        case "$MODE" in
+          update|update_switch|pull_switch|switch|set_channel|set_channel_build|rollback|switch-gen)
+            return 0
+            ;;
+          *)
+            return 1
+            ;;
+        esac
+      }
+
+      emit_alert() {
+        local severity="$1" title="$2" body="$3"
+        if ! should_emit_alert; then
+          return 0
+        fi
+        if ! mountpoint -q -- "$STORAGE_MP"; then
+          return 0
+        fi
+        if [ ! -d "$STORAGE_MP/appdata/harbordesk" ]; then
+          return 0
+        fi
+        local queue_dir="$STORAGE_MP/appdata/harbordesk/runtime/alert-queue"
+        if [ ! -d "$queue_dir" ]; then
+          install -d -m 0770 -o "$ADMIN_USER" -g "$ADMIN_USER" -- "$queue_dir" || return 0
+        fi
+        local at id tmp dest
+        at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        id="nixos-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+        tmp="$queue_dir/.$id.json.tmp"
+        dest="$queue_dir/$id.json"
+        jq -n \
+          --arg event "nixosUpgrade" \
+          --arg severity "$severity" \
+          --arg title "$title" \
+          --arg body "$body" \
+          --arg at "$at" \
+          '{event: $event, severity: $severity, title: $title, body: $body, at: $at}' > "$tmp" || return 0
+        chmod 0640 "$tmp" || true
+        chown "$ADMIN_USER:$ADMIN_USER" "$tmp" 2>/dev/null || true
+        mv "$tmp" "$dest" || rm -f "$tmp"
+      }
+
       fail() {
         local code="''${1:-1}" msg="''${2:-操作失败}"
         echo "[ERROR] $msg"
         write_state "error" "$CURRENT_STAGE" "$msg" "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        emit_alert "critical" "NixOS $MODE failed ($CURRENT_STAGE)" "$msg"
         exit "$code"
       }
 
@@ -119,8 +168,38 @@ let
         CURRENT_STAGE="update"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== nix flake update ($FLAKE_ROOT/nixos) ==="
+        local lock_file="$FLAKE_ROOT/nixos/flake.lock"
+        local lock_bak=""
+        local lock_owner=""
+        local lock_mode=""
+        local before_hash=""
+        local after_hash=""
+        if [ -f "$lock_file" ]; then
+          lock_owner="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
+          lock_mode="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
+          before_hash="$(sha256sum "$lock_file" | awk '{print $1}')"
+          lock_bak="$(mktemp)"
+          cp -p "$lock_file" "$lock_bak"
+        fi
         if ! nix --extra-experimental-features 'nix-command flakes' flake update --flake "path:$FLAKE_ROOT/nixos"; then
-          fail 1 "nix flake update 失败"
+          if [ -n "$lock_bak" ] && [ -f "$lock_bak" ]; then
+            cp -p "$lock_bak" "$lock_file"
+            [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
+            [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+            rm -f "$lock_bak"
+          fi
+          fail 1 "nix flake update 失败（已恢复原 flake.lock）"
+        fi
+        if [ -f "$lock_file" ]; then
+          [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
+          [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+          after_hash="$(sha256sum "$lock_file" | awk '{print $1}')"
+        fi
+        [ -n "$lock_bak" ] && rm -f "$lock_bak"
+        if [ -n "$before_hash" ] && [ "$before_hash" = "$after_hash" ] && [ -f "$FLAKE_ROOT/nixos/flake.nix" ]; then
+          if grep -qE 'inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS/nixpkgs/[0-9a-fA-F]{40}"' "$FLAKE_ROOT/nixos/flake.nix"; then
+            echo "[NOTE] nixos/flake.nix 已将 nixpkgs 固定到具体 commit SHA，flake.lock 未发生变化；如需升级系统或内核，请先在 Git 中更新 commit SHA。"
+          fi
         fi
       }
 
@@ -141,6 +220,102 @@ let
           cat "$STATE_DIR/nixos-last-diff.txt"
           DIFF_SUMMARY="$(head -n 60 "$STATE_DIR/nixos-last-diff.txt")"
         fi
+      }
+
+      run_set_channel() {
+        local target_channel="$1"
+        local do_switch="$2"
+        if ! [[ "$target_channel" =~ ^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$ ]]; then
+          fail 1 "不支持的 NixOS 通道名称: $target_channel"
+        fi
+        local flake_file="$FLAKE_ROOT/nixos/flake.nix"
+        local lock_file="$FLAKE_ROOT/nixos/flake.lock"
+        if [ ! -f "$flake_file" ]; then
+          fail 1 "未找到 $flake_file"
+        fi
+        if ! grep -qE 'inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS/nixpkgs/[^"]+"' "$flake_file"; then
+          fail 1 "未能在 flake.nix 中识别 inputs.nixpkgs.url（仅支持 github:NixOS/nixpkgs/...）"
+        fi
+
+        CURRENT_STAGE="update"
+        write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== Switching NixOS nixpkgs input to github:NixOS/nixpkgs/$target_channel ==="
+
+        local flake_bak lock_bak flake_owner flake_mode lock_owner lock_mode
+        flake_owner="$(stat -c '%u:%g' "$flake_file" 2>/dev/null || true)"
+        flake_mode="$(stat -c '%a' "$flake_file" 2>/dev/null || true)"
+        flake_bak="$(mktemp)"
+        cp -p "$flake_file" "$flake_bak"
+        lock_bak=""
+        lock_owner=""
+        lock_mode=""
+        if [ -f "$lock_file" ]; then
+          lock_owner="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
+          lock_mode="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
+          lock_bak="$(mktemp)"
+          cp -p "$lock_file" "$lock_bak"
+        fi
+
+        restore_flake_files() {
+          cp -p "$flake_bak" "$flake_file"
+          [ -n "$flake_owner" ] && chown "$flake_owner" "$flake_file" 2>/dev/null || true
+          [ -n "$flake_mode" ] && chmod "$flake_mode" "$flake_file" 2>/dev/null || true
+          if [ -n "$lock_bak" ] && [ -f "$lock_bak" ]; then
+            cp -p "$lock_bak" "$lock_file"
+            [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
+            [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+          fi
+          rm -f "$flake_bak" "$lock_bak"
+        }
+
+        sed -i -E "s|(inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*\")github:NixOS/nixpkgs/[^\"]+(\")|\1github:NixOS/nixpkgs/''${target_channel}\2|" "$flake_file"
+        [ -n "$flake_owner" ] && chown "$flake_owner" "$flake_file" 2>/dev/null || true
+        [ -n "$flake_mode" ] && chmod "$flake_mode" "$flake_file" 2>/dev/null || true
+
+        if ! nix --extra-experimental-features 'nix-command flakes' flake update --flake "path:$FLAKE_ROOT/nixos"; then
+          restore_flake_files
+          fail 1 "更新通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
+        fi
+        if [ -f "$lock_file" ]; then
+          [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
+          [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+        fi
+
+        CURRENT_STAGE="build"
+        write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== nixos-rebuild build for channel $target_channel ==="
+        local build_out
+        if ! build_out="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:$FLAKE_ROOT/nixos#nixosConfigurations.$FLAKE_ATTR.config.system.build.toplevel")"; then
+          restore_flake_files
+          fail 1 "通道 $target_channel 预构建或测试校验失败（已恢复原 flake.nix 和 flake.lock）"
+        fi
+        RESULT_PATH="$(printf '%s\n' "$build_out" | tail -n1)"
+        echo "Built: $RESULT_PATH"
+
+        CURRENT_STAGE="diff"
+        write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== nvd diff /run/current-system $RESULT_PATH ==="
+        if nvd diff /run/current-system "$RESULT_PATH" > "$STATE_DIR/nixos-last-diff.txt" 2>&1; then
+          cat "$STATE_DIR/nixos-last-diff.txt"
+          DIFF_SUMMARY="$(head -n 60 "$STATE_DIR/nixos-last-diff.txt")"
+        fi
+
+        if [ "$do_switch" = "1" ]; then
+          CURRENT_STAGE="switch"
+          write_state "running" "$CURRENT_STAGE" "" "" ""
+          echo "=== nixos-rebuild switch for channel $target_channel ==="
+          if ! nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
+            restore_flake_files
+            fail 1 "切换至通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
+          fi
+          RESULT_PATH="$(readlink -f /run/current-system)"
+        else
+          # Preview-only build succeeded; restore original flake files so workspace stays clean.
+          restore_flake_files
+          echo "[NOTE] 仅预构建预览完成；原 flake.nix 和 flake.lock 已保持不变。确认无误后可执行切换。"
+          return 0
+        fi
+        rm -f "$flake_bak" "$lock_bak"
       }
 
       run_switch() {
@@ -180,6 +355,12 @@ let
         switch)
           run_build
           run_switch
+          ;;
+        set_channel_build)
+          run_set_channel "$ARG" "0"
+          ;;
+        set_channel)
+          run_set_channel "$ARG" "1"
           ;;
         rollback)
           CURRENT_STAGE="rollback"
@@ -229,10 +410,11 @@ let
 
       echo "=== completed ($MODE) ==="
       write_state "success" "done" "" "0" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      emit_alert "info" "NixOS $MODE completed" "Action $MODE completed successfully (result: ''${RESULT_PATH:-n/a})."
     '';
   };
 in
-lib.mkIf (host.storage.enable && cfg.enable) {
+lib.mkIf (homestead.storage.enable && cfg.enable) {
   environment.systemPackages = with pkgs; [
     smartmontools
     gptfdisk
@@ -241,12 +423,11 @@ lib.mkIf (host.storage.enable && cfg.enable) {
     nvd
   ];
 
-  # Persistent root-owned state inside appdata so it backs up with HarborDesk data
-  # while staying unmodifiable by the non-root HarborDesk service user.
+  # Only create top-level mount staging directories here. Do NOT create
+  # ${stateDir} via tmpfiles because it lives on /srv/storage and would write
+  # into the root filesystem before srv-storage.mount completes; syshelper
+  # creates its state subdirectories after homelab-storage-ready.service starts.
   systemd.tmpfiles.rules = [
-    "d ${stateDir} 0750 root root -"
-    "d ${stateDir}/samba 0750 root root -"
-    "d ${stateDir}/network-backup 0700 root root -"
     "d /srv/pools 0755 root root -"
     "d /mnt 0755 root root -"
   ];
@@ -278,6 +459,10 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       git
     ];
 
+    environment = {
+      HARBORDESK_ALLOWED_UIDS = "0,${toString homestead.admin.uid}";
+    };
+
     serviceConfig = {
       Type = "simple";
       User = "root";
@@ -301,14 +486,19 @@ lib.mkIf (host.storage.enable && cfg.enable) {
       ProtectHome = true;
       ProtectHostname = true;
       ProtectClock = true;
+      ProtectKernelModules = true;
       ProtectKernelLogs = true;
+      ProtectControlGroups = true;
       LockPersonality = true;
       RestrictRealtime = true;
       RestrictSUIDSGID = true;
+      SystemCallArchitectures = "native";
       ProtectSystem = "strict";
+      # homestead.storage.mountPoint is required so smb_linux.go can create and chown
+      # new SMB share directories under /srv/storage/<share>.
       ReadWritePaths = [
         stateDir
-        host.storage.mountPoint
+        storageMount
         "-/srv/pools"
         "-/mnt"
         "-/etc/NetworkManager/system-connections"
@@ -325,7 +515,7 @@ lib.mkIf (host.storage.enable && cfg.enable) {
     wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
     requires = [ "homelab-storage-ready.service" ];
     after = [ "local-fs.target" "systemd-udev-settle.service" "homelab-storage-ready.service" ];
-    before = [ "samba-smbd.service" "harbordesk.service" ];
+    before = [ "samba-smbd.service" "docker.service" "harbordesk.service" ];
     bindsTo = [ "homelab-storage-ready.service" ];
 
     path = with pkgs; [

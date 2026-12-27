@@ -1,6 +1,7 @@
 { config, lib, pkgs, ... }:
 
 let
+  enabled = config.homestead.hardware.lecooEcHwmon;
   kernel = config.boot.kernelPackages.kernel;
 
   lecooEcHwmon = pkgs.stdenv.mkDerivation {
@@ -34,7 +35,7 @@ let
     };
   };
 in
-{
+lib.mkIf enabled {
   boot.extraModulePackages = [ lecooEcHwmon ];
   # DMI modalias auto-loads lecoo_ec_hwmon only on Lecoo MINI PRO-AHP hosts.
   # On non-matching hardware (e.g. validation VMs), init returns -ENODEV.

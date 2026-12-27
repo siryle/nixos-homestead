@@ -2,7 +2,6 @@ package index
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -26,13 +25,45 @@ type scannedEntry struct {
 }
 
 type Indexer struct {
-	db      *store.DB
-	storage *storage.Manager
-	scan    chan struct{}
+	db       *store.DB
+	searchDB *SearchDB
+	storage  *storage.Manager
+	scan     chan struct{}
 }
 
 func New(db *store.DB, st *storage.Manager) *Indexer {
-	return &Indexer{db: db, storage: st, scan: make(chan struct{}, 1)}
+	sdb, _ := OpenSearchDB(":memory:")
+	return NewWithSearchDB(db, sdb, st)
+}
+
+func NewWithSearchDB(db *store.DB, searchDB *SearchDB, st *storage.Manager) *Indexer {
+	if searchDB == nil {
+		searchDB, _ = OpenSearchDB(":memory:")
+	}
+	return &Indexer{db: db, searchDB: searchDB, storage: st, scan: make(chan struct{}, 1)}
+}
+
+func (idx *Indexer) SearchDB() *SearchDB {
+	return idx.searchDB
+}
+
+func (idx *Indexer) Close() error {
+	if idx == nil || idx.searchDB == nil {
+		return nil
+	}
+	return idx.searchDB.Close()
+}
+
+func shouldSkipIndexedDir(name string) bool {
+	if strings.EqualFold(name, fsops.TrashDirName) || strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "node_modules", "__pycache__":
+		return true
+	default:
+		return false
+	}
 }
 
 func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total int64)) error {
@@ -40,9 +71,11 @@ func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total in
 	if err != nil {
 		return err
 	}
+	activeIDs := make(map[int64]bool, len(mounts))
 	var count int64
 	var failures []error
 	for _, m := range mounts {
+		activeIDs[m.ID] = true
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -58,10 +91,37 @@ func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total in
 			failures = append(failures, fmt.Errorf("%s: %w", m.Name, err))
 		}
 	}
+	idx.pruneOrphanMounts(ctx, activeIDs)
+	idx.searchDB.Optimize()
 	if progress != nil {
 		progress(count, count)
 	}
 	return errors.Join(failures...)
+}
+
+func (idx *Indexer) pruneOrphanMounts(ctx context.Context, activeIDs map[int64]bool) {
+	rows, err := idx.searchDB.Reader().QueryContext(ctx, `SELECT DISTINCT mount_id FROM file_entries`)
+	if err != nil {
+		return
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr == nil && !activeIDs[id] {
+			stale = append(stale, id)
+		}
+	}
+	_ = rows.Close()
+	for _, id := range stale {
+		idx.DeleteMount(id)
+	}
+}
+
+func (idx *Indexer) DeleteMount(mountID int64) {
+	if idx == nil || idx.searchDB == nil || mountID <= 0 {
+		return
+	}
+	_, _ = idx.searchDB.SQL.Exec(`DELETE FROM file_entries WHERE mount_id = ?`, mountID)
 }
 
 // ReindexMount scans the target mount completely OUTSIDE any SQLite connection
@@ -83,20 +143,21 @@ func (idx *Indexer) ReindexMount(ctx context.Context, m *store.Mount, onBatch fu
 		return ctx.Err()
 	}
 
-	tx, err := idx.db.SQL.BeginTx(ctx, nil)
+	// Skip cleanly if mount was removed while scanning
+	curMount, err := idx.db.GetMountByID(m.ID)
+	if err != nil {
+		return err
+	}
+	if curMount == nil {
+		idx.DeleteMount(m.ID)
+		return nil
+	}
+
+	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-
-	// Skip cleanly if mount was removed while scanning
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM mounts WHERE id = ?`, m.ID).Scan(&exists); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
 
 	// Incremental diff sync: load existing metadata, only insert/update changed rows and delete missing ones.
 	type existingRow struct {
@@ -275,7 +336,7 @@ func (idx *Indexer) scanMount(ctx context.Context, m *store.Mount, onBatch func(
 				return nil
 			}
 			name := d.Name()
-			if strings.EqualFold(name, fsops.TrashDirName) || strings.HasPrefix(name, ".") {
+			if shouldSkipIndexedDir(name) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -323,7 +384,7 @@ func (idx *Indexer) UpsertMeta(mountID int64, relPath, name string, isDir bool, 
 	if isDir {
 		d = 1
 	}
-	_, _ = idx.db.SQL.Exec(`
+	_, _ = idx.searchDB.SQL.Exec(`
 		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
@@ -359,7 +420,7 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 			return nil
 		}
 		name := d.Name()
-		if p != full && (strings.EqualFold(name, fsops.TrashDirName) || strings.HasPrefix(name, ".")) {
+		if p != full && shouldSkipIndexedDir(name) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -396,7 +457,7 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 	if len(entries) == 0 {
 		return nil
 	}
-	tx, err := idx.db.SQL.BeginTx(ctx, nil)
+	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -431,7 +492,7 @@ func (idx *Indexer) DeleteSubtree(mountID int64, relPath string) {
 	}
 	prefix := relPath + "/"
 	upper := relPath + "0" // ASCII '0' (48) == '/' (47) + 1
-	_, _ = idx.db.SQL.Exec(
+	_, _ = idx.searchDB.SQL.Exec(
 		`DELETE FROM file_entries WHERE mount_id = ? AND (rel_path = ? OR (rel_path >= ? AND rel_path < ?))`,
 		mountID, relPath, prefix, upper,
 	)
@@ -495,7 +556,7 @@ func (idx *Indexer) Search(ctx context.Context, query, kind string, mountID int6
 		sqlStr += " ORDER BY e.is_dir DESC, e.mtime DESC, e.id DESC LIMIT ?"
 		args = append(args, batchSize)
 
-		rows, err := idx.db.Reader().QueryContext(ctx, sqlStr, args...)
+		rows, err := idx.searchDB.Reader().QueryContext(ctx, sqlStr, args...)
 		if err != nil {
 			return nil, err
 		}

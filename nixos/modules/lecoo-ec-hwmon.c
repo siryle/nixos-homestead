@@ -49,26 +49,29 @@ static umode_t lecoo_ec_is_visible(const void *data,
 static int lecoo_ec_read_fan(u8 msb_reg, u8 lsb_reg, long *val)
 {
 	u8 hi1 = 0, lo = 0, hi2 = 0;
-	int ret;
+	int ret, attempt;
+	long rpm;
 
-	ret = ec_read(msb_reg, &hi1);
-	if (ret)
-		return ret;
-	ret = ec_read(lsb_reg, &lo);
-	if (ret)
-		return ret;
-	ret = ec_read(msb_reg, &hi2);
-	if (ret)
-		return ret;
-	if (hi1 != hi2) {
+	for (attempt = 0; attempt < 3; attempt++) {
+		ret = ec_read(msb_reg, &hi1);
+		if (ret)
+			return ret;
 		ret = ec_read(lsb_reg, &lo);
 		if (ret)
 			return ret;
-		hi1 = hi2;
+		ret = ec_read(msb_reg, &hi2);
+		if (ret)
+			return ret;
+		if (hi1 == hi2) {
+			rpm = ((long)hi1 << 8) | (long)lo;
+			if (rpm == 0xFFFF)
+				return -ENODATA;
+			*val = rpm;
+			return 0;
+		}
 	}
 
-	*val = ((long)hi1 << 8) | (long)lo;
-	return 0;
+	return -EAGAIN;
 }
 
 static int lecoo_ec_read(struct device *dev, enum hwmon_sensor_types type,

@@ -97,7 +97,7 @@ func runDocker(ctx context.Context, args []string, opts RunOptions) (string, err
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = os.Environ()
+	cmd.Env = sanitizedDockerEnv(os.Environ())
 	if len(args) > 0 && args[0] == "compose" {
 		// Server listen settings must not override the project's .env interpolation.
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
@@ -147,6 +147,29 @@ func runDocker(ctx context.Context, args []string, opts RunOptions) (string, err
 		message = err.Error()
 	}
 	return "", errors.New(friendlyDockerErrorMessage(message))
+}
+
+func sanitizedDockerEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT",
+			"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_BUILDKIT", "COMPOSE_DOCKER_CLI_BUILD",
+			"TMPDIR", "TEMP", "TMP", "TZ", "LANG", "USER", "LOGNAME",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+			"HOST", "PORT":
+			out = append(out, entry)
+		default:
+			if strings.HasPrefix(k, "LC_") || strings.HasPrefix(k, "XDG_") {
+				out = append(out, entry)
+			}
+		}
+	}
+	return out
 }
 
 func withEnvOverride(environ []string, key, value string) []string {

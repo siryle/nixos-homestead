@@ -24,52 +24,36 @@ let
 
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
 
+  # Exclude host-specific production config from the generic ISO template.
+  templateSrc =
+    let
+      root = toString projectSrc;
+    in
+    builtins.path {
+      name = "nixos-homestead-template";
+      path = root;
+      filter = path: _type:
+        let
+          rel = lib.removePrefix (root + "/") path;
+        in
+        rel != "hosts/homeserver-prod" && !(lib.hasPrefix "hosts/homeserver-prod/" rel);
+    };
+
   # Reference homeserver system closure baked into the ISO so nixos-install works offline.
-  refHost = {
-    hostName = "homeserver";
-    timeZone = "Asia/Shanghai";
-    admin = {
-      name = "admin";
-      uid = 1000;
-      gid = 1000;
-      allowPasswordAuth = true;
-      authorizedKeys = [ ];
-    };
-    network = {
-      mode = "dhcp";
-      interface = null;
-      address = null;
-      prefixLength = null;
-      gateway = null;
-      dns = [ ];
-    };
+  baseHost = import ../hosts/homeserver/settings.nix;
+  refHost = lib.recursiveUpdate baseHost {
     storage = {
       enable = true;
       uuid = "1b56c28a-d39c-4677-847d-6d77b1c22979";
       fsType = "xfs";
-      mountPoint = "/srv/storage";
     };
     ssdData = {
       enable = true;
       uuid = "00000000-0000-4000-8000-000000000000";
       fsType = "xfs";
-      mountPoint = "/srv/data-ssd";
     };
     samba = {
-      enable = true;
       trustedInterfaces = [ "eth0" ];
-      shares = {
-        data = "data";
-        media = "media";
-        public = "public";
-      };
-    };
-    harbordesk = {
-      enable = true;
-      host = "0.0.0.0";
-      port = 80;
-      openFirewall = true;
-      enableFFmpeg = true;
     };
   };
 
@@ -89,6 +73,7 @@ let
     specialArgs = { host = refHost; };
     modules = [
       refHardware
+      ../modules/options.nix
       ../modules/base.nix
       ../modules/net-fallback.nix
       ../modules/storage.nix
@@ -97,6 +82,7 @@ let
       ../modules/harbordesk.nix
       ../modules/harbordesk-syshelper.nix
       ../modules/lecoo-ec-hwmon.nix
+      ../modules/maintenance.nix
     ];
   };
 in
@@ -120,7 +106,7 @@ in
   };
 
   environment.etc = {
-    "nixos/nixos-homestead-template".source = projectSrc;
+    "nixos/nixos-homestead-template".source = templateSrc;
     "nixos/nixpkgs-offline".source = nixpkgs;
     "nixos/nixpkgs-offline-path".text = "${nixpkgs}\n";
   };

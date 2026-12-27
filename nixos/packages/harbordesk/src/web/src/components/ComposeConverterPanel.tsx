@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Copy, Download, Plus } from 'lucide-react';
 import { dockerRunToCompose } from '../dockerRun';
+import { copyText } from '../lib/clipboard';
 import { buttonClass } from './ManagementUI';
 
 export function ComposeConverterPanel({
@@ -51,8 +52,7 @@ export function ComposeConverterPanel({
           disabled={!result.yaml}
           className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
           onClick={() =>
-            void navigator.clipboard
-              .writeText(result.yaml)
+            void copyText(result.yaml)
               .then(() => setMessage('已复制配置'))
               .catch(() => setMessage('复制失败，请手动复制'))
           }

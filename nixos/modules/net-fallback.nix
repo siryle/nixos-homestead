@@ -1,30 +1,24 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  net = host.network or {
-    mode = "dhcp";
-    interface = null;
-    address = null;
-    prefixLength = null;
-    gateway = null;
-    dns = [ ];
-  };
-  netMode = net.mode or "dhcp";
+  cfg = config.homestead;
+  net = cfg.network;
+  netMode = net.mode;
   isStaticNet = netMode == "static";
-  dnsList = net.dns or [ ];
+  dnsList = net.dns;
   dnsCsv = lib.concatStringsSep "," dnsList;
 
-  sambaEnabled = host.storage.enable && host.samba.enable;
-  trustedInterfaces = host.samba.trustedInterfaces or [ ];
+  sambaEnabled = cfg.storage.enable && cfg.samba.enable;
+  trustedInterfaces = cfg.samba.trustedInterfaces;
   configuredIfaces = lib.unique (
-    (lib.optional (isStaticNet && (net.interface or null) != null && net.interface != "") net.interface)
+    (lib.optional (isStaticNet && net.interface != null && net.interface != "") net.interface)
     ++ trustedInterfaces
   );
 
   fallbackPorts =
     lib.optionals sambaEnabled [ 445 ]
-    ++ lib.optionals (host.storage.enable && host.harbordesk.enable && (host.harbordesk.openFirewall or false)) (
-      [ host.harbordesk.port ]
+    ++ lib.optionals (cfg.storage.enable && cfg.harbordesk.enable && cfg.harbordesk.openFirewall) (
+      [ cfg.harbordesk.port ]
     );
 
   fwExtraScript = ''
@@ -74,6 +68,19 @@ let
       }
 
       clear_fallback_state() {
+        if [ -r "$ACTIVE_FILE" ]; then
+          local prev_iface port
+          IFS= read -r prev_iface < "$ACTIVE_FILE" || prev_iface=""
+          case "$prev_iface" in
+            ""|*[!A-Za-z0-9_.:-]*) ;;
+            *)
+              for port in "''${FALLBACK_PORTS[@]}"; do
+                iptables -w -D nixos-fw -i "$prev_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null || true
+                ip6tables -w -D nixos-fw -i "$prev_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null || true
+              done
+              ;;
+          esac
+        fi
         rm -f "$ACTIVE_FILE" "$SMB_CFG"
         if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$NM_CON"; then
           nmcli connection delete "$NM_CON" >/dev/null 2>&1 || true
@@ -188,7 +195,7 @@ let
       fi
 
       if [ "$SAMBA_ENABLED" -eq 1 ] && [ -r /etc/samba/smb.conf ]; then
-        sed -E "s|^interfaces[[:space:]]*=.*$|interfaces=lo ''${fallback_iface}|" /etc/samba/smb.conf > "$SMB_CFG.tmp"
+        sed -E "s|^[[:space:]]*interfaces[[:space:]]*=.*$|interfaces=lo ''${fallback_iface}|" /etc/samba/smb.conf > "$SMB_CFG.tmp"
         chmod 0644 "$SMB_CFG.tmp"
         mv "$SMB_CFG.tmp" "$SMB_CFG"
         log "Prepared fallback Samba config at $SMB_CFG for 'lo $fallback_iface'."
@@ -218,7 +225,7 @@ lib.mkIf (configuredIfaces != [ ]) {
     wantedBy = [ "multi-user.target" ];
     after = [ "NetworkManager.service" "firewall.service" ];
     wants = [ "NetworkManager.service" ];
-    before = [ "samba-smbd.service" ];
+    before = [ "samba-smbd.service" "harbordesk.service" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

@@ -7,6 +7,7 @@ import {
   Search,
   Settings2,
   TerminalSquare,
+  Zap,
 } from 'lucide-react';
 import { request } from '../api';
 import { mapLiveFile } from '../liveAdapter';
@@ -19,7 +20,7 @@ import { buttonClass, fieldClass } from './ManagementUI';
 
 export interface CommandItem {
   id: string;
-  group: 'window' | 'app' | 'stack' | 'container' | 'script' | 'settings' | 'file';
+  group: 'action' | 'window' | 'app' | 'stack' | 'container' | 'script' | 'settings' | 'file';
   title: string;
   subtitle: string;
   keywords?: string;
@@ -27,6 +28,7 @@ export interface CommandItem {
   file?: DemoFile;
   stackName?: string;
   settingsTab?: string;
+  actionId?: string;
 }
 
 const SETTINGS_SECTIONS: Array<{ tab: string; title: string; subtitle: string; keywords: string }> = [
@@ -48,6 +50,7 @@ export function filterCommandItems(items: CommandItem[], rawQuery: string): Comm
 }
 
 const GROUP_LABEL: Record<CommandItem['group'], string> = {
+  action: '快捷操作',
   window: '已打开窗口',
   app: '应用',
   stack: '应用栈',
@@ -64,11 +67,14 @@ export function FileSearchModal({
   openWindows = [],
   stacks = [],
   containers = [],
+  commands = [],
+  initialMode = 'all',
   onClose,
   onNavigate,
   onOpenApp,
   onOpenSettingsTab,
   onFocusWindow,
+  onRunCommand,
   onAction,
   onToast,
   onOpenStackEditor,
@@ -80,11 +86,14 @@ export function FileSearchModal({
   openWindows?: DesktopWinState[];
   stacks?: DemoStack[];
   containers?: LiveContainer[];
+  commands?: CommandItem[];
+  initialMode?: 'files' | 'all';
   onClose: () => void;
   onNavigate: (mount: string, path: string) => void;
   onOpenApp?: (page: PageId) => void;
   onOpenSettingsTab?: (tab: string) => void;
   onFocusWindow?: (page: PageId) => void;
+  onRunCommand?: (cmd: CommandItem) => void;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (message: string) => void;
   onOpenStackEditor: (name: string, compose?: string) => void;
@@ -163,8 +172,17 @@ export function FileSearchModal({
 
   const localItems = useMemo<CommandItem[]>(() => {
     const out: CommandItem[] = [];
+    const seen = new Set<string>();
+    const push = (item: CommandItem) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      out.push(item);
+    };
+    for (const cmd of commands) {
+      push(cmd);
+    }
     for (const w of openWindows) {
-      out.push({
+      push({
         id: `win:${w.id}`,
         group: 'window',
         title: w.title,
@@ -173,7 +191,7 @@ export function FileSearchModal({
       });
     }
     for (const app of visibleAppsFor(isAdmin, isDemo)) {
-      out.push({
+      push({
         id: `app:${app.id}`,
         group: 'app',
         title: app.name,
@@ -184,7 +202,7 @@ export function FileSearchModal({
     }
     for (const sec of SETTINGS_SECTIONS) {
       if (!isAdmin && sec.tab === 'resources') continue;
-      out.push({
+      push({
         id: `settings:${sec.tab}`,
         group: 'settings',
         title: sec.title,
@@ -194,8 +212,24 @@ export function FileSearchModal({
       });
     }
     if (isAdmin) {
+      push({
+        id: 'settings:notifications',
+        group: 'settings',
+        title: '通知与告警',
+        subtitle: '控制面板 · Webhook / ntfy / Telegram / SMTP',
+        keywords: 'notifications alerts webhook ntfy telegram smtp 通知 告警',
+        settingsTab: 'notifications',
+      });
+      push({
+        id: 'settings:updates',
+        group: 'settings',
+        title: '系统更新',
+        subtitle: '控制面板 · NixOS 构建、切换与回滚',
+        keywords: 'update upgrade rollback nixos 系统更新 回滚',
+        settingsTab: 'updates',
+      });
       for (const st of stacks) {
-        out.push({
+        push({
           id: `stack:${st.name}`,
           group: 'stack',
           title: st.name,
@@ -205,7 +239,7 @@ export function FileSearchModal({
         });
       }
       for (const c of containers) {
-        out.push({
+        push({
           id: `container:${c.id}`,
           group: 'container',
           title: c.name,
@@ -215,7 +249,7 @@ export function FileSearchModal({
         });
       }
       for (const sc of scripts) {
-        out.push({
+        push({
           id: `script:${sc.id}`,
           group: 'script',
           title: sc.name,
@@ -226,28 +260,40 @@ export function FileSearchModal({
       }
     }
     return out;
-  }, [openWindows, isAdmin, isDemo, stacks, containers, scripts]);
+  }, [commands, openWindows, isAdmin, isDemo, stacks, containers, scripts]);
 
-  const combinedItems = useMemo<CommandItem[]>(() => {
-    const matchedLocal =
-      kind === 'all' && mount === '0' ? filterCommandItems(localItems, query) : [];
-    const fileItems: CommandItem[] = files.map((f) => ({
+  const { commandItems, fileItems, combinedItems } = useMemo(() => {
+    const q = query.trim();
+    const showLocal =
+      kind === 'all' &&
+      mount === '0' &&
+      (initialMode === 'all' || Boolean(q));
+    const matchedLocal = showLocal ? filterCommandItems(localItems, query) : [];
+    const nextFileItems: CommandItem[] = files.map((f) => ({
       id: `file:${f.id}`,
       group: 'file',
       title: f.name,
       subtitle: `${mounts.find((m) => m.id === f.mount)?.name ?? f.mount} · /${f.relPath}`,
       file: f,
     }));
-    const q = query.trim();
-    const limitedLocal = q ? matchedLocal.slice(0, 24) : matchedLocal.slice(0, 14);
-    return [...limitedLocal, ...fileItems];
-  }, [localItems, files, query, kind, mount, mounts]);
+    const limitedLocal = q ? matchedLocal.slice(0, 24) : matchedLocal.slice(0, 18);
+    return {
+      commandItems: limitedLocal,
+      fileItems: nextFileItems,
+      combinedItems: [...limitedLocal, ...nextFileItems],
+    };
+  }, [localItems, files, query, kind, mount, mounts, initialMode]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query, kind, mount, combinedItems.length]);
 
   const executeItem = (item: CommandItem) => {
+    if (item.group === 'action') {
+      onRunCommand?.(item);
+      onClose();
+      return;
+    }
     if (item.group === 'file' && item.file) {
       if (item.file.kind === 'dir') {
         onNavigate(item.file.mount, item.file.relPath ?? '');
@@ -287,6 +333,7 @@ export function FileSearchModal({
       );
     }
     const cls = 'w-4 h-4 text-[var(--accent)] shrink-0';
+    if (item.group === 'action') return <Zap className={cls} />;
     if (item.group === 'stack') return <Layers className={cls} />;
     if (item.group === 'container') return <Box className={cls} />;
     if (item.group === 'script') return <TerminalSquare className={cls} />;
@@ -375,46 +422,61 @@ export function FileSearchModal({
           )}
 
           <div ref={listRef} role="listbox" aria-label="命令与搜索结果" className="max-h-[50vh] overflow-auto divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+            {commandItems.length > 0 && (
+              <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--fg-3)] bg-[var(--surface-2)]/65">
+                快捷操作与导航
+              </div>
+            )}
             {combinedItems.map((item, idx) => {
               const selected = idx === activeIdx;
+              const showFileHeader =
+                fileItems.length > 0 &&
+                commandItems.length > 0 &&
+                idx === commandItems.length;
               return (
-                <div
-                  key={item.id}
-                  role="option"
-                  aria-selected={selected}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  className={`p-2.5 flex items-center gap-2.5 transition-colors ${
-                    selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--hover)]/60'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    className="flex items-center gap-2.5 text-left mr-auto min-w-0 flex-1 cursor-pointer"
-                    onClick={() => executeItem(item)}
-                  >
-                    {renderIcon(item)}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <strong className="truncate">{item.title}</strong>
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--fg-3)] shrink-0">
-                          {GROUP_LABEL[item.group]}
-                        </span>
-                      </div>
-                      <p className="text-[var(--fg-2)] truncate m-0 mt-0.5">{item.subtitle}</p>
+                <div key={item.id}>
+                  {showFileHeader && (
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--fg-3)] bg-[var(--surface-2)]/65 border-b border-[var(--border)]">
+                      文件搜索结果
                     </div>
-                  </button>
-                  {item.group === 'file' && item.file && (
+                  )}
+                  <div
+                    role="option"
+                    aria-selected={selected}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    className={`p-2.5 flex items-center gap-2.5 transition-colors ${
+                      selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--hover)]/60'
+                    }`}
+                  >
                     <button
                       type="button"
-                      className={buttonClass}
-                      onClick={() => {
-                        onNavigate(item.file!.mount, item.file!.folder);
-                        onClose();
-                      }}
+                      className="flex items-center gap-2.5 text-left mr-auto min-w-0 flex-1 cursor-pointer"
+                      onClick={() => executeItem(item)}
                     >
-                      所在目录
+                      {renderIcon(item)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <strong className="truncate">{item.title}</strong>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--fg-3)] shrink-0">
+                            {GROUP_LABEL[item.group]}
+                          </span>
+                        </div>
+                        <p className="text-[var(--fg-2)] truncate m-0 mt-0.5">{item.subtitle}</p>
+                      </div>
                     </button>
-                  )}
+                    {item.group === 'file' && item.file && (
+                      <button
+                        type="button"
+                        className={buttonClass}
+                        onClick={() => {
+                          onNavigate(item.file!.mount, item.file!.folder);
+                          onClose();
+                        }}
+                      >
+                        所在目录
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

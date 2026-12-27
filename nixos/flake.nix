@@ -1,8 +1,9 @@
 {
   description = "NixOS Homestead - declarative home server";
 
-  # NixOS 26.11 stable; the verified input is recorded in flake.lock.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/1fbe61b5b2777efca71359c92e61e1a638760997";
+  # Track the NixOS 26.11 stable channel; exact verified commit is pinned in flake.lock.
+  # Updating flake.lock pulls minor/security/component updates; switch branch for major upgrades.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs = { self, nixpkgs, ... }:
     let

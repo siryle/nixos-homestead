@@ -19,14 +19,21 @@ func (s *Server) initManagement() error {
 		return err
 	}
 	s.managementDoc = doc
+	var savedPort int
 	data, err := doc.Load()
-	if err == nil && !s.cfg.HTTPPortOverride {
-		settings, err := workspace.DecodeManagement(data)
-		if err != nil {
-			return err
+	if err == nil {
+		settings, decErr := workspace.DecodeManagement(data)
+		if decErr != nil {
+			if !s.cfg.HTTPPortOverride {
+				return decErr
+			}
+		} else {
+			savedPort = settings.HTTPPort
+			if !s.cfg.HTTPPortOverride {
+				s.cfg.Port = strconv.Itoa(settings.HTTPPort)
+			}
 		}
-		s.cfg.Port = strconv.Itoa(settings.HTTPPort)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	port, err := strconv.Atoi(s.cfg.Port)
@@ -36,8 +43,12 @@ func (s *Server) initManagement() error {
 	if err := workspace.ValidateHTTPPort(port); err != nil {
 		return err
 	}
-	s.managementPort = port
-	data, _ = json.Marshal(workspace.ManagementSettings{HTTPPort: port, RunningPort: port})
+	persistedPort := port
+	if s.cfg.HTTPPortOverride && savedPort != 0 {
+		persistedPort = savedPort
+	}
+	s.managementPort = persistedPort
+	data, _ = json.Marshal(workspace.ManagementSettings{HTTPPort: persistedPort, RunningPort: port})
 	return doc.Save(data)
 }
 

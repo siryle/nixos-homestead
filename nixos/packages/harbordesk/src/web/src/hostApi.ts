@@ -528,6 +528,15 @@ export interface HostSystemPowerState {
   remainingSec?: number;
 }
 
+export interface HostSystemFlakeInfo {
+  nixpkgsUrl?: string;
+  mode?: 'channel' | 'pinned' | 'unknown';
+  channel?: string;
+  lockedRev?: string;
+  lockedDate?: string;
+  stateVersion?: string;
+}
+
 export interface HostSystemOverview {
   hostname: string;
   nixosVersion?: string;
@@ -539,6 +548,7 @@ export interface HostSystemOverview {
   rootFreeBytes: number;
   flakeRoot: string;
   flakeAttr: string;
+  flake?: HostSystemFlakeInfo;
   git: HostSystemGitInfo;
   generations: HostSystemGeneration[];
   job: HostSystemJobState;
@@ -565,7 +575,9 @@ export type HostUpgradeMode =
   | 'pull_build'
   | 'pull_switch'
   | 'update_switch'
-  | 'switch';
+  | 'switch'
+  | 'set_channel_build'
+  | 'set_channel';
 
 export function fetchSystemOverview(): Promise<HostSystemOverview> {
   return request('/api/host/system/overview');
@@ -578,10 +590,11 @@ export function fetchSystemJob(): Promise<HostSystemJobState> {
 export function startSystemUpgrade(
   mode: HostUpgradeMode,
   confirm?: string,
+  channel?: string,
 ): Promise<HostSystemJobState> {
   return request('/api/host/system/upgrade', {
     method: 'POST',
-    body: JSON.stringify({ mode, confirm }),
+    body: JSON.stringify({ mode, confirm, ...(channel ? { channel } : {}) }),
   });
 }
 

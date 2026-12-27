@@ -176,7 +176,12 @@ chown -R root:root /etc/nixos/nixos-homestead
 
 ### Q2：若其他机器仍沿用模板 `nixos/hosts/homeserver/settings.nix` 并标记 `skip-worktree`
 
-`10.10.10.10` 已迁至独立的 `nixos/hosts/homeserver-prod/`，正常情况下不再遇到此冲突。如果其他机器沿用模板并设了 `skip-worktree`，当上游改动模板时可按如下步骤人工合并：
+`10.10.10.10` 已迁至独立的 `nixos/hosts/homeserver-prod/`，正常情况下不再遇到此冲突。
+
+> **⚠️ 警告：不推荐使用 `skip-worktree`**
+> 对 `nixos/hosts/homeserver/settings.nix` 设置 `skip-worktree` 会导致上游新增或修改字段时 `git pull` 冲突或静默漏配，建议像 `homeserver-prod` 一样为每台主机创建独立目录 `nixos/hosts/<hostname>/` 并设置 `harbordesk.flakeAttr`。
+
+如果其他机器暂时沿用模板并设了 `skip-worktree`，当上游改动模板时可按如下步骤人工合并：
 
 ```bash
 cd /etc/nixos/nixos-homestead

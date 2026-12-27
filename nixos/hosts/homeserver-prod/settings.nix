@@ -56,4 +56,8 @@
     enableFFmpeg = true;
     flakeAttr = "homeserver-prod";
   };
+
+  hardware = {
+    lecooEcHwmon = true;
+  };
 }

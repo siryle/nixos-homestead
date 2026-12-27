@@ -37,6 +37,16 @@ import {
 import { ImagesPanel } from './ImagesPanel';
 import { Modal } from './Modal';
 import { NetworksPanel, VolumesPanel } from './ResourcesPanels';
+import { StackCard } from './stacks/StackCard';
+import { StackStatusBadge } from './stacks/StackStatusBadge';
+import {
+  filterStacks,
+  getStackImageLine,
+  loadStackViewMode,
+  saveStackViewMode,
+  type StackFilter,
+  type StackViewMode,
+} from './stacks/stacksHelpers';
 
 const StackEditorModal = lazy(() =>
   import('./StackEditorModal').then((m) => ({
@@ -49,8 +59,6 @@ const ComposeConverterPanel = lazy(() =>
     default: m.ComposeConverterPanel,
   })),
 );
-
-const STACK_VIEW_MODE_KEY = 'harbordesk-stack-view-mode';
 
 interface StacksViewProps {
   live?: boolean;
@@ -93,25 +101,11 @@ export function StacksView({
     | 'updates'
     | 'converter'
   >('stacks');
-  const [filter, setFilter] = useState<
-    'all' | 'running' | 'stopped' | 'inactive'
-  >('all');
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
-    try {
-      return window.localStorage.getItem(STACK_VIEW_MODE_KEY) === 'grid'
-        ? 'grid'
-        : 'list';
-    } catch {
-      return 'list';
-    }
-  });
+  const [filter, setFilter] = useState<StackFilter>('all');
+  const [viewMode, setViewMode] = useState<StackViewMode>(loadStackViewMode);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STACK_VIEW_MODE_KEY, viewMode);
-    } catch {
-      // A storage restriction must not prevent switching views.
-    }
+    saveStackViewMode(viewMode);
   }, [viewMode]);
 
   const [editorModal, setEditorModal] = useState<{
@@ -408,33 +402,11 @@ export function StacksView({
     setTtyInput('');
   }
 
-  const filtered =
-    filter === 'all'
-      ? stacks
-      : stacks.filter(
-          (s) =>
-            s.status === filter ||
-            (filter === 'running' && s.status === 'partial'),
-        );
+  const filtered = filterStacks(stacks, filter);
   const runningCount = stacks.filter((s) => s.status === 'running').length;
 
   function statusBadge(st: DemoStack['status']) {
-    if (st === 'partial')
-      return <span className="text-xs text-[var(--warning)]">部分运行</span>;
-    if (st === 'running') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />{' '}
-          运行中
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
-        <span className="w-1.5 h-1.5 rounded-full bg-[var(--fg-3)]" />
-        {st === 'stopped' ? '已停止' : '非活动'}
-      </span>
-    );
+    return <StackStatusBadge status={st} />;
   }
 
   const sidebarItems = [
@@ -604,29 +576,7 @@ export function StacksView({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {filtered.map((s) => (
-                <div
-                  key={s.name}
-                  className="rounded-xl border border-[var(--border)] p-4 bg-[var(--surface)] space-y-3 hover:border-[var(--selected-border)] transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-semibold text-sm truncate">
-                          {s.name}
-                        </div>
-                        <div className="text-xs text-[var(--fg-2)] truncate">
-                          {s.desc}
-                        </div>
-                      </div>
-                    </div>
-                    {statusBadge(s.status)}
-                  </div>
-                  <div className="text-xs font-mono-num text-[var(--fg-2)]">
-                    {s.services} 服务 · {s.cpu} / {s.mem}
-                  </div>
-                  {renderStackActions(s)}
-                </div>
+                <StackCard key={s.name} stack={s} actions={renderStackActions(s)} />
               ))}
             </div>
           ))}
@@ -674,9 +624,7 @@ export function StacksView({
                   const menuOpen = openMenuName === s.name;
                   const iconBtnCls =
                     'w-[29px] h-[29px] rounded-[7px] border border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-[var(--fg)] grid place-items-center disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors';
-                  const imageLine =
-                    s.composeYaml.match(/image:\s*(\S+)/)?.[1] ??
-                    `${s.name}:latest`;
+                  const imageLine = getStackImageLine(s);
 
                   return (
                     <tr

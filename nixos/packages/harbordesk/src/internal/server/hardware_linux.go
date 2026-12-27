@@ -75,7 +75,8 @@ func collectHardware(ctx context.Context) HardwareInfo {
 	smartctl := findSmartctl()
 	if smartctl != "" {
 		// Overall budget + bounded parallelism so slow smartctl calls cannot stall callers.
-		budgetCtx, cancelBudget := context.WithTimeout(ctx, 4*time.Second)
+		// Derive from context.Background() so the first caller disconnecting never poisons the shared cache.
+		budgetCtx, cancelBudget := context.WithTimeout(context.Background(), 4*time.Second)
 		const maxSmartWorkers = 4
 		sem := make(chan struct{}, maxSmartWorkers)
 		var wg sync.WaitGroup

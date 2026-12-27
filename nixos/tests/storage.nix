@@ -4,10 +4,14 @@ pkgs.testers.runNixOSTest {
   name = "homelab-storage-dependencies";
 
   nodes.machine = { pkgs, ... }: {
-    imports = [ ../modules/storage.nix ];
+    imports = [
+      ../modules/options.nix
+      ../modules/storage.nix
+    ];
     _module.args.host.storage = {
       enable = true;
-      uuid = "11111111-2222-4333-8444-555555555555";
+      # Uppercase hex verifies storage.nix normalizes UUIDs to lowercase.
+      uuid = "11111111-2222-4333-8444-55555555555A";
       fsType = "ext4";
       mountPoint = "/srv/storage";
     };
@@ -46,9 +50,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop srv-storage.mount")
 
     with subtest("a matching data filesystem permits writes"):
-        machine.succeed("mkfs.ext4 -F -U 11111111-2222-4333-8444-555555555555 /dev/vdb")
+        machine.succeed("mkfs.ext4 -F -U 11111111-2222-4333-8444-55555555555a /dev/vdb")
         machine.succeed("udevadm settle")
-        machine.wait_until_succeeds("test -e /dev/disk/by-uuid/11111111-2222-4333-8444-555555555555")
+        machine.wait_until_succeeds("test -e /dev/disk/by-uuid/11111111-2222-4333-8444-55555555555a")
         machine.succeed("systemctl reset-failed")
         machine.succeed("systemctl start storage-writer.service")
         machine.succeed("grep -qx test-data /srv/storage/probe")

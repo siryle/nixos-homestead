@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+var (
+	sysClassNetDir      = "/sys/class/net"
+	fallbackSMBConfPath = FallbackSMBConf
+)
+
 func (s *Service) managedSMBPath() string {
 	return filepath.Join(s.cfg.StateDir, ManagedSMBConfRel)
 }
@@ -24,13 +29,34 @@ func (s *Service) managedSMBBakPath() string {
 	return filepath.Join(s.cfg.StateDir, ManagedSMBBakRel)
 }
 
+// smbInterfacesExist mirrors homelab-resolve-smb-config: return true only if
+// every non-loopback interface listed in smb.conf exists under sysClassNetDir.
+func smbInterfacesExist(content string) bool {
+	cfg := ParseSMBConf(content)
+	for _, raw := range cfg.Global.Interfaces {
+		iface := strings.TrimSpace(raw)
+		if iface == "" || iface == "lo" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(sysClassNetDir, iface)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) activeSMBConfPath() (string, bool) {
 	managed := s.managedSMBPath()
-	if st, err := os.Stat(managed); err == nil && !st.IsDir() {
-		return managed, true
+	if data, err := os.ReadFile(managed); err == nil {
+		if smbInterfacesExist(string(data)) {
+			return managed, true
+		}
 	}
-	if st, err := os.Stat(FallbackSMBConf); err == nil && !st.IsDir() {
-		return FallbackSMBConf, false
+	if st, err := os.Stat(fallbackSMBConfPath); err == nil && !st.IsDir() {
+		if f, err := os.Open(fallbackSMBConfPath); err == nil {
+			_ = f.Close()
+			return fallbackSMBConfPath, false
+		}
 	}
 	return StaticSMBConf, false
 }
@@ -322,8 +348,8 @@ func (s *Service) smbSaveUser(ctx context.Context, req SMBUserRequest) (map[stri
 	if err := ValidateSMBUsername(req.Username); err != nil {
 		return nil, err
 	}
-	if len(req.Password) < 6 {
-		return nil, fmt.Errorf("SMB 密码长度至少为 6 位")
+	if err := ValidateSMBPassword(req.Password); err != nil {
+		return nil, err
 	}
 	cfgPath, _ := s.activeSMBConfPath()
 	bin := findTool("smbpasswd")

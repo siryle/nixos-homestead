@@ -77,7 +77,6 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
     setPlatform(next);
     if (next === 'github') setServer('ghcr.io');
     else if (next === 'dockerhub') setServer('docker.io');
-    else if (next === 'gitea') setServer('git.home.example.com');
     else setServer('');
     setError('');
   }
@@ -393,7 +392,11 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                   value={activeServer}
                   readOnly={platform === 'github' || platform === 'dockerhub'}
                   onChange={(e) => setServer(e.target.value)}
-                  placeholder="registry.example.com"
+                  placeholder={
+                    platform === 'gitea'
+                      ? 'git.home.example.com'
+                      : 'registry.example.com'
+                  }
                   className={`${fieldClass} h-9 font-mono-num read-only:opacity-75`}
                 />
               </label>

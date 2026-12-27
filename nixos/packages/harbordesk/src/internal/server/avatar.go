@@ -177,6 +177,11 @@ func (s *Server) workspaceAvatar(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		selfID := strconv.FormatInt(user.ID, 10)
+		if targetID != selfID && user.Role != "admin" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "无权查看其他用户头像"})
+			return
+		}
 		s.avatars.mu.Lock()
 		entry, exists := s.avatars.items[targetID]
 		s.avatars.mu.Unlock()

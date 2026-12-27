@@ -29,8 +29,8 @@ func LoadWorkspace(root, mounts, autoScan string) (*Config, error) {
 		return nil, err
 	}
 	return &Config{
-		ConfigDir: dir, CacheDir: cacheDir, UploadTmpDir: uploadDir,
-		DBPath: filepath.Join(absRoot, "harbordesk.db"), Secret: secret,
+		ConfigDir: dir, CacheDir: cacheDir, SearchIndexDBPath: filepath.Join(absRoot, "cache", "search-index.db"),
+		UploadTmpDir: uploadDir, DBPath: filepath.Join(absRoot, "harbordesk.db"), Secret: secret,
 		Mounts: parseMounts(mounts), AutoScanMnt: autoScan,
 	}, nil
 }

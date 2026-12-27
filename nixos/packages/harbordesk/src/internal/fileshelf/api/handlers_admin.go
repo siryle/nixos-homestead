@@ -50,7 +50,7 @@ type mountPayload struct {
 
 func (s *Server) handleAdminCreateMount(w http.ResponseWriter, r *http.Request) {
 	var req mountPayload
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req mountPayload
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -263,6 +263,9 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.Storage.InvalidateMount(id)
+	if s.Indexer != nil {
+		s.Indexer.DeleteMount(id)
+	}
 	if m.Kind == store.MountKind115 {
 		if cookie := m.Parse115Config().Cookie; cookie != "" {
 			s.Storage.Pan115.InvalidateCache(cookie)
@@ -280,6 +283,9 @@ func (s *Server) handleAdminDeleteMount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.Storage.InvalidateMount(id)
+	if s.Indexer != nil {
+		s.Indexer.DeleteMount(id)
+	}
 	if existing != nil && existing.Kind == store.MountKind115 {
 		if cookie := existing.Parse115Config().Cookie; cookie != "" {
 			s.Storage.Pan115.InvalidateCache(cookie)
@@ -314,7 +320,7 @@ func (s *Server) handleAdmin115QRStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientType string `json:"clientType"`
 	}
-	_ = readJSON(r, &req)
+	_ = readJSON(w, r, &req)
 	sess, err := s.Storage.Pan115QR.Start(r.Context(), req.ClientType)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -324,6 +330,7 @@ func (s *Server) handleAdmin115QRStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdmin115QRStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	sessionID := chi.URLParam(r, "sessionId")
 	status, cookie, err := s.Storage.Pan115QR.Poll(r.Context(), sessionID)
 	if err != nil {
@@ -344,7 +351,7 @@ func (s *Server) handleAdmin115Verify(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Cookie string `json:"cookie"`
 	}
-	if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.Cookie) == "" {
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Cookie) == "" {
 		writeError(w, http.StatusBadRequest, "请提供 115 Cookie")
 		return
 	}
@@ -361,7 +368,7 @@ func (s *Server) handleAdmin115Dirs(w http.ResponseWriter, r *http.Request) {
 		Cookie string `json:"cookie"`
 		CID    string `json:"cid"`
 	}
-	if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.Cookie) == "" {
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Cookie) == "" {
 		writeError(w, http.StatusBadRequest, "缺少 115 Cookie")
 		return
 	}
@@ -389,7 +396,7 @@ func (s *Server) handleAdminSMBTest(w http.ResponseWriter, r *http.Request) {
 		store.MountConfigSMB
 		MountID int64 `json:"mountId"`
 	}
-	if err := readJSON(r, &input); err != nil {
+	if err := readJSON(w, r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -438,7 +445,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -469,7 +476,7 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := readJSON(r, &req); err != nil || len(req.Password) < 6 {
+	if err := readJSON(w, r, &req); err != nil || len(req.Password) < 6 {
 		writeError(w, http.StatusBadRequest, "新密码至少 6 位")
 		return
 	}
@@ -514,7 +521,7 @@ func (s *Server) handleAdminSetPermission(w http.ResponseWriter, r *http.Request
 		SubPath string `json:"subPath"`
 		Level   string `json:"level"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}

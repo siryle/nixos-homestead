@@ -70,7 +70,10 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
       .then((data) => {
         if (controller.signal.aborted) return;
         setDoc(data);
-        if (data.pages.length === 0 && data.thumbnailDataUrl) {
+        const hasSafeThumb =
+          typeof data.thumbnailDataUrl === 'string' &&
+          data.thumbnailDataUrl.startsWith('data:image/');
+        if (data.pages.length === 0 && hasSafeThumb) {
           setMode('thumb');
         } else {
           setMode('vector');
@@ -102,6 +105,10 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
     );
   }
 
+  const safeThumbnailUrl =
+    doc.thumbnailDataUrl && doc.thumbnailDataUrl.startsWith('data:image/')
+      ? doc.thumbnailDataUrl
+      : undefined;
   const activePage = doc.pages[pageIdx] ?? doc.pages[0];
 
   const resetView = () => {
@@ -138,7 +145,7 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {doc.thumbnailDataUrl && doc.pages.length > 0 && (
+          {safeThumbnailUrl && doc.pages.length > 0 && (
             <button
               type="button"
               onClick={() => setMode((m) => (m === 'vector' ? 'thumb' : 'vector'))}
@@ -213,9 +220,9 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           }}
         >
-          {mode === 'thumb' && doc.thumbnailDataUrl ? (
+          {mode === 'thumb' && safeThumbnailUrl ? (
             <img
-              src={doc.thumbnailDataUrl}
+              src={safeThumbnailUrl}
               alt={name}
               className="max-w-[78vw] max-h-[68vh] rounded-xl border border-[var(--border)] bg-white shadow-sm object-contain"
               draggable={false}

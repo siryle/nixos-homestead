@@ -59,7 +59,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		ExpireHours   int    `json:"expireHours"` // 0 = never
 		AllowDownload *bool  `json:"allowDownload"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -253,7 +253,7 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
 		return
 	}
@@ -269,7 +269,7 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 	http.SetCookie(w, &http.Cookie{
 		Name:     shareUnlockCookie(sh.Token),
 		Value:    signed,
-		Path:     "/",
+		Path:     "/api/public/shares/" + sh.Token,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   s.Auth.CookieSecure || r.TLS != nil,

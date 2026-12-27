@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpCircle, Ban,
+import { ArrowUpCircle, Ban, BellRing,
   Check,
   HardDrive,
   LayoutGrid,
@@ -45,8 +45,9 @@ import { UsersPanel } from './UsersPanel';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { SystemUpdateView } from './SystemUpdateView';
+import { NotificationsPanel } from './NotificationsPanel';
 
-type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'updates';
+type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'notifications' | 'updates';
 
 interface SettingsViewProps {
   live?: boolean;
@@ -112,6 +113,16 @@ function formatDiskCapacity(bytes?: number | null): string {
   return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
+function serializeAutomation(a: DemoAutomation): string {
+  return JSON.stringify({
+    hostLabel: a.hostLabel ?? '',
+    backupSchedule: a.backupSchedule ?? 'off',
+    updateCheckSchedule: a.updateCheckSchedule ?? 'off',
+    autoUpdateSchedule: a.autoUpdateSchedule ?? 'off',
+    blacklist: a.blacklist ?? [],
+  });
+}
+
 function StatusCell({label,children}:{label:string;children:ReactNode}) {
   return <div className="settings-status-cell"><div className="text-[11px] text-[var(--fg-3)]">{label}</div><div className="settings-status-value">{children}</div></div>;
 }
@@ -154,6 +165,7 @@ export function SettingsView({
       initialTab === 'appearance' ||
       (initialTab === 'resources' && isAdmin) ||
       (initialTab === 'system' && live) ||
+      (initialTab === 'notifications' && isAdmin) ||
       (initialTab === 'updates' && isAdmin)
     ) {
       setTab(initialTab);
@@ -185,18 +197,37 @@ export function SettingsView({
   }
 
   const savedAutomation = useRef(automation);
+  const [savingAutomation, setSavingAutomation] = useState(false);
   useEffect(() => {
+    const prevSaved = savedAutomation.current;
     savedAutomation.current = automation;
-    setAutoDraft(automation);
+    const prevKey = serializeAutomation(prevSaved);
+    const nextKey = serializeAutomation(automation);
+    if (prevKey === nextKey) return;
+    setAutoDraft((draft) =>
+      serializeAutomation(draft) === prevKey ? automation : draft,
+    );
   }, [automation]);
   async function saveAutomation(scope: 'images' | 'backup' = 'images') {
-    const next = {...savedAutomation.current, ...(scope === 'backup'
-      ? {backupSchedule:autoDraft.backupSchedule}
-      : {updateCheckSchedule:autoDraft.updateCheckSchedule,autoUpdateSchedule:autoDraft.autoUpdateSchedule,blacklist:autoDraft.blacklist})};
+    if (savingAutomation) return;
+    const patch =
+      scope === 'backup'
+        ? { backupSchedule: autoDraft.backupSchedule }
+        : {
+            updateCheckSchedule: autoDraft.updateCheckSchedule,
+            autoUpdateSchedule: autoDraft.autoUpdateSchedule,
+            blacklist: autoDraft.blacklist,
+          };
+    const next = { ...savedAutomation.current, ...patch };
+    setSavingAutomation(true);
     try {
       await onAction('settings.automation', next);
       savedAutomation.current = next;
-    } catch { /* onAction surfaces the failure; do not mark the draft as saved. */ }
+    } catch {
+      /* onAction surfaces the failure; do not mark the draft as saved. */
+    } finally {
+      setSavingAutomation(false);
+    }
   }
 
   const tabs: readonly (readonly [SettingsTab, string, typeof Settings2])[] = [
@@ -205,6 +236,9 @@ export function SettingsView({
     ['resources', '存储与容器', HardDrive],
     ...(live
       ? ([['system', isAdmin ? '账户与备份' : '我的账户', ShieldCheck]] as const)
+      : []),
+    ...(isAdmin
+      ? ([['notifications', '通知与告警', BellRing]] as const)
       : []),
     ...(isAdmin
       ? ([['updates', '系统更新', ArrowUpCircle]] as const)
@@ -819,10 +853,11 @@ export function SettingsView({
                   </span>
                   <button
                     type="button"
+                    disabled={savingAutomation}
                     onClick={() => void saveAutomation()}
-                    className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
                   >
-                    <Save className="w-3.5 h-3.5" /> 保存策略
+                    <Save className="w-3.5 h-3.5" /> {savingAutomation ? '保存中…' : '保存策略'}
                   </button>
                 </div>
               </section>
@@ -831,11 +866,7 @@ export function SettingsView({
           {/* Tab 3: Users & Backups */}
           {tab === 'system' && live && (
             <div className="space-y-5">
-              <UsersPanel
-                admin={isAdmin}
-                currentUser={currentUser}
-                mounts={mounts}
-              />
+              <UsersPanel currentUser={currentUser} />
               {isAdmin && (
                 <>
                   <WorkspaceBackupsPanel />
@@ -845,7 +876,7 @@ export function SettingsView({
                       <div className="flex flex-col gap-1.5 min-w-0"><span className="text-xs text-[var(--fg-2)]">备份计划</span>
                         <ScheduleField value={autoDraft.backupSchedule} onChange={value => setAutoDraft({...autoDraft,backupSchedule:value})} />
                       </div>
-                      <button type="button" className={buttonClass} onClick={() => void saveAutomation('backup')}>保存计划</button>
+                      <button type="button" disabled={savingAutomation} className={buttonClass} onClick={() => void saveAutomation('backup')}>{savingAutomation ? '保存中…' : '保存计划'}</button>
                     </div>
                     <p className="text-[11px] text-[var(--fg-3)]">上次执行：{workspace?.settings?.lastScheduledBackup || '尚未执行'}</p>
                   </section>
@@ -858,7 +889,12 @@ export function SettingsView({
             </div>
           )}
 
-          {/* Tab 4: NixOS Updates, Rollback, GC & Power */}
+          {/* Tab 4: Alert Notifications */}
+          {tab === 'notifications' && isAdmin && (
+            <NotificationsPanel onToast={onToast} />
+          )}
+
+          {/* Tab 5: NixOS Updates, Rollback, GC & Power */}
           {tab === 'updates' && isAdmin && (
             <SystemUpdateView onToast={onToast} />
           )}

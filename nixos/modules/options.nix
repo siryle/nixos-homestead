@@ -1,0 +1,567 @@
+{ host ? null, lib, ... }:
+
+let
+  inherit (lib) mkOption types;
+
+  hasHost = host != null && builtins.isAttrs host;
+  hasPath = path: hasHost && lib.hasAttrByPath path host;
+  mapHost = path:
+    lib.mkIf (hasPath path) (lib.mkDefault (lib.getAttrFromPath path host));
+
+  allowedSchema = {
+    hostName = null;
+    timeZone = null;
+    admin = [
+      "name"
+      "uid"
+      "gid"
+      "allowPasswordAuth"
+      "allowRootPasswordLogin"
+      "authorizedKeys"
+    ];
+    network = [
+      "mode"
+      "interface"
+      "address"
+      "prefixLength"
+      "gateway"
+      "dns"
+    ];
+    storage = [
+      "enable"
+      "uuid"
+      "fsType"
+      "mountPoint"
+    ];
+    ssdData = [
+      "enable"
+      "uuid"
+      "fsType"
+      "mountPoint"
+    ];
+    samba = [
+      "enable"
+      "trustedInterfaces"
+      "shares"
+    ];
+    docker = [
+      "autoAllowHostNetwork"
+    ];
+    harbordesk = [
+      "enable"
+      "host"
+      "port"
+      "openFirewall"
+      "enableFFmpeg"
+      "flakeAttr"
+      "cookieSecure"
+      "trustedProxies"
+    ];
+    hardware = [
+      "lecooEcHwmon"
+    ];
+    maintenance = {
+      gc = [
+        "enable"
+        "dates"
+        "olderThan"
+      ];
+      optimise = [
+        "enable"
+        "dates"
+      ];
+      journald = [
+        "enable"
+        "maxUse"
+        "maxFileSec"
+      ];
+      fstrim = [
+        "enable"
+        "interval"
+      ];
+      smartd = [
+        "enable"
+        "autodetect"
+        "devices"
+        "tempInfo"
+        "tempCrit"
+        "email"
+      ];
+    };
+  };
+
+  collectUnknownKeys = prefix: schema: value:
+    if !(builtins.isAttrs value) then
+      [ ]
+    else
+      let
+        allowed =
+          if builtins.isList schema then schema
+          else builtins.attrNames schema;
+        actual = builtins.attrNames value;
+        unknown = builtins.filter (k: !(builtins.elem k allowed)) actual;
+        unknownPaths = map (k: if prefix == "" then k else "${prefix}.${k}") unknown;
+        nestedUnknown =
+          if builtins.isAttrs schema then
+            lib.concatMap (k:
+              if builtins.hasAttr k value && schema.${k} != null then
+                collectUnknownKeys
+                  (if prefix == "" then k else "${prefix}.${k}")
+                  schema.${k}
+                  value.${k}
+              else
+                [ ]
+            ) (builtins.filter (k: builtins.elem k allowed) actual)
+          else
+            [ ];
+      in
+      unknownPaths ++ nestedUnknown;
+
+  unknownHostKeys =
+    if host == null then [ ]
+    else collectUnknownKeys "" allowedSchema host;
+in
+{
+  options.homestead = {
+    hostName = mkOption {
+      type = types.str;
+      default = "homeserver";
+      description = "System hostname.";
+    };
+
+    timeZone = mkOption {
+      type = types.str;
+      default = "Asia/Shanghai";
+      description = "System time zone identifier.";
+    };
+
+    admin = {
+      name = mkOption {
+        type = types.str;
+        default = "admin";
+        description = "Primary administrator username for SSH, sudo, Samba, and HarborDesk.";
+      };
+
+      uid = mkOption {
+        type = types.int;
+        default = 1000;
+        description = "UID for the primary administrator user.";
+      };
+
+      gid = mkOption {
+        type = types.int;
+        default = 1000;
+        description = "GID for the primary administrator group.";
+      };
+
+      allowPasswordAuth = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Allow SSH password authentication for normal users.";
+      };
+
+      allowRootPasswordLogin = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Allow SSH password login as root (PermitRootLogin = yes).";
+      };
+
+      authorizedKeys = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "SSH public keys authorized for the administrator user.";
+      };
+    };
+
+    network = {
+      mode = mkOption {
+        type = types.enum [ "dhcp" "static" ];
+        default = "dhcp";
+        description = "LAN IPv4 configuration mode.";
+      };
+
+      interface = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Network interface name used when network.mode is \"static\".";
+      };
+
+      address = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Static IPv4 address.";
+      };
+
+      prefixLength = mkOption {
+        type = types.nullOr types.int;
+        default = null;
+        description = "CIDR prefix length (1-32) for the static IPv4 address.";
+      };
+
+      gateway = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Default IPv4 gateway for static networking.";
+      };
+
+      dns = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "List of IPv4 DNS server addresses for static networking.";
+      };
+    };
+
+    storage = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Enable mounting and dependent services for the primary data disk.";
+      };
+
+      uuid = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Filesystem UUID of the primary data partition.";
+      };
+
+      fsType = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Filesystem type of the primary data partition (ext4, xfs, or btrfs).";
+      };
+
+      mountPoint = mkOption {
+        type = types.str;
+        default = "/srv/storage";
+        description = "Mount point under /srv for the primary data disk.";
+      };
+    };
+
+    ssdData = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Enable secondary SSD data partition for Docker data-root and HarborDesk files.";
+      };
+
+      uuid = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Filesystem UUID of the secondary SSD data partition.";
+      };
+
+      fsType = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Filesystem type of the secondary SSD data partition (ext4, xfs, or btrfs).";
+      };
+
+      mountPoint = mkOption {
+        type = types.str;
+        default = "/srv/data-ssd";
+        description = "Mount point under /srv for the secondary SSD data partition.";
+      };
+    };
+
+    samba = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Enable Samba SMB3 file sharing when primary storage is enabled.";
+      };
+
+      trustedInterfaces = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "LAN network interfaces allowed to access Samba and HarborDesk.";
+      };
+
+      shares = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Map of SMB share names to relative directories under storage.mountPoint.";
+      };
+    };
+
+    docker = {
+      autoAllowHostNetwork = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Automatically allow listening ports of Docker network_mode: host containers on trusted interfaces.";
+      };
+    };
+
+    harbordesk = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Enable the HarborDesk NAS workbench when primary storage is enabled.";
+      };
+
+      host = mkOption {
+        type = types.str;
+        default = "0.0.0.0";
+        description = "Bind address for the HarborDesk HTTP server.";
+      };
+
+      port = mkOption {
+        type = types.port;
+        default = 80;
+        description = "TCP listen port for the HarborDesk HTTP server.";
+      };
+
+      openFirewall = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Open harbordesk.port on samba.trustedInterfaces in the NixOS firewall.";
+      };
+
+      enableFFmpeg = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Include ffmpeg in HarborDesk's PATH for video thumbnail extraction.";
+      };
+
+      flakeAttr = mkOption {
+        type = types.str;
+        default = "homeserver";
+        description = "Flake nixosConfigurations attribute name used by harbordesk-syshelper.";
+      };
+
+      cookieSecure = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Set the Secure flag on HarborDesk session cookies (enable when serving over HTTPS).";
+      };
+
+      trustedProxies = mkOption {
+        type = types.str;
+        default = "";
+        description = "Comma-separated trusted reverse proxy IPs/CIDRs passed via HARBORDESK_TRUSTED_PROXIES.";
+      };
+    };
+
+    hardware = {
+      lecooEcHwmon = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Build and install the out-of-tree lecoo_ec_hwmon fan RPM driver.";
+      };
+    };
+
+    maintenance = {
+      gc = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable automatic Nix garbage collection.";
+        };
+
+        dates = mkOption {
+          type = types.str;
+          default = "weekly";
+          description = "Systemd calendar schedule for automatic Nix garbage collection.";
+        };
+
+        olderThan = mkOption {
+          type = types.str;
+          default = "30d";
+          description = "Delete Nix store paths and generations older than this duration.";
+        };
+      };
+
+      optimise = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable automatic Nix store hard-link deduplication.";
+        };
+
+        dates = mkOption {
+          type = types.str;
+          default = "weekly";
+          description = "Systemd calendar schedule for automatic Nix store optimisation.";
+        };
+      };
+
+      journald = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Apply journald retention limits.";
+        };
+
+        maxUse = mkOption {
+          type = types.str;
+          default = "1G";
+          description = "Maximum disk space journald may use (SystemMaxUse).";
+        };
+
+        maxFileSec = mkOption {
+          type = types.str;
+          default = "1month";
+          description = "Maximum time to store entries in a single journal file (MaxFileSec).";
+        };
+      };
+
+      fstrim = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable periodic SSD TRIM via fstrim.timer.";
+        };
+
+        interval = mkOption {
+          type = types.str;
+          default = "weekly";
+          description = "Systemd calendar interval for fstrim.timer.";
+        };
+      };
+
+      smartd = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Enable smartd disk health monitoring.";
+        };
+
+        autodetect = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Automatically detect and monitor SMART-capable drives (DEVICESCAN).";
+        };
+
+        devices = mkOption {
+          type = types.listOf types.attrs;
+          default = [ ];
+          description = "Explicit device entries passed to services.smartd.devices.";
+        };
+
+        tempInfo = mkOption {
+          type = types.int;
+          default = 48;
+          description = "Drive temperature warning threshold in degrees Celsius (-W info).";
+        };
+
+        tempCrit = mkOption {
+          type = types.int;
+          default = 55;
+          description = "Drive temperature critical threshold in degrees Celsius (-W crit).";
+        };
+
+        email = mkOption {
+          type = types.str;
+          default = "";
+          description = "Optional email recipient for smartd mail notifications (empty disables mail).";
+        };
+      };
+    };
+  };
+
+  config = {
+    assertions = lib.optionals (host != null) [
+      {
+        assertion = builtins.isAttrs host;
+        message = "specialArgs.host (settings.nix) must be an attribute set.";
+      }
+      {
+        assertion = unknownHostKeys == [ ];
+        message = "Unknown key(s) in host settings (settings.nix): ${lib.concatStringsSep ", " unknownHostKeys}. Check options.homestead in nixos/modules/options.nix for supported fields.";
+      }
+    ];
+
+    # Backwards-compatible shim mapping legacy specialArgs.host (settings.nix)
+    # into typed options.homestead.* with mkDefault so explicit NixOS module
+    # settings always win.
+    homestead = {
+      hostName = mapHost [ "hostName" ];
+      timeZone = mapHost [ "timeZone" ];
+
+      admin = {
+        name = mapHost [ "admin" "name" ];
+        uid = mapHost [ "admin" "uid" ];
+        gid = mapHost [ "admin" "gid" ];
+        allowPasswordAuth = mapHost [ "admin" "allowPasswordAuth" ];
+        allowRootPasswordLogin = mapHost [ "admin" "allowRootPasswordLogin" ];
+        authorizedKeys = mapHost [ "admin" "authorizedKeys" ];
+      };
+
+      network = {
+        mode = mapHost [ "network" "mode" ];
+        interface = mapHost [ "network" "interface" ];
+        address = mapHost [ "network" "address" ];
+        prefixLength = mapHost [ "network" "prefixLength" ];
+        gateway = mapHost [ "network" "gateway" ];
+        dns = mapHost [ "network" "dns" ];
+      };
+
+      storage = {
+        enable = mapHost [ "storage" "enable" ];
+        uuid = mapHost [ "storage" "uuid" ];
+        fsType = mapHost [ "storage" "fsType" ];
+        mountPoint = mapHost [ "storage" "mountPoint" ];
+      };
+
+      ssdData = {
+        enable = mapHost [ "ssdData" "enable" ];
+        uuid = mapHost [ "ssdData" "uuid" ];
+        fsType = mapHost [ "ssdData" "fsType" ];
+        mountPoint = mapHost [ "ssdData" "mountPoint" ];
+      };
+
+      samba = {
+        enable = mapHost [ "samba" "enable" ];
+        trustedInterfaces = mapHost [ "samba" "trustedInterfaces" ];
+        shares = mapHost [ "samba" "shares" ];
+      };
+
+      docker = {
+        autoAllowHostNetwork = mapHost [ "docker" "autoAllowHostNetwork" ];
+      };
+
+      harbordesk = {
+        enable = mapHost [ "harbordesk" "enable" ];
+        host = mapHost [ "harbordesk" "host" ];
+        port = mapHost [ "harbordesk" "port" ];
+        openFirewall = mapHost [ "harbordesk" "openFirewall" ];
+        enableFFmpeg = mapHost [ "harbordesk" "enableFFmpeg" ];
+        flakeAttr = mapHost [ "harbordesk" "flakeAttr" ];
+        cookieSecure = mapHost [ "harbordesk" "cookieSecure" ];
+        trustedProxies = mapHost [ "harbordesk" "trustedProxies" ];
+      };
+
+      hardware = {
+        lecooEcHwmon = mapHost [ "hardware" "lecooEcHwmon" ];
+      };
+
+      maintenance = {
+        gc = {
+          enable = mapHost [ "maintenance" "gc" "enable" ];
+          dates = mapHost [ "maintenance" "gc" "dates" ];
+          olderThan = mapHost [ "maintenance" "gc" "olderThan" ];
+        };
+        optimise = {
+          enable = mapHost [ "maintenance" "optimise" "enable" ];
+          dates = mapHost [ "maintenance" "optimise" "dates" ];
+        };
+        journald = {
+          enable = mapHost [ "maintenance" "journald" "enable" ];
+          maxUse = mapHost [ "maintenance" "journald" "maxUse" ];
+          maxFileSec = mapHost [ "maintenance" "journald" "maxFileSec" ];
+        };
+        fstrim = {
+          enable = mapHost [ "maintenance" "fstrim" "enable" ];
+          interval = mapHost [ "maintenance" "fstrim" "interval" ];
+        };
+        smartd = {
+          enable = mapHost [ "maintenance" "smartd" "enable" ];
+          autodetect = mapHost [ "maintenance" "smartd" "autodetect" ];
+          devices = mapHost [ "maintenance" "smartd" "devices" ];
+          tempInfo = mapHost [ "maintenance" "smartd" "tempInfo" ];
+          tempCrit = mapHost [ "maintenance" "smartd" "tempCrit" ];
+          email = mapHost [ "maintenance" "smartd" "email" ];
+        };
+      };
+    };
+  };
+}

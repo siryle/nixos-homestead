@@ -1,10 +1,11 @@
-{ config, host, lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  admin = lib.escapeShellArg host.admin.name;
-  shares = host.samba.shares;
+  cfg = config.homestead;
+  admin = lib.escapeShellArg cfg.admin.name;
+  shares = cfg.samba.shares;
   shareNames = builtins.attrNames shares;
-  sharePaths = lib.mapAttrs (_: rel: "${host.storage.mountPoint}/${rel}") shares;
+  sharePaths = lib.mapAttrs (_: rel: "${cfg.storage.mountPoint}/${rel}") shares;
   validRelPath = rel:
     builtins.isString rel
     && builtins.match "[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*" rel != null;
@@ -13,14 +14,14 @@ let
     browseable = "yes";
     "read only" = "no";
     "guest ok" = "no";
-    "valid users" = host.admin.name;
+    "valid users" = cfg.admin.name;
     "create mask" = "0660";
     "directory mask" = "0770";
   }) sharePaths;
   resolveSmbConfig = pkgs.writeShellScript "homelab-resolve-smb-config" ''
     set -eu
     cfg="/etc/samba/smb.conf"
-    managed=${lib.escapeShellArg "${host.storage.mountPoint}/appdata/harbordesk/syshelper/samba/smb.conf"}
+    managed=${lib.escapeShellArg "${cfg.storage.mountPoint}/appdata/harbordesk/syshelper/samba/smb.conf"}
     use_managed=0
     if [ -f "$managed" ]; then
       ifaces=$(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*(.*)$/\1/p' "$managed" | ${pkgs.coreutils}/bin/head -n1)
@@ -40,10 +41,10 @@ let
     printf '%s\n' "$cfg"
   '';
 in
-lib.mkIf (host.storage.enable && host.samba.enable) {
+lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
   assertions = [
     {
-      assertion = host.samba.trustedInterfaces != [ ];
+      assertion = cfg.samba.trustedInterfaces != [ ];
       message = "Set samba.trustedInterfaces to the actual LAN interface before enabling Samba.";
     }
     {
@@ -68,13 +69,13 @@ lib.mkIf (host.storage.enable && host.samba.enable) {
         "map to guest" = "never";
         "server min protocol" = "SMB3";
         "smb encrypt" = "required";
-        interfaces = "lo ${lib.concatStringsSep " " host.samba.trustedInterfaces}";
+        interfaces = "lo ${lib.concatStringsSep " " cfg.samba.trustedInterfaces}";
         "bind interfaces only" = "yes";
       };
     } // shareStanzas;
   };
 
-  networking.firewall.interfaces = lib.genAttrs host.samba.trustedInterfaces (_: {
+  networking.firewall.interfaces = lib.genAttrs cfg.samba.trustedInterfaces (_: {
     allowedTCPPorts = [ 445 ];
   });
 

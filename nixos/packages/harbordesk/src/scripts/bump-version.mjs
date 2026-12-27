@@ -10,6 +10,7 @@ const defaultRoot = path.resolve(__dirname, '..');
 const VERSION_FILES = {
   version: 'VERSION',
   goServer: 'internal/server/server.go',
+  fileshelfApi: 'internal/fileshelf/api/server.go',
   webPkg: 'web/package.json',
   state: '.version-state.json',
 };
@@ -85,7 +86,7 @@ export function isFunctionalFile(relPath) {
   // Functional sources & runtime build/deploy manifests
   if (p.startsWith('cmd/') && p.endsWith('.go')) return true;
   if (p.startsWith('internal/') && p.endsWith('.go')) return true;
-  if (p.startsWith('web/src/')) return true;
+  if (p.startsWith('web/src/') || p.startsWith('web/public/')) return true;
   if (
     p === 'web/index.html' ||
     p === 'web/package.json' ||
@@ -123,7 +124,7 @@ function collectFiles(root, dir = '', out = []) {
 
 function normalizeContent(relPath, buf) {
   const p = relPath.replace(/\\/g, '/');
-  if (p === VERSION_FILES.goServer) {
+  if (p === VERSION_FILES.goServer || p === VERSION_FILES.fileshelfApi) {
     return buf
       .toString('utf8')
       .replace(/const Version = "\d+\.\d+\.\d+"/, 'const Version = "__VERSION__"');
@@ -165,14 +166,16 @@ function readCurrentVersion(root) {
 function writeVersion(root, nextVersion) {
   fs.writeFileSync(path.join(root, VERSION_FILES.version), `${nextVersion}\n`, 'utf8');
 
-  const serverPath = path.join(root, VERSION_FILES.goServer);
-  if (fs.existsSync(serverPath)) {
-    const original = fs.readFileSync(serverPath, 'utf8');
-    const updated = original.replace(
-      /const Version = "\d+\.\d+\.\d+"/,
-      `const Version = "${nextVersion}"`,
-    );
-    if (updated !== original) fs.writeFileSync(serverPath, updated, 'utf8');
+  for (const rel of [VERSION_FILES.goServer, VERSION_FILES.fileshelfApi]) {
+    const goPath = path.join(root, rel);
+    if (fs.existsSync(goPath)) {
+      const original = fs.readFileSync(goPath, 'utf8');
+      const updated = original.replace(
+        /const Version = "\d+\.\d+\.\d+"/,
+        `const Version = "${nextVersion}"`,
+      );
+      if (updated !== original) fs.writeFileSync(goPath, updated, 'utf8');
+    }
   }
 
   const webPkgPath = path.join(root, VERSION_FILES.webPkg);

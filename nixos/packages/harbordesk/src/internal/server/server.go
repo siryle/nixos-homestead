@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.2.0"
+const Version = "1.2.3"
 
 type Config struct {
 	Host             string
@@ -142,6 +142,7 @@ type Server struct {
 	backgroundWG    sync.WaitGroup
 	managementDoc   *workspace.Document
 	sharingDoc      *workspace.Document
+	notifications   *notificationManager
 	managementMu    sync.Mutex
 	terminalsMu     sync.Mutex
 	terminals       map[*websocket.Conn]struct{}
@@ -206,6 +207,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initSharing(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化分享地址：%w", err)
+	}
+	if err := s.initNotifications(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化通知系统：%w", err)
 	}
 	if err := s.initStackPier(absData, absStacks); err != nil {
 		s.Close()
@@ -305,7 +310,7 @@ func (s *Server) initFileShelf(absData string) error {
 		return err
 	}
 	s.fsServer.Auth.CookieSecure = s.cfg.CookieSecure
-	s.fsServer.Preview.ClearCache(30 * 24 * time.Hour)
+	_ = s.fsDB.PruneExpiredRevokedSessions()
 	s.fsHandler = s.fsServer.Router()
 	return nil
 }
@@ -344,6 +349,7 @@ func (s *Server) initStackPier(absData, absStacks string) error {
 		CookieSecure:           s.cfg.CookieSecure,
 		TrustedAuth:            true, // unified auth enforced by HarborDesk
 		ValidateTrustedRequest: s.validUnifiedAdmin,
+		OnAlert:                s.handleEngineAlert,
 		StateStore:             document,
 	})
 	if err != nil {
@@ -377,6 +383,8 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		go func() {
 			defer s.backgroundWG.Done()
 			_ = s.fsServer.Uploads.CleanupExpired(time.Now().Add(-24 * time.Hour))
+			s.fsServer.Preview.ClearCache(30 * 24 * time.Hour)
+			_ = s.fsDB.PruneExpiredRevokedSessions()
 			t := time.NewTicker(time.Hour)
 			defer t.Stop()
 			for {
@@ -386,6 +394,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 				case <-t.C:
 					_ = s.fsServer.Uploads.CleanupExpired(time.Now().Add(-24 * time.Hour))
 					s.fsServer.Preview.ClearCache(30 * 24 * time.Hour)
+					_ = s.fsDB.PruneExpiredRevokedSessions()
 				}
 			}
 		}()
@@ -398,10 +407,18 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(1)
+		s.backgroundWG.Add(3)
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runSmartPatrol(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runAlertQueueWatcher(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runResourceAlertPatrol(ctx)
 		}()
 	}
 }
@@ -438,6 +455,7 @@ func (s *Server) close() {
 	if s.fsDB != nil {
 		if s.fsServer != nil {
 			s.fsServer.Tasks.Close()
+			_ = s.fsServer.Close()
 		}
 		_ = s.fsDB.Close()
 	}
@@ -458,6 +476,10 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.Handle("/api/harbordesk/settings", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceSettings)))
 	mux.Handle("/api/harbordesk/settings/{section}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceSettings)))
+	mux.Handle("/api/harbordesk/notifications/settings", s.requireUnifiedAdmin(http.HandlerFunc(s.notificationSettingsHandler)))
+	mux.Handle("/api/harbordesk/notifications/test", s.requireUnifiedAdmin(http.HandlerFunc(s.notificationTestHandler)))
+	mux.Handle("/api/harbordesk/notifications/history", s.requireUnifiedAdmin(http.HandlerFunc(s.notificationHistoryHandler)))
+	mux.Handle("/api/harbordesk/network/proxy-check", s.requireUnifiedAdmin(http.HandlerFunc(s.handleProxyCheck)))
 	mux.Handle("/api/harbordesk/restart", s.requireUnifiedAdmin(http.HandlerFunc(s.restartWorkbench)))
 	mux.HandleFunc("/api/harbordesk/tasks", s.workspaceTasks)
 	mux.HandleFunc("/api/harbordesk/tasks/{id}", s.workspaceTasks)

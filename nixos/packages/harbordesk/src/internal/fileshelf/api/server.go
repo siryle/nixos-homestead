@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -25,7 +27,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.1.0"
+const Version = "1.2.3"
 
 type ctxKey string
 
@@ -52,7 +54,21 @@ func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
 	db.SetConfigKey(cfg.Secret)
 	authSvc := auth.New(db, cfg.Secret)
 	st := storage.NewManager()
+	st.UploadTmpDir = cfg.UploadTmpDir
 	limiter := auth.NewAttemptLimiter()
+	indexDBPath := cfg.SearchIndexDBPath
+	if indexDBPath == "" {
+		if cfg.CacheDir != "" {
+			indexDBPath = filepath.Join(filepath.Dir(cfg.CacheDir), "search-index.db")
+		} else {
+			indexDBPath = ":memory:"
+		}
+	}
+	searchDB, err := index.OpenSearchDBRecover(indexDBPath)
+	if err != nil {
+		log.Printf("[fileshelf] warning: failed to open search index DB %q (%v); falling back to in-memory index", indexDBPath, err)
+		searchDB, _ = index.OpenSearchDB(":memory:")
+	}
 	return &Server{
 		Cfg:         cfg,
 		DB:          db,
@@ -60,12 +76,19 @@ func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
 		Storage:     st,
 		Uploads:     fsops.NewUploadManager(cfg.UploadTmpDir),
 		Tasks:       tasks.NewManager(),
-		Indexer:     index.New(db, st),
+		Indexer:     index.NewWithSearchDB(db, searchDB, st),
 		Preview:     preview.New(cfg.CacheDir),
 		WebDAV:      webdav.New(db, authSvc, st, limiter),
 		WebFS:       webFS,
 		authLimiter: limiter,
 	}
+}
+
+func (s *Server) Close() error {
+	if s == nil || s.Indexer == nil {
+		return nil
+	}
+	return s.Indexer.Close()
 }
 
 func init() {
@@ -263,8 +286,8 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	httpx.WriteError(w, status, msg)
 }
 
-func readJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	return dec.Decode(dst)
 }
 
@@ -303,7 +326,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
@@ -322,7 +345,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	tok, _ := s.Auth.IssueToken(u, 7*24*time.Hour)
+	tok, err := s.Auth.IssueToken(u, 7*24*time.Hour)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "签发会话令牌失败")
+		return
+	}
 	s.Auth.SetSessionCookie(w, r, tok)
 	writeJSON(w, http.StatusOK, map[string]any{"user": u, "token": tok})
 }
@@ -332,7 +359,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
@@ -345,7 +372,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
-	tok, _ := s.Auth.IssueToken(u, 7*24*time.Hour)
+	tok, err := s.Auth.IssueToken(u, 7*24*time.Hour)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "签发会话令牌失败")
+		return
+	}
 	s.Auth.SetSessionCookie(w, r, tok)
 	writeJSON(w, http.StatusOK, map[string]any{"user": u, "token": tok})
 }
@@ -368,7 +399,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		OldPassword string `json:"oldPassword"`
 		NewPassword string `json:"newPassword"`
 	}
-	if err := readJSON(r, &req); err != nil || len(req.NewPassword) < 6 {
+	if err := readJSON(w, r, &req); err != nil || len(req.NewPassword) < 6 {
 		writeError(w, http.StatusBadRequest, "新密码至少 6 位")
 		return
 	}

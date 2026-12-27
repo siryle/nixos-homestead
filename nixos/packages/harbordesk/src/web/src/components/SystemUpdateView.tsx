@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -7,7 +7,6 @@ import {
   History,
   Loader2,
   RefreshCw,
-  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import {
@@ -23,6 +22,7 @@ import {
   type HostUpgradeMode,
 } from '../hostApi';
 import { formatBytes } from '../lib/format';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
@@ -59,6 +59,8 @@ const UPGRADE_STEP_MODES: Record<string, readonly string[]> = {
   pull_build: ['pull', 'build', 'diff'],
   pull_switch: ['pull', 'build', 'diff', 'switch'],
   update_switch: ['pull', 'build', 'diff', 'switch'],
+  set_channel_build: ['pull', 'build', 'diff'],
+  set_channel: ['pull', 'build', 'diff', 'switch'],
   switch: ['build', 'diff', 'switch'],
 };
 
@@ -84,7 +86,9 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   const [overview, setOverview] = useState<HostSystemOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [busy, setBusy] = useState(false);
+  const pollingRef = useRef(false);
 
   const [switchModal, setSwitchModal] = useState<{
     mode: HostUpgradeMode;
@@ -99,6 +103,12 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
 
   const [gcOpen, setGcOpen] = useState(false);
   const [gcDays, setGcDays] = useState(30);
+
+  const [channelOpen, setChannelOpen] = useState(false);
+  const [targetChannel, setTargetChannel] = useState('nixos-26.11');
+  const [channelSwitchNow, setChannelSwitchNow] = useState(false);
+
+  const validChannel = /^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$/.test(targetChannel.trim());
 
 
   const load = useCallback(async () => {
@@ -119,9 +129,10 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
 
   const jobRunning = overview?.job?.status === 'running';
 
-  useEffect(() => {
-    if (!jobRunning) return;
-    const timer = window.setInterval(() => {
+  useVisibilityPoll(
+    () => {
+      if (pollingRef.current) return;
+      pollingRef.current = true;
       void fetchSystemJob()
         .then((job) => {
           setOverview((prev) => (prev ? { ...prev, job } : prev));
@@ -131,22 +142,36 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         })
         .catch(() => {
           // Helper may briefly restart during nixos-rebuild switch; keep polling.
+        })
+        .finally(() => {
+          pollingRef.current = false;
         });
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [jobRunning, load]);
+    },
+    2000,
+    jobRunning,
+  );
 
-  async function runUpgrade(mode: HostUpgradeMode, confirm?: string) {
+  async function runUpgrade(
+    mode: HostUpgradeMode,
+    confirm?: string,
+    fromModal = false,
+    channel?: string,
+  ) {
     setBusy(true);
-    setError('');
+    if (fromModal) setModalError('');
+    else setError('');
     try {
-      const job = await startSystemUpgrade(mode, confirm);
+      const job = await startSystemUpgrade(mode, confirm, channel);
       setOverview((prev) => (prev ? { ...prev, job } : prev));
       setSwitchModal(null);
+      setChannelOpen(false);
       setConfirmText('');
+      setModalError('');
       onToast(`已启动任务：${mode}`);
     } catch (e) {
-      setError((e as Error).message);
+      const msg = (e as Error).message;
+      if (fromModal) setModalError(msg);
+      else setError(msg);
     } finally {
       setBusy(false);
     }
@@ -168,15 +193,16 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   async function submitRollback() {
     if (rollbackGen == null) return;
     setBusy(true);
-    setError('');
+    setModalError('');
     try {
       const job = await startSystemRollback(rollbackGen, confirmText);
       setOverview((prev) => (prev ? { ...prev, job } : prev));
       setRollbackGen(null);
       setConfirmText('');
+      setModalError('');
       onToast('已启动 NixOS 回滚任务');
     } catch (e) {
-      setError((e as Error).message);
+      setModalError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -184,15 +210,16 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
 
   async function submitGC() {
     setBusy(true);
-    setError('');
+    setModalError('');
     try {
       const job = await startSystemGC(gcDays, confirmText);
       setOverview((prev) => (prev ? { ...prev, job } : prev));
       setGcOpen(false);
       setConfirmText('');
+      setModalError('');
       onToast(`已启动旧世代清理（保留 ${gcDays} 天）`);
     } catch (e) {
-      setError((e as Error).message);
+      setModalError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -331,6 +358,66 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
           })}
         </div>
 
+        {/* NixOS channel & update mode guide */}
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 p-3 space-y-2.5 text-[11.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fg-2)]">
+              <span>
+                跟踪通道：
+                <strong className="ml-1 font-mono text-[var(--fg)]">
+                  {overview?.flake?.mode === 'channel'
+                    ? overview.flake.channel
+                    : overview?.flake?.mode === 'pinned'
+                      ? `固定提交 (${overview.flake.lockedRev || 'SHA'})`
+                      : overview?.flake?.nixpkgsUrl || '未知'}
+                </strong>
+              </span>
+              {overview?.flake?.lockedRev && (
+                <span>
+                  锁定：<code className="font-mono text-[var(--fg)]">{overview.flake.lockedRev}</code>
+                  {overview.flake.lockedDate ? ` (${overview.flake.lockedDate.slice(0, 10)})` : ''}
+                </span>
+              )}
+              {overview?.flake?.stateVersion && (
+                <span>
+                  stateVersion：<code className="font-mono text-[var(--fg)]">{overview.flake.stateVersion}</code>
+                  <span className="text-[var(--fg-3)] ml-1">(保持不变)</span>
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`h-7 px-2.5 text-[11px] ${buttonClass}`}
+              disabled={actionsDisabled}
+              onClick={() => {
+                setTargetChannel(overview?.flake?.channel || 'nixos-26.11');
+                setChannelSwitchNow(false);
+                setConfirmText('');
+                setModalError('');
+                setChannelOpen(true);
+              }}
+            >
+              切换通道 / 大版本
+            </button>
+          </div>
+          {overview?.flake?.mode === 'pinned' && (
+            <div className="text-[var(--warning)] bg-[var(--warning-soft)] border border-[var(--warning)]/25 rounded-lg px-2.5 py-1.5">
+              当前 <code className="font-mono">flake.nix</code> 固定在具体 commit SHA，“更新 flake.lock 并切换”不会拉取新的 NixOS 安全补丁或组件更新。点击右上角「切换通道 / 大版本」可切换至 <code className="font-mono">nixos-26.11</code> 跟踪分支。
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-[var(--fg-3)]">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+              <strong className="text-[var(--fg-2)]">本项目更新</strong>：HarborDesk 与模块配置，使用「拉取更新并切换」。
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+              <strong className="text-[var(--fg-2)]">小版本 / 组件滚动更新</strong>：安全补丁、内核与软件升级，使用「更新 flake.lock 并切换」。
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-1)]/60 px-2.5 py-1.5">
+              <strong className="text-[var(--fg-2)]">大版本升级</strong>：如 <code className="font-mono">26.11 → 27.05</code>，使用「切换通道 / 大版本」（支持先预构建预览）。
+            </div>
+          </div>
+        </div>
+
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -363,6 +450,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             disabled={actionsDisabled}
             onClick={() => {
               setConfirmText('');
+              setModalError('');
               setSwitchModal({
                 mode: 'update_switch',
                 title: '更新软件源并切换',
@@ -378,6 +466,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             disabled={actionsDisabled || !overview?.git?.isRepo}
             onClick={() => {
               setConfirmText('');
+              setModalError('');
               setSwitchModal({
                 mode: 'pull_switch',
                 title: 'Git 拉取并切换系统',
@@ -439,6 +528,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             disabled={actionsDisabled}
             onClick={() => {
               setConfirmText('');
+              setModalError('');
               setGcOpen(true);
             }}
           >
@@ -497,6 +587,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                           disabled={actionsDisabled}
                           onClick={() => {
                             setConfirmText('');
+                            setModalError('');
                             setRollbackGen(gen.number);
                           }}
                         >
@@ -523,15 +614,15 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
       {switchModal && (
         <Modal
           title={switchModal.title}
-          onClose={() => { if (!busy) setSwitchModal(null); }}
+          onClose={() => { if (!busy) { setSwitchModal(null); setModalError(''); } }}
           footer={
             <>
-              <button type="button" className={buttonClass} disabled={busy} onClick={() => setSwitchModal(null)}>取消</button>
+              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setSwitchModal(null); setModalError(''); }}>取消</button>
               <button
                 type="button"
                 className="rounded-[10px] px-4 py-2 hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
                 disabled={busy || confirmText !== 'SWITCH'}
-                onClick={() => void runUpgrade(switchModal.mode, confirmText)}
+                onClick={() => void runUpgrade(switchModal.mode, confirmText, true)}
               >
                 {busy ? '正在提交…' : '确认执行'}
               </button>
@@ -549,6 +640,9 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                 placeholder="SWITCH"
               />
             </label>
+            {modalError && (
+              <p role="alert" className="m-0 text-[var(--danger)]">{modalError}</p>
+            )}
           </div>
         </Modal>
       )}
@@ -557,10 +651,10 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
       {rollbackGen != null && (
         <Modal
           title={`回滚至系统世代 #${rollbackGen}`}
-          onClose={() => { if (!busy) setRollbackGen(null); }}
+          onClose={() => { if (!busy) { setRollbackGen(null); setModalError(''); } }}
           footer={
             <>
-              <button type="button" className={buttonClass} disabled={busy} onClick={() => setRollbackGen(null)}>取消</button>
+              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setRollbackGen(null); setModalError(''); }}>取消</button>
               <button
                 type="button"
                 className="rounded-[10px] px-4 py-2 hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
@@ -585,6 +679,9 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                 placeholder="ROLLBACK"
               />
             </label>
+            {modalError && (
+              <p role="alert" className="m-0 text-[var(--danger)]">{modalError}</p>
+            )}
           </div>
         </Modal>
       )}
@@ -593,10 +690,10 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
       {gcOpen && (
         <Modal
           title="清理旧世代与 Nix Store 缓存"
-          onClose={() => { if (!busy) setGcOpen(false); }}
+          onClose={() => { if (!busy) { setGcOpen(false); setModalError(''); } }}
           footer={
             <>
-              <button type="button" className={buttonClass} disabled={busy} onClick={() => setGcOpen(false)}>取消</button>
+              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setGcOpen(false); setModalError(''); }}>取消</button>
               <button
                 type="button"
                 className="rounded-[10px] px-4 py-2 hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
@@ -632,6 +729,94 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                 placeholder="GC"
               />
             </label>
+            {modalError && (
+              <p role="alert" className="m-0 text-[var(--danger)]">{modalError}</p>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Channel / Major upgrade modal */}
+      {channelOpen && (
+        <Modal
+          title="切换 NixOS 通道 / 大版本升级"
+          onClose={() => { if (!busy) { setChannelOpen(false); setModalError(''); } }}
+          footer={
+            <>
+              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setChannelOpen(false); setModalError(''); }}>取消</button>
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={busy || !validChannel}
+                onClick={() => void runUpgrade('set_channel_build', undefined, true, targetChannel.trim())}
+              >
+                {busy ? '正在提交…' : '仅预构建预览'}
+              </button>
+              <button
+                type="button"
+                className="rounded-[10px] px-4 py-2 hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                disabled={busy || !validChannel || !channelSwitchNow || confirmText !== 'SWITCH'}
+                onClick={() => void runUpgrade('set_channel', 'SWITCH', true, targetChannel.trim())}
+              >
+                {busy ? '正在提交…' : '更新并切换系统'}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <p className="text-[var(--fg-2)] m-0 leading-relaxed">
+              通过修改 <code className="font-mono">nixos/flake.nix</code> 的 <code className="font-mono">nixpkgs</code> 分支实现小版本跟踪或大版本升级。数据盘与 <code className="font-mono">system.stateVersion</code> 保持不变；若预构建或切换失败，会自动恢复原 <code className="font-mono">flake.nix</code> 与 <code className="font-mono">flake.lock</code>。
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {['nixos-26.11', 'nixos-27.05', 'nixos-unstable'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`px-2.5 py-1 rounded-full border text-[11px] font-mono cursor-pointer ${
+                    targetChannel === preset
+                      ? 'border-[var(--selected-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]'
+                  }`}
+                  onClick={() => setTargetChannel(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium">目标通道（仅允许 <code className="font-mono">nixos-YY.05</code> / <code className="font-mono">nixos-YY.11</code> / <code className="font-mono">nixos-unstable</code>）</span>
+              <input
+                className={`${fieldClass} h-9 font-mono`}
+                value={targetChannel}
+                onChange={(e) => setTargetChannel(e.target.value)}
+                placeholder="nixos-26.11"
+              />
+            </label>
+            {!validChannel && targetChannel.trim() !== '' && (
+              <p className="m-0 text-[var(--danger)] text-[11px]">通道格式无效。</p>
+            )}
+            <label className="flex items-center gap-2 text-[var(--fg-2)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={channelSwitchNow}
+                onChange={(e) => setChannelSwitchNow(e.target.checked)}
+              />
+              <span>预构建通过后直接切换生效（建议大版本升级前先备份配置或先点「仅预构建预览」）</span>
+            </label>
+            {channelSwitchNow && (
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium">请输入 <code className="font-mono">SWITCH</code> 确认切换</span>
+                <input
+                  className={`${fieldClass} h-9 font-mono`}
+                  value={confirmText}
+                  onChange={(e) => setConfirmText(e.target.value)}
+                  placeholder="SWITCH"
+                />
+              </label>
+            )}
+            {modalError && (
+              <p role="alert" className="m-0 text-[var(--danger)]">{modalError}</p>
+            )}
           </div>
         </Modal>
       )}

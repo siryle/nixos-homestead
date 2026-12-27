@@ -2,6 +2,7 @@ package syshelper
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,8 +19,43 @@ import (
 var (
 	sysBlockDir      = "/sys/block"
 	evalDevSymlink   = filepath.EvalSymlinks
+	evalPathSymlinks = defaultEvalPathSymlinks
 	passwdCandidates = []string{"/run/wrappers/bin/passwd", "/usr/bin/passwd", "/bin/passwd"}
 )
+
+func defaultEvalPathSymlinks(p string) (string, error) {
+	// POSIX paths like /srv/pools/* do not have a meaningful EvalSymlinks root on Windows.
+	if runtime.GOOS == "windows" {
+		return p, nil
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// resolveWithExistingAncestor resolves symlinks on the deepest existing ancestor
+// of a cleaned POSIX absolute path and re-joins any non-existent trailing segments.
+func resolveWithExistingAncestor(cleaned string) (string, error) {
+	cur := path.Clean(cleaned)
+	var suffix []string
+	for {
+		resolved, err := evalPathSymlinks(cur)
+		if err == nil {
+			base := filepath.ToSlash(resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				base = path.Join(base, suffix[i])
+			}
+			return path.Clean(base), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("解析路径符号链接失败: %w", err)
+		}
+		parent := path.Dir(cur)
+		if parent == cur {
+			return path.Clean(cleaned), nil
+		}
+		suffix = append(suffix, path.Base(cur))
+		cur = parent
+	}
+}
 
 func defaultPasswdProgram() string {
 	for _, c := range passwdCandidates {
@@ -73,11 +110,34 @@ func ValidateSharePath(p string) error {
 		}
 	}
 	cleaned := path.Clean(p)
-	if !strings.HasPrefix(cleaned, "/srv/") && !strings.HasPrefix(cleaned, "/mnt/") {
-		return fmt.Errorf("共享路径仅允许位于 /srv/ 或 /mnt/ 下")
+	resolved, err := resolveWithExistingAncestor(cleaned)
+	if err != nil {
+		return fmt.Errorf("共享路径无效: %w", err)
 	}
-	if cleaned == "/srv/data-ssd" || strings.HasPrefix(cleaned, "/srv/data-ssd/docker") {
-		return fmt.Errorf("禁止将 Docker 系统数据目录导出为 SMB 共享")
+	for _, target := range []string{cleaned, resolved} {
+		if !strings.HasPrefix(target, "/srv/") && !strings.HasPrefix(target, "/mnt/") {
+			return fmt.Errorf("共享路径仅允许位于 /srv/ 或 /mnt/ 下")
+		}
+		if target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/data-ssd/docker") {
+			return fmt.Errorf("禁止将 Docker 系统数据目录导出为 SMB 共享")
+		}
+	}
+	return nil
+}
+
+// ValidateSMBPassword rejects empty, overly long, too-short, or control/newline-injected SMB passwords.
+func ValidateSMBPassword(pw string) error {
+	if pw == "" {
+		return fmt.Errorf("SMB 密码不能为空")
+	}
+	if strings.ContainsAny(pw, "\r\n\x00") {
+		return fmt.Errorf("SMB 密码不得包含换行或空字符")
+	}
+	if len(pw) > 256 {
+		return fmt.Errorf("SMB 密码长度不能超过 256 字节")
+	}
+	if len(pw) < 6 {
+		return fmt.Errorf("SMB 密码长度至少为 6 位")
 	}
 	return nil
 }
@@ -204,13 +264,19 @@ func ValidateMountPoint(mp string) error {
 		}
 	}
 	cleaned := path.Clean(mp)
-	if cleaned == "/srv/storage" || cleaned == "/srv/data-ssd" || strings.HasPrefix(cleaned, "/srv/storage/") || strings.HasPrefix(cleaned, "/srv/data-ssd/") {
-		return fmt.Errorf("挂载点不能与现有系统托管数据盘路径冲突")
+	resolved, err := resolveWithExistingAncestor(cleaned)
+	if err != nil {
+		return fmt.Errorf("挂载点无效: %w", err)
 	}
-	allowedPool := strings.HasPrefix(cleaned, "/srv/pools/") && len(strings.Split(strings.TrimPrefix(cleaned, "/srv/pools/"), "/")) == 1
-	allowedMnt := strings.HasPrefix(cleaned, "/mnt/") && len(strings.Split(strings.TrimPrefix(cleaned, "/mnt/"), "/")) == 1
-	if !allowedPool && !allowedMnt {
-		return fmt.Errorf("挂载点必须位于 /srv/pools/<名称> 或 /mnt/<名称> 下")
+	for _, target := range []string{cleaned, resolved} {
+		if target == "/srv/storage" || target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/storage/") || strings.HasPrefix(target, "/srv/data-ssd/") {
+			return fmt.Errorf("挂载点不能与现有系统托管数据盘路径冲突")
+		}
+		allowedPool := strings.HasPrefix(target, "/srv/pools/") && len(strings.Split(strings.TrimPrefix(target, "/srv/pools/"), "/")) == 1
+		allowedMnt := strings.HasPrefix(target, "/mnt/") && len(strings.Split(strings.TrimPrefix(target, "/mnt/"), "/")) == 1
+		if !allowedPool && !allowedMnt {
+			return fmt.Errorf("挂载点必须位于 /srv/pools/<名称> 或 /mnt/<名称> 下")
+		}
 	}
 	base := path.Base(cleaned)
 	if !reShareName.MatchString(base) {
@@ -257,6 +323,10 @@ func NormalizeMergerFSMinFree(val string) string {
 
 func ValidateMergerFSBranches(branches []string, mountPoint string) ([]string, error) {
 	mp := path.Clean(strings.TrimSpace(mountPoint))
+	resolvedMP := mp
+	if rmp, err := resolveWithExistingAncestor(mp); err == nil {
+		resolvedMP = rmp
+	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(branches))
 	for _, raw := range branches {
@@ -273,18 +343,26 @@ func ValidateMergerFSBranches(branches []string, mountPoint string) ([]string, e
 			}
 		}
 		cleaned := path.Clean(b)
-		if cleaned == "/srv/data-ssd" || strings.HasPrefix(cleaned, "/srv/data-ssd/") {
-			return nil, fmt.Errorf("禁止将 Docker / SSD 系统目录 %s 加入 mergerfs 池", cleaned)
+		resolved, err := resolveWithExistingAncestor(cleaned)
+		if err != nil {
+			return nil, fmt.Errorf("分支路径 %s 无效: %w", cleaned, err)
 		}
-		if cleaned == "/srv/storage" || cleaned == "/srv/storage/appdata" || strings.HasPrefix(cleaned, "/srv/storage/appdata/") {
-			return nil, fmt.Errorf("禁止将 %s 加入 mergerfs 池（仅允许 /srv/pools/*、/mnt/* 或 /srv/storage/<子目录>）", cleaned)
-		}
-		allowed := strings.HasPrefix(cleaned, "/srv/pools/") || strings.HasPrefix(cleaned, "/mnt/") || strings.HasPrefix(cleaned, "/srv/storage/")
-		if !allowed {
-			return nil, fmt.Errorf("分支路径 %s 必须位于 /srv/pools/、/mnt/ 或 /srv/storage/<子目录> 下", cleaned)
-		}
-		if cleaned == mp || strings.HasPrefix(cleaned, mp+"/") || strings.HasPrefix(mp, cleaned+"/") {
-			return nil, fmt.Errorf("分支路径 %s 不能与挂载点 %s 重合或互相嵌套", cleaned, mp)
+		for _, target := range []string{cleaned, resolved} {
+			if target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/data-ssd/") {
+				return nil, fmt.Errorf("禁止将 Docker / SSD 系统目录 %s 加入 mergerfs 池", target)
+			}
+			if target == "/srv/storage" || target == "/srv/storage/appdata" || strings.HasPrefix(target, "/srv/storage/appdata/") {
+				return nil, fmt.Errorf("禁止将 %s 加入 mergerfs 池（仅允许 /srv/pools/*、/mnt/* 或 /srv/storage/<子目录>）", target)
+			}
+			allowed := strings.HasPrefix(target, "/srv/pools/") || strings.HasPrefix(target, "/mnt/") || strings.HasPrefix(target, "/srv/storage/")
+			if !allowed {
+				return nil, fmt.Errorf("分支路径 %s 必须位于 /srv/pools/、/mnt/ 或 /srv/storage/<子目录> 下", target)
+			}
+			for _, m := range []string{mp, resolvedMP} {
+				if target == m || strings.HasPrefix(target, m+"/") || strings.HasPrefix(m, target+"/") {
+					return nil, fmt.Errorf("分支路径 %s 不能与挂载点 %s 重合或互相嵌套", target, m)
+				}
+			}
 		}
 		if !seen[cleaned] {
 			seen[cleaned] = true

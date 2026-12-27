@@ -24,6 +24,7 @@ import {
   type StoragePoolEntry,
 } from './components/desktop/SystemWidget';
 import { WindowVisibilityContext } from './components/desktop/WindowVisibilityContext';
+import type { CommandItem } from './components/FileSearchModal';
 import type { WorkspaceTask } from './components/TaskCenter';
 import {
   DESKTOP_PINS_KEY,
@@ -317,6 +318,11 @@ function winReducer(state: WinManagerState, action: WinAction): WinManagerState 
     case 'reset':
       return { windows: [], focusedId: null, nextZ: 100 };
   }
+}
+
+function isTerminalOrCodeEditor(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(target.closest('.xterm, .cm-editor'));
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -832,7 +838,8 @@ export default function App() {
         if (layoutMode === 'desktop') setMenuOpen(false);
         return;
       }
-      if (!isDemo && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (isTerminalOrCodeEditor(e.target)) return;
         e.preventDefault();
         setSearchOpen(true);
         return;
@@ -1020,6 +1027,80 @@ export default function App() {
     }));
   }, [isDemo, snapshot?.mounts]);
 
+  const paletteCommands = useMemo<CommandItem[]>(() => {
+    const list: CommandItem[] = [
+      {
+        id: 'action:theme-toggle',
+        group: 'action',
+        actionId: 'theme-toggle',
+        title: isDark ? '切换为浅色主题' : '切换为深色主题',
+        subtitle: '外观 · 切换深浅色主题',
+        keywords: 'theme dark light 主题 深色 浅色',
+      },
+      {
+        id: 'action:layout-toggle',
+        group: 'action',
+        actionId: 'layout-toggle',
+        title: layoutMode === 'desktop' ? '切换为经典侧栏布局' : '切换为桌面多窗口布局',
+        subtitle: '外观 · 切换桌面/侧栏布局',
+        keywords: 'layout desktop sidebar 布局 桌面 侧栏',
+      },
+      {
+        id: 'action:refresh-status',
+        group: 'action',
+        actionId: 'refresh-status',
+        title: '刷新状态',
+        subtitle: '重新获取系统状态、挂载卷与硬件信息',
+        keywords: 'refresh reload status 刷新 状态',
+      },
+    ];
+    if (isAdmin && !isDemo) {
+      list.push({
+        id: 'action:power-menu',
+        group: 'action',
+        actionId: 'power-menu',
+        title: '打开电源菜单',
+        subtitle: '重启工作台、重启或关闭服务器',
+        keywords: 'power reboot shutdown 电源 重启 关机',
+      });
+    }
+    return list;
+  }, [isAdmin, isDark, isDemo, layoutMode]);
+
+  const handleRunCommand = useCallback(
+    (cmd: CommandItem) => {
+      switch (cmd.actionId) {
+        case 'theme-toggle':
+          toggleTheme();
+          break;
+        case 'layout-toggle':
+          handleLayoutModeChange(layoutMode === 'desktop' ? 'sidebar' : 'desktop');
+          break;
+        case 'refresh-status':
+          void refreshStatus();
+          if (authUser && !isDemo) void refreshLive(authUser);
+          if (isAdmin) void refreshHardware();
+          showToast('正在刷新系统状态…');
+          break;
+        case 'power-menu':
+          window.dispatchEvent(new Event('harbordesk:open-power-menu'));
+          break;
+      }
+    },
+    [
+      authUser,
+      handleLayoutModeChange,
+      isAdmin,
+      isDemo,
+      layoutMode,
+      refreshHardware,
+      refreshLive,
+      refreshStatus,
+      showToast,
+      toggleTheme,
+    ],
+  );
+
   const activeWallpaper = getWallpaperPreset(wallpaper);
   const hasVisibleWindow = openWindows.some((w) => !w.minimized);
 
@@ -1153,7 +1234,7 @@ export default function App() {
 
   const globalModals = (
     <Suspense fallback={null}>
-      {searchOpen && !isDemo && snapshot && (
+      {searchOpen && snapshot && (
         <FileSearchModal
           mounts={snapshot.mounts}
           isAdmin={isAdmin}
@@ -1161,6 +1242,8 @@ export default function App() {
           openWindows={layoutMode === 'sidebar' ? [] : openWindows}
           stacks={snapshot.stacks}
           containers={snapshot.containers ?? []}
+          commands={paletteCommands}
+          initialMode="all"
           onClose={() => setSearchOpen(false)}
           onNavigate={(m, path) => {
             setMount(m);
@@ -1173,6 +1256,7 @@ export default function App() {
             openApp('settings');
           }}
           onFocusWindow={(id) => (layoutMode === 'sidebar' ? openApp(id) : focusWindow(id))}
+          onRunCommand={handleRunCommand}
           onAction={handleAction}
           onToast={showToast}
           onOpenStackEditor={(name, compose) => {
@@ -1243,6 +1327,7 @@ export default function App() {
           onInspectTask={(taskId) => setActiveModalTaskId(taskId)}
           onOpenSearch={() => setSearchOpen(true)}
           onLogout={() => void handleLogout()}
+          onToast={showToast}
         >
           {showTerm && (
             <div
@@ -1339,6 +1424,7 @@ export default function App() {
         onToggleWidget={() => setWidgetOpen((v) => !v)}
         onOpenSearch={() => setSearchOpen(true)}
         onLogout={() => void handleLogout()}
+        onToast={showToast}
       />
 
       {/* Desktop Icons (column-first flow, single-click to open, drag to reorder, right-click to remove) */}
@@ -1431,7 +1517,6 @@ export default function App() {
         isAdmin={isAdmin}
         isDemo={isDemo}
         authUser={authUser}
-        theme={theme}
         isDark={isDark}
         avatarVer={avatarVer}
         avatarMissing={avatarMissing}

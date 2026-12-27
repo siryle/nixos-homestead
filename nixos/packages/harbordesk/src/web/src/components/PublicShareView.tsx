@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { FileText, Folder } from 'lucide-react';
 import { request } from '../api';
 import { renderMarkdownSafe } from '../lib/markdown';
 
@@ -24,6 +25,7 @@ export function PublicShareView({ token }: { token: string }) {
   const [text, setText] = useState('');
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     setError('');
@@ -116,7 +118,11 @@ export function PublicShareView({ token }: { token: string }) {
         if (!controller.signal.aborted) setText(value);
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
+        if (!controller.signal.aborted) {
+          const msg = e instanceof Error ? e.message : '文件预览读取失败';
+          setError(msg);
+          setText(`无法加载文件预览：${msg}`);
+        }
       });
     return () => controller.abort();
   }, [preview]);
@@ -142,25 +148,33 @@ export function PublicShareView({ token }: { token: string }) {
             className="flex gap-3"
             onSubmit={(e) => {
               e.preventDefault();
+              if (unlocking) return;
+              setUnlocking(true);
               setError('');
               void request(base + '/unlock', {
                 method: 'POST',
                 body: JSON.stringify({ password: code }),
               })
                 .then(() => setRevision((n) => n + 1))
-                .catch((e) => setError(e.message));
+                .catch((e) => setError(e.message))
+                .finally(() => setUnlocking(false));
             }}
           >
             <input
               type="password"
               aria-label="提取码"
               placeholder="输入提取码"
+              disabled={unlocking}
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              className="border border-[var(--border)] rounded-lg px-3 py-2 bg-[var(--surface)]"
+              className="border border-[var(--border)] rounded-lg px-3 py-2 bg-[var(--surface)] disabled:opacity-60"
             />
-            <button className="px-4 rounded-lg bg-[var(--accent)] text-white">
-              打开分享
+            <button
+              type="submit"
+              disabled={unlocking}
+              className="px-4 rounded-lg bg-[var(--accent)] text-white disabled:opacity-60 cursor-pointer"
+            >
+              {unlocking ? '验证中…' : '打开分享'}
             </button>
           </form>
         )}
@@ -180,17 +194,20 @@ export function PublicShareView({ token }: { token: string }) {
                   {sub
                     .split('/')
                     .filter(Boolean)
-                    .map((part, i, parts) => (
-                      <button
-                        key={i}
-                        onClick={() => {
-                          setSub(parts.slice(0, i + 1).join('/'));
-                          setPreview(null);
-                        }}
-                      >
-                        / {part}
-                      </button>
-                    ))}
+                    .map((part, i, parts) => {
+                      const prefix = parts.slice(0, i + 1).join('/');
+                      return (
+                        <button
+                          key={prefix}
+                          onClick={() => {
+                            setSub(prefix);
+                            setPreview(null);
+                          }}
+                        >
+                          / {part}
+                        </button>
+                      );
+                    })}
                 </nav>
                 <div className="border border-[var(--border)] rounded-xl bg-[var(--surface)]">
                   {items.map((file) => (
@@ -199,6 +216,7 @@ export function PublicShareView({ token }: { token: string }) {
                       className="p-3 flex justify-between border-b last:border-b-0 border-[var(--border)] text-sm"
                     >
                       <button
+                        className="inline-flex items-center gap-1.5 text-left cursor-pointer hover:text-[var(--accent)] transition-colors"
                         onClick={() => {
                           setError('');
                           if (file.isDir) {
@@ -207,7 +225,12 @@ export function PublicShareView({ token }: { token: string }) {
                           } else setPreview(file);
                         }}
                       >
-                        {file.isDir ? '📁' : '📄'} {file.name}
+                        {file.isDir ? (
+                          <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                        ) : (
+                          <FileText className="w-4 h-4 text-[var(--fg-2)] shrink-0" />
+                        )}
+                        <span>{file.name}</span>
                       </button>
                       {!file.isDir && info.share.allowDownload && (
                         <a href={raw(file, true)}>下载</a>

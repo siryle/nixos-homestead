@@ -320,7 +320,7 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 		Path    string `json:"path"`
 		Name    string `json:"name"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
@@ -394,7 +394,7 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 		Path    string `json:"path"`
 		NewName string `json:"newName"`
 	}
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
@@ -466,7 +466,7 @@ func (s *Server) taskAccess(u *store.User, mounts ...*store.Mount) (auth.Access,
 
 func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move bool) {
 	var req transferReq
-	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+	if err := readJSON(w, r, &req); err != nil || len(req.Paths) == 0 {
 		writeError(w, http.StatusBadRequest, "参数不完整")
 		return
 	}
@@ -692,7 +692,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		Paths     []string `json:"paths"`
 		Permanent bool     `json:"permanent"`
 	}
-	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+	if err := readJSON(w, r, &req); err != nil || len(req.Paths) == 0 {
 		writeError(w, http.StatusBadRequest, "参数不完整")
 		return
 	}

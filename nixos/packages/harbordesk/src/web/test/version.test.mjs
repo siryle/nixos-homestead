@@ -53,6 +53,7 @@ test('runAutoBump ignores ancillary changes and bumps once per functional change
     };
     write('VERSION', '0.4.9\n');
     write('internal/server/server.go', 'package server\nconst Version = "0.4.9"\n');
+    write('internal/fileshelf/api/server.go', 'package api\nconst Version = "0.4.9"\n');
     write('web/package.json', '{\n  "name": "harbordesk-web",\n  "version": "0.4.9"\n}\n');
     write('web/src/App.tsx', 'export const ok = true;\n');
     write('README.md', '# Hello\n');
@@ -79,6 +80,10 @@ test('runAutoBump ignores ancillary changes and bumps once per functional change
     assert.equal(fs.readFileSync(path.join(tmp, 'VERSION'), 'utf8').trim(), '0.5.0');
     assert.match(
       fs.readFileSync(path.join(tmp, 'internal/server/server.go'), 'utf8'),
+      /const Version = "0\.5\.0"/,
+    );
+    assert.match(
+      fs.readFileSync(path.join(tmp, 'internal/fileshelf/api/server.go'), 'utf8'),
       /const Version = "0\.5\.0"/,
     );
     assert.match(

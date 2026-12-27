@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { request } from '../api';
+import { avatarUrl } from '../lib/avatar';
 import type {
   AuthUser,
   DemoSnapshot,
@@ -53,6 +54,7 @@ interface ClassicSidebarShellProps {
   onInspectTask?: (taskId: string) => void;
   onOpenSearch: () => void;
   onLogout: () => void;
+  onToast?: (msg: string) => void;
   children: ReactNode;
 }
 
@@ -114,6 +116,7 @@ export function ClassicSidebarShell({
   onInspectTask,
   onOpenSearch,
   onLogout,
+  onToast,
   children,
 }: ClassicSidebarShellProps) {
   const activeTransfers = tasks.filter(
@@ -166,7 +169,7 @@ export function ClassicSidebarShell({
 
   const avatarSrc =
     authUser && !isDemo && !avatarMissing
-      ? `/api/harbordesk/avatar/${authUser.id}?v=${avatarVer}`
+      ? avatarUrl(avatarVer)
       : null;
 
   const sidebarContent = (
@@ -487,7 +490,11 @@ export function ClassicSidebarShell({
                   void request(
                     `/api/harbordesk/tasks/${encodeURIComponent(activeTransfers[0].id)}/cancel`,
                     { method: 'POST', body: '{}' },
-                  ).catch(() => {});
+                  ).catch((e) =>
+                    onToast?.(
+                      `终止传输失败：${e instanceof Error ? e.message : String(e)}`,
+                    ),
+                  );
                 }}
                 className="ml-auto text-[var(--fg-2)] hover:text-[var(--danger)] cursor-pointer shrink-0"
               >

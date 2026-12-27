@@ -201,9 +201,6 @@ func requestToken(r *http.Request) string {
 			token = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
 		}
 	}
-	if token == "" {
-		token = r.URL.Query().Get("token")
-	}
 	return token
 }
 

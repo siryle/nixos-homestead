@@ -39,6 +39,7 @@ type Config struct {
 
 type Service struct {
 	cfg           Config
+	allowedUIDs   map[uint32]bool
 	smbMu         sync.Mutex
 	netMu         sync.Mutex
 	diskMu        sync.Mutex
@@ -58,6 +59,10 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.ExtraProtect == nil {
 		cfg.ExtraProtect = []string{"/srv/storage/appdata/harbordesk", "/srv/data-ssd/docker"}
 	}
+	allowedUIDs, err := parseAllowedUIDs(os.Getenv("HARBORDESK_ALLOWED_UIDS"), os.Getuid())
+	if err != nil {
+		return nil, err
+	}
 	for _, sub := range []string{
 		cfg.StateDir,
 		filepath.Join(cfg.StateDir, "samba"),
@@ -67,7 +72,7 @@ func NewService(cfg Config) (*Service, error) {
 			return nil, fmt.Errorf("创建状态目录 %s 失败: %w", sub, err)
 		}
 	}
-	return &Service{cfg: cfg}, nil
+	return &Service{cfg: cfg, allowedUIDs: allowedUIDs}, nil
 }
 
 func (s *Service) Serve(ctx context.Context) error {
@@ -130,29 +135,50 @@ func (s *Service) Serve(ctx context.Context) error {
 	}
 }
 
-func peerCredSummary(conn net.Conn) string {
+func getPeerCred(conn net.Conn) (*syscall.Ucred, error) {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
-		return ""
+		return nil, errors.New("not a unix socket connection")
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
-		return ""
+		return nil, err
 	}
 	var cred *syscall.Ucred
 	var ctlErr error
-	_ = raw.Control(func(fd uintptr) {
+	if err := raw.Control(func(fd uintptr) {
 		cred, ctlErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-	})
-	if ctlErr != nil || cred == nil {
-		return ""
+	}); err != nil {
+		return nil, err
 	}
-	return fmt.Sprintf(" peerUid=%d peerPid=%d", cred.Uid, cred.Pid)
+	if ctlErr != nil {
+		return nil, ctlErr
+	}
+	if cred == nil {
+		return nil, errors.New("empty peer credentials")
+	}
+	return cred, nil
 }
 
 func (s *Service) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(6 * time.Minute))
+	cred, credErr := getPeerCred(conn)
+	if credErr != nil || cred == nil {
+		log.Printf("[syshelper] DENIED peer credential lookup failed: %v", credErr)
+		writeResp(conn, Response{OK: false, Error: "无法验证调用方身份"})
+		return
+	}
+	allowed := s.allowedUIDs
+	if allowed == nil {
+		allowed, _ = parseAllowedUIDs("", os.Getuid())
+	}
+	peer := fmt.Sprintf(" peerUid=%d peerPid=%d", cred.Uid, cred.Pid)
+	if !isPeerUIDAllowed(cred.Uid, allowed) {
+		log.Printf("[syshelper] DENIED unauthorized caller%s", peer)
+		writeResp(conn, Response{OK: false, Error: "未授权的调用方 UID"})
+		return
+	}
 	reader := bufio.NewReaderSize(io.LimitReader(conn, MaxRPCMessageBytes+1), 64*1024)
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
@@ -167,7 +193,6 @@ func (s *Service) handleConn(ctx context.Context, conn net.Conn) {
 		writeResp(conn, Response{OK: false, Error: "请求 JSON 无效"})
 		return
 	}
-	peer := peerCredSummary(conn)
 	data, err := s.dispatch(ctx, req, peer)
 	if err != nil {
 		log.Printf("[syshelper] action=%s actor=%s%s err=%v", req.Action, req.Actor, peer, err)

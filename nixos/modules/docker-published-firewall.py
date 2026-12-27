@@ -17,39 +17,70 @@ def run(args, **kwargs):
 
 
 def published_rules(containers, networks):
-    bridges = set()
+    bridges_by_name = {}
+    bridges_by_id = {}
+    all_bridges = set()
     for network in networks:
         if network.get("Driver") != "bridge":
             continue
         options = network.get("Options") or {}
         bridge = options.get("com.docker.network.bridge.name")
+        net_name = network.get("Name") or ""
+        net_id = network.get("Id") or ""
         if not bridge:
-            bridge = "docker0" if network["Name"] == "bridge" else "br-" + network["Id"][:12]
+            bridge = "docker0" if net_name == "bridge" else "br-" + net_id[:12]
         if re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", bridge):
-            bridges.add(bridge)
+            all_bridges.add(bridge)
+            if net_name:
+                bridges_by_name[net_name] = bridge
+            if net_id:
+                bridges_by_id[net_id] = bridge
 
-    bindings = set()
+    scoped_rules = set()
     for container in containers:
-        for key, entries in (container.get("NetworkSettings", {}).get("Ports") or {}).items():
+        net_settings = container.get("NetworkSettings") or {}
+        attached = net_settings.get("Networks")
+        if attached is None:
+            target_bridges = all_bridges
+        else:
+            target_bridges = set()
+            for net_name, net_info in attached.items():
+                if net_name in bridges_by_name:
+                    target_bridges.add(bridges_by_name[net_name])
+                net_id = (net_info or {}).get("NetworkID") or ""
+                if net_id in bridges_by_id:
+                    target_bridges.add(bridges_by_id[net_id])
+        if not target_bridges:
+            continue
+
+        for key, entries in (net_settings.get("Ports") or {}).items():
             _, _, protocol = key.partition("/")
             if protocol not in ("tcp", "udp"):
                 continue
             for entry in entries or []:
-                address = ipaddress.ip_address(entry["HostIp"])
-                port = int(entry["HostPort"])
+                try:
+                    raw_ip = entry.get("HostIp")
+                    if raw_ip is None or raw_ip == "":
+                        raw_ip = "0.0.0.0"
+                    address = ipaddress.ip_address(raw_ip)
+                    port = int(entry["HostPort"])
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    print(f"Docker published-port firewall: skipping malformed binding {entry!r}: {exc}",
+                          file=sys.stderr, flush=True)
+                    continue
                 if address.is_loopback or not 1 <= port <= 65535:
                     continue
-                bindings.add((address.version, protocol, port,
-                              "" if address.is_unspecified else str(address)))
+                dest = "" if address.is_unspecified else str(address)
+                for bridge in target_bridges:
+                    scoped_rules.add((address.version, protocol, port, dest, bridge))
 
     result = {4: [], 6: []}
-    for family, protocol, port, address in sorted(bindings):
-        for bridge in sorted(bridges):
-            rule = ["-i", bridge, "-p", protocol, "-m", protocol, "--dport", str(port)]
-            if address:
-                rule += ["-d", address]
-            rule += ["-m", "addrtype", "--dst-type", "LOCAL", "-j", "nixos-fw-accept"]
-            result[family].append(rule)
+    for family, protocol, port, address, bridge in sorted(scoped_rules):
+        rule = ["-i", bridge, "-p", protocol, "-m", protocol, "--dport", str(port)]
+        if address:
+            rule += ["-d", address]
+        rule += ["-m", "addrtype", "--dst-type", "LOCAL", "-j", "nixos-fw-accept"]
+        result[family].append(rule)
     return result
 
 
@@ -85,7 +116,10 @@ def apply(family, rules):
 def main():
     if sys.argv[1:] == ["--flush"]:
         for cmd in ("iptables", "ip6tables"):
-            subprocess.run([cmd, "-w", "-F", CHAIN], capture_output=True, timeout=20)
+            try:
+                subprocess.run([cmd, "-w", "-F", CHAIN], capture_output=True, timeout=20)
+            except (OSError, subprocess.SubprocessError):
+                pass
         return
     while True:
         try:

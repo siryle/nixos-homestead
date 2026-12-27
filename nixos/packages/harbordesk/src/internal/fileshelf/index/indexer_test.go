@@ -35,14 +35,37 @@ func TestIncrementalReindexAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx := New(db, nil)
+	defer idx.Close()
 	if err := idx.ReindexMount(context.Background(), m, nil); err != nil {
 		t.Fatal(err)
 	}
 
+	// Verify file_entries lives in disposable SearchDB, NOT in main store.DB.
+	var mainCount int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='file_entries'`).Scan(&mainCount)
+	if mainCount != 0 {
+		t.Fatalf("file_entries must not exist in main store.DB")
+	}
+	var autoVac int
+	if err := idx.SearchDB().SQL.QueryRow(`PRAGMA auto_vacuum`).Scan(&autoVac); err != nil || autoVac != 2 {
+		t.Fatalf("expected incremental auto_vacuum=2 on search DB, got %d (err=%v)", autoVac, err)
+	}
+
 	// Capture row ID of unchanged file to prove incremental sync avoids delete+reinsert.
 	var firstID int64
-	if err := db.SQL.QueryRow(`SELECT id FROM file_entries WHERE mount_id = ? AND rel_path = ?`, m.ID, "keep_100%.txt").Scan(&firstID); err != nil {
+	if err := idx.SearchDB().SQL.QueryRow(`SELECT id FROM file_entries WHERE mount_id = ? AND rel_path = ?`, m.ID, "keep_100%.txt").Scan(&firstID); err != nil {
 		t.Fatal(err)
+	}
+
+	// Add noisy directories that should be skipped by default.
+	for _, skipDir := range []string{"node_modules", "__pycache__", ".git"} {
+		p := filepath.Join(mountDir, skipDir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "noise.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Remove one file and add a new one, then reindex.
@@ -58,7 +81,7 @@ func TestIncrementalReindexAndSearch(t *testing.T) {
 	}
 
 	var secondID int64
-	if err := db.SQL.QueryRow(`SELECT id FROM file_entries WHERE mount_id = ? AND rel_path = ?`, m.ID, "keep_100%.txt").Scan(&secondID); err != nil {
+	if err := idx.SearchDB().SQL.QueryRow(`SELECT id FROM file_entries WHERE mount_id = ? AND rel_path = ?`, m.ID, "keep_100%.txt").Scan(&secondID); err != nil {
 		t.Fatal(err)
 	}
 	if firstID != secondID {
@@ -73,6 +96,17 @@ func TestIncrementalReindexAndSearch(t *testing.T) {
 	gone, err := idx.Search(context.Background(), "remove", "all", m.ID, 10, nil)
 	if err != nil || len(gone) != 0 {
 		t.Fatalf("deleted file still present: %+v %v", gone, err)
+	}
+	noise, err := idx.Search(context.Background(), "noise", "all", m.ID, 10, nil)
+	if err != nil || len(noise) != 0 {
+		t.Fatalf("noisy subdir files should be skipped: %+v %v", noise, err)
+	}
+
+	// DeleteMount removes rows from search DB.
+	idx.DeleteMount(m.ID)
+	left, _ := idx.Search(context.Background(), "keep_100%", "all", m.ID, 10, nil)
+	if len(left) != 0 {
+		t.Fatalf("expected entries cleared after DeleteMount, got %+v", left)
 	}
 }
 
@@ -91,6 +125,7 @@ func TestCJKSearchAndDeleteSubtreeRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx := New(db, nil)
+	defer idx.Close()
 	idx.UpsertMeta(m.ID, "报告/2026年年度报告.pdf", "2026年年度报告.pdf", false, 100, 100)
 	idx.UpsertMeta(m.ID, "dir/child.txt", "child.txt", false, 10, 100)
 	idx.UpsertMeta(m.ID, "dir2/sibling.txt", "sibling.txt", false, 10, 100)

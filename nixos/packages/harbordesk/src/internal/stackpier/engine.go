@@ -50,6 +50,7 @@ type Engine struct {
 	DockerConfig                string
 	DockerContext               string
 	Run                         Runner
+	OnAlert                     func(event, severity, dedupKey, title, body string)
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
@@ -108,6 +109,12 @@ func (e *Engine) Close() {
 		api.close()
 	}
 }
+func (e *Engine) emitAlert(event, severity, dedupKey, title, body string) {
+	if e.OnAlert != nil {
+		e.OnAlert(event, severity, dedupKey, title, body)
+	}
+}
+
 func (e *Engine) Invalidate() { e.mu.Lock(); e.generation++; e.snapshotSeq++; e.mu.Unlock() }
 
 func (e *Engine) exec(ctx context.Context, args []string, opts RunOptions) (string, error) {

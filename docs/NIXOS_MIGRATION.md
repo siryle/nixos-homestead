@@ -68,7 +68,7 @@ Docker 自己恢复历史容器的路径也受此依赖约束；HarborDesk 同�
 
 /srv/data-ssd/              # 可选副盘（512G 系统盘剩余 p4，不开 Samba）
   docker/                   # Docker data-root（启用 ssdData 时）
-  files/                    # 仅挂载给 HarborDesk FileShelf 使用（0750 harbordesk:harbordesk）
+  files/                    # 仅挂载给 HarborDesk FileShelf 使用（0770 ${admin.name}:${admin.name}）
 ```
 
 在 HarborDesk 中应仅挂载 `/srv/data-ssd/files`（以及按需挂载 `data/`、`media/`、`public/`），不要直接挂载 `/srv/storage` 或 `/srv/data-ssd` 根目录，避免索引到 `docker/`、`appdata/` 或 `system/`。

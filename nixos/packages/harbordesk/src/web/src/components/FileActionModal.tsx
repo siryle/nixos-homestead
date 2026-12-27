@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { request } from '../api';
+import { copyText } from '../lib/clipboard';
 import { formatBytes } from '../lib/format';
 import { resolveShareURL } from '../lib/shareLinks';
 import type { DemoFile, DemoMount } from '../types';
@@ -981,7 +982,7 @@ export function FileActionModal({
                 <button
                   type="button"
                   className={`ml-2 h-8 ${buttonClass}`}
-                  onClick={() => void navigator.clipboard.writeText(shareUrl).catch(() => setError('复制失败，请手动复制链接'))}
+                  onClick={() => void copyText(shareUrl).catch(() => setError('复制失败，请手动复制链接'))}
                 >
                   复制链接
                 </button>

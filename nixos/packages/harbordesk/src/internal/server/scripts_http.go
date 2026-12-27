@@ -349,7 +349,11 @@ func (sw *sseLogWriter) sendEvent(event string, data any) {
 }
 
 func (s *Server) handleScriptRunStream(w http.ResponseWriter, r *http.Request, id string) {
-	if s.scripts.runRL != nil && !s.scripts.runRL.allow(requestClientIP(r)) {
+	user, ok := s.workspaceUser(w, r)
+	if !ok {
+		return
+	}
+	if s.scripts.runRL != nil && !s.scripts.runRL.allow(fmt.Sprintf("%d:%s", user.ID, requestClientIP(r))) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "脚本触发过于频繁，请稍后重试"})
 		return
 	}
