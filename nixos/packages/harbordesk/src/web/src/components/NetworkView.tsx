@@ -5,6 +5,7 @@ import {
   Network,
   RefreshCw,
   Router,
+  ShieldCheck,
   Stethoscope,
   Wifi,
   WifiOff,
@@ -36,7 +37,7 @@ import { Modal } from './Modal';
 import { ManagementPortPanel } from './ManagementPortPanel';
 import { ProxySecurityPanel } from './ProxySecurityPanel';
 
-type NetTab = 'interfaces' | 'routes' | 'diag';
+type NetTab = 'interfaces' | 'routes' | 'access' | 'diag';
 
 function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   if (points.length < 2) {
@@ -95,6 +96,7 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
 export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   const windowVisible = useWindowVisible();
   const [tab, setTab] = useState<NetTab>('interfaces');
+  const [proxyRefreshKey, setProxyRefreshKey] = useState(0);
   const [overview, setOverview] = useState<HostNetOverview | null>(null);
   const [error, setError] = useState('');
   const [editIface, setEditIface] = useState<HostNetInterface | null>(null);
@@ -334,6 +336,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   const sidebarItems = [
     { id: 'interfaces' as const, label: '接口与流量', icon: Activity },
     { id: 'routes' as const, label: '路由与监听端口', icon: Router },
+    { id: 'access' as const, label: '访问与反代', icon: ShieldCheck },
     { id: 'diag' as const, label: '连通性诊断', icon: Stethoscope },
   ];
 
@@ -360,9 +363,25 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             </span>
           )}
         </div>
-        {tab !== 'diag' && <button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
-          <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
-        </button>}
+        {tab === 'access' ? (
+          <button
+            type="button"
+            onClick={() => setProxyRefreshKey((k) => k + 1)}
+            className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新检测
+          </button>
+        ) : (
+          tab !== 'diag' && (
+            <button
+              type="button"
+              onClick={() => void load()}
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
+            </button>
+          )
+        )}
       </header>
 
       <div className="flex-1 min-h-0 overflow-auto p-6 space-y-5">
@@ -623,8 +642,6 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
                 <h2 className="text-sm font-semibold m-0">监听端口</h2>
               </div>
-              <ManagementPortPanel />
-              <ProxySecurityPanel onToast={onToast} />
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
@@ -646,6 +663,17 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                 </table>
               </div>
             </section>
+          </div>
+        )}
+
+        {tab === 'access' && (
+          <div className="space-y-4">
+            <ManagementPortPanel standalone />
+            <ProxySecurityPanel
+              onToast={onToast}
+              refreshKey={proxyRefreshKey}
+              hideRefresh
+            />
           </div>
         )}
 

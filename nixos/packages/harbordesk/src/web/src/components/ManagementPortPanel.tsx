@@ -6,7 +6,11 @@ import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { RestartWorkbenchButton } from './RestartWorkbenchButton';
 
-export function ManagementPortPanel() {
+export function ManagementPortPanel({
+  standalone = false,
+}: {
+  standalone?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const formId = useId();
   const [httpPort, setHTTPPort] = useState('80');
@@ -84,7 +88,14 @@ export function ManagementPortPanel() {
 
   return (
     <>
-      <section aria-label="工作台访问" className="px-5 py-4 border-b border-[var(--border)] flex flex-col gap-2.5">
+      <section
+        aria-label="工作台访问"
+        className={
+          standalone
+            ? 'rounded-[14px] hd-card px-5 py-3.5 flex flex-col gap-2.5'
+            : 'px-5 py-4 border-b border-[var(--border)] flex flex-col gap-2.5'
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
             <span className="font-medium">工作台访问</span>

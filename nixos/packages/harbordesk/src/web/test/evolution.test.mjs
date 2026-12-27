@@ -583,22 +583,27 @@ test('NotificationsPanel renders resolved badge, filters history via query param
     });
     assert.deepEqual(testedChannels, ['smtp']);
 
-    // Filter controls send query params
+    // Filter controls send query params and stay compact on one line
     const eventSelect = document.querySelector('select[aria-label="按事件筛选"]');
     const statusSelect = document.querySelector('select[aria-label="按状态筛选"]');
     const searchInput = document.querySelector('input[aria-label="搜索告警记录"]');
     assert.ok(eventSelect && statusSelect && searchInput);
+    assert.ok(!eventSelect.className.includes('w-full'), 'event select must not include w-full');
+    assert.ok(!statusSelect.className.includes('w-full'), 'status select must not include w-full');
+    assert.match(eventSelect.className, /\bpy-0\b/);
+    assert.match(statusSelect.className, /\bpy-0\b/);
+    assert.ok(eventSelect.className.includes('max-w-[126px]'), 'event select should cap width');
 
     await act(async () => {
       setInputValue(eventSelect, 'diskSpace');
-      setInputValue(statusSelect, 'failed');
+      setInputValue(statusSelect, 'fail');
       setInputValue(searchInput, '空间');
       await new Promise((r) => setTimeout(r, 250));
       await flush();
     });
     const lastUrl = historyUrls[historyUrls.length - 1];
     assert.ok(lastUrl.includes('event=diskSpace'), `expected event param in ${lastUrl}`);
-    assert.ok(lastUrl.includes('status=failed'), `expected status param in ${lastUrl}`);
+    assert.ok(lastUrl.includes('status=fail'), `expected status=fail param in ${lastUrl}`);
     assert.ok(lastUrl.includes('q='), `expected q param in ${lastUrl}`);
 
     // Inline clear confirmation calls DELETE

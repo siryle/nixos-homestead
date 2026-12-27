@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   BellRing,
   ChevronDown,
@@ -6,6 +6,7 @@ import {
   Mail,
   RefreshCw,
   Save,
+  Search,
   Send,
   Trash2,
   Webhook,
@@ -170,6 +171,19 @@ const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string])[] = [
   ['imageUpdate', '镜像更新失败'],
   ['nixosUpgrade', 'NixOS 升级/回滚完成'],
 ];
+
+const compactFilterBaseClass =
+  'h-8 rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)]/70 px-2.5 py-0 text-xs leading-none outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--surface-solid)]';
+
+const EVENT_SHORT_LABELS: Record<keyof NotificationEvents, string> = {
+  smart: 'SMART 异常',
+  temp: '温度过高',
+  diskSpace: '空间不足',
+  container: '容器异常',
+  backup: '备份失败',
+  imageUpdate: '镜像更新',
+  nixosUpgrade: 'NixOS 升级',
+};
 
 function normalizeTlsMode(raw?: string): NotificationSmtpConfig['tlsMode'] {
   if (raw === 'tls' || raw === 'none' || raw === 'starttls') return raw;
@@ -1260,7 +1274,7 @@ export function NotificationsPanel({
             ) : (
               <button
                 type="button"
-                disabled={busy || clearingHistory}
+                disabled={busy || clearingHistory || history.length === 0}
                 onClick={() => setConfirmClear(true)}
                 className={`inline-flex items-center gap-1.5 h-7 px-2.5 ${buttonClass}`}
               >
@@ -1282,12 +1296,13 @@ export function NotificationsPanel({
             aria-label="按事件筛选"
             value={filterEvent}
             onChange={(e) => setFilterEvent(e.target.value)}
-            className={`${fieldClass} h-8 w-auto min-w-[116px]`}
+            style={{ fieldSizing: 'content' } as CSSProperties}
+            className={`${compactFilterBaseClass} shrink-0 w-auto max-w-[126px] pr-6 cursor-pointer`}
           >
             <option value="">全部事件</option>
-            {EVENT_ITEMS.map(([key, label]) => (
+            {EVENT_ITEMS.map(([key]) => (
               <option key={key} value={key}>
-                {label}
+                {EVENT_SHORT_LABELS[key]}
               </option>
             ))}
           </select>
@@ -1295,7 +1310,8 @@ export function NotificationsPanel({
             aria-label="按级别筛选"
             value={filterSeverity}
             onChange={(e) => setFilterSeverity(e.target.value)}
-            className={`${fieldClass} h-8 w-auto min-w-[96px]`}
+            style={{ fieldSizing: 'content' } as CSSProperties}
+            className={`${compactFilterBaseClass} shrink-0 w-auto max-w-[102px] pr-6 cursor-pointer`}
           >
             <option value="">全部级别</option>
             <option value="info">通知</option>
@@ -1306,7 +1322,8 @@ export function NotificationsPanel({
             aria-label="按通道筛选"
             value={filterChannel}
             onChange={(e) => setFilterChannel(e.target.value)}
-            className={`${fieldClass} h-8 w-auto min-w-[100px]`}
+            style={{ fieldSizing: 'content' } as CSSProperties}
+            className={`${compactFilterBaseClass} shrink-0 w-auto max-w-[102px] pr-6 cursor-pointer`}
           >
             <option value="">全部通道</option>
             {VALID_CHANNELS.map((ch) => (
@@ -1319,49 +1336,51 @@ export function NotificationsPanel({
             aria-label="按状态筛选"
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}
-            className={`${fieldClass} h-8 w-auto min-w-[96px]`}
+            style={{ fieldSizing: 'content' } as CSSProperties}
+            className={`${compactFilterBaseClass} shrink-0 w-auto max-w-[102px] pr-6 cursor-pointer`}
           >
             <option value="">全部状态</option>
             <option value="ok">成功</option>
-            <option value="failed">失败</option>
+            <option value="fail">失败</option>
           </select>
-          <input
-            type="search"
-            aria-label="搜索告警记录"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder="搜索标题 / 错误…"
-            className={`${fieldClass} h-8 flex-1 min-w-[160px]`}
-          />
+          <div className="relative flex-1 min-w-[150px]">
+            <Search className="w-3.5 h-3.5 text-[var(--fg-3)] pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              aria-label="搜索告警记录"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="搜索标题 / 错误…"
+              className={`${compactFilterBaseClass} w-full pl-8 pr-2.5`}
+            />
+          </div>
         </div>
         {historyError && (
           <p role="alert" className="px-5 py-2.5 m-0 text-[var(--danger)]">
             加载记录失败：{historyError}
           </p>
         )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse">
-            <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
-              <tr>
-                <th className="text-left px-4 py-2 font-medium whitespace-nowrap">事件</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">级别</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">标题</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">通道</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">状态</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
-                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">错误详情</th>
-                <th className="text-right px-4 py-2 font-medium whitespace-nowrap">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border)]">
-              {history.length === 0 ? (
+        {history.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-[var(--fg-3)]">
+            暂无告警发送记录
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
                 <tr>
-                  <td colSpan={8} className="px-4 py-6 text-center text-[var(--fg-3)]">
-                    暂无告警发送记录
-                  </td>
+                  <th className="text-left px-4 py-2 font-medium whitespace-nowrap">事件</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">级别</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">标题</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">通道</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">状态</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
+                  <th className="text-left px-3 py-2 font-medium whitespace-nowrap">错误详情</th>
+                  <th className="text-right px-4 py-2 font-medium whitespace-nowrap">操作</th>
                 </tr>
-              ) : (
-                history.map((row) => {
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {history.map((row) => {
                   const canRetry =
                     row.ok === false && isNotificationChannelId(row.channel);
                   return (
@@ -1407,11 +1426,11 @@ export function NotificationsPanel({
                       </td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );
