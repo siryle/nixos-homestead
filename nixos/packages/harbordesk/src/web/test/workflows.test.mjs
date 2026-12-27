@@ -138,7 +138,7 @@ test('Docker host port links are available in both the container tab and stack o
   });
   await click('容器');
   assert.equal(document.querySelector('table[aria-label="容器列表"] a').href,'http://192.168.1.10:8080/');
-  await click('应用栈 1');
+  await click('应用栈');
   await act(async()=>document.querySelector('button[aria-label="查看与编辑配置 app"]').click());
   assert.equal(document.querySelector('[role="dialog"] table[aria-label="容器列表"] a').href,'http://192.168.1.10:8080/');
 });
@@ -314,7 +314,7 @@ test('stack list and card views restore the last choice after tab changes and re
   assert.ok(document.querySelector('table[aria-label="应用栈列表"]'));
   await act(async () => document.querySelector('button[aria-label="卡片"]').click());
   await click('Docker CLI');
-  await click('应用栈 1');
+  await click('应用栈');
   assert.equal(document.querySelector('button[aria-label="卡片"]').getAttribute('aria-pressed'), 'true');
   assert.equal(document.querySelector('table[aria-label="应用栈列表"]'), null);
   await remount();
@@ -365,7 +365,7 @@ test('system settings present one workbench, identity and configuration database
   globalThis.fetch=async(url)=>Response.json(String(url).includes('/backups') ? [] : {});
   await render('SettingsView', {
     live: true, isAdmin: true, currentUser: { id: 1, username: 'admin', role: 'admin' },
-    status: { hostname:'nas', os:'linux', arch:'amd64', goVersion:'go1.27.5', dataDir:'/var/lib/harbordesk', stacksDir:'/opt/stacks', database:'/var/lib/harbordesk/harbordesk.db', webHost:'127.0.0.1', webPort:'8090', services:{} },
+    status: { version:'9.8.7', hostname:'nas', os:'linux', arch:'amd64', goVersion:'go1.27.5', dataDir:'/var/lib/harbordesk', stacksDir:'/opt/stacks', database:'/var/lib/harbordesk/harbordesk.db', webHost:'127.0.0.1', webPort:'8090', services:{} },
     theme:'light', stacks:[], mounts:[], registries:[],
     automation: { hostLabel:'nas', backupSchedule:'off', updateCheckSchedule:'off', autoUpdateSchedule:'off', blacklist:[] },
     onThemeChange:noop, onRefreshStatus:()=>{refreshes++;}, onAction:async()=>{}, onToast:noop,
@@ -373,6 +373,9 @@ test('system settings present one workbench, identity and configuration database
   await click('常规与状态');
   assert.match(document.body.textContent, /路径与配置库/);
   assert.match(document.body.textContent, /harbordesk\.db/);
+  assert.match(document.querySelector('.settings-runtime').textContent,/HarborDesk 版本v9\.8\.7/);
+  assert.equal((document.body.textContent.match(/v9\.8\.7/g)||[]).length,1);
+  assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
   assert.ok(!/工作台入口与转码|127\.0\.0\.1:8090/.test(document.body.textContent));
   assert.ok(!/FileShelf|StackPier|Linky|16601/.test(document.body.textContent));
   assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]'), null);
@@ -383,8 +386,11 @@ test('system settings present one workbench, identity and configuration database
   for (const label of ['外观与桌面','存储与容器','账户与备份']) {
     await click(label);
     assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'),label);
+    assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
+    assert.doesNotMatch(document.body.textContent,/HarborDesk 版本/);
   }
   await click('系统更新');
+  assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
   assert.equal([...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='重启工作台').length,0);
   assert.ok(document.querySelector('[aria-label="系统状态"]'));
   assert.ok(!document.body.textContent.includes('电源与危险操作'));
@@ -447,7 +453,7 @@ test('power menu disables actions during system jobs and restores pending cancel
   assert.ok([...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='取消操作'));
 });
 
-test('system widget retains telemetry without branding or version',async()=>{
+test('system widget starts with resources without health heading, branding or version',async()=>{
   await render('desktop/SystemWidget',{
     visible:true,isAdmin:true,live:false,status:{version:'9.9.9'},
     snapshot:{workspace:{info:{cpu:30,totalMemory:1024,usedMemory:512,connected:true}},containers:[],mounts:[],stacks:[]},
@@ -456,6 +462,8 @@ test('system widget retains telemetry without branding or version',async()=>{
   const widget=document.querySelector('[aria-label="系统状态挂件"]');
   assert.ok(widget);
   assert.ok(!/HarborDesk|9\.9\.9/.test(widget.textContent));
+  assert.doesNotMatch(widget.textContent,/健康|运行中/);
+  assert.match(widget.firstElementChild.textContent,/系统资源/);
   assert.match(widget.textContent,/系统资源/);
   assert.match(widget.textContent,/容器运行/);
   assert.equal(widget.querySelector('img'),null);

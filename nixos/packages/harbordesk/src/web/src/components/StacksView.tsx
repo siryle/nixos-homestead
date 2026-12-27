@@ -438,11 +438,11 @@ export function StacksView({
   }
 
   const sidebarItems = [
-    { id: 'stacks' as const, label: '应用栈', icon: Layers, count: stacks.length },
+    { id: 'stacks' as const, label: '应用栈', icon: Layers },
     { id: 'containers' as const, label: '容器', icon: Box },
-    { id: 'images' as const, label: '镜像', icon: ArrowDownToLine, count: images.length },
-    { id: 'volumes' as const, label: '数据卷', icon: Database, count: volumes.length },
-    { id: 'networks' as const, label: '网络', icon: Network, count: networks.length },
+    { id: 'images' as const, label: '镜像', icon: ArrowDownToLine },
+    { id: 'volumes' as const, label: '数据卷', icon: Database },
+    { id: 'networks' as const, label: '网络', icon: Network },
     { id: 'updates' as const, label: '更新', icon: RefreshCw },
     ...(live ? ([{ id: 'cli' as const, label: 'Docker CLI', icon: Terminal }] as const) : []),
     { id: 'converter' as const, label: '命令转 YAML', icon: Code2 },

@@ -233,11 +233,6 @@ export function SettingsView({
           <h1 className="hd-page-title">
             {sidebarItems.find((i) => i.id === tab)?.label ?? '系统设置'}
           </h1>
-          {status?.version && (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium font-mono-num bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
-              v{status.version}
-            </span>
-          )}
         </div>
         <div className="flex items-center gap-2">
         {tab === 'general' && <button
@@ -267,6 +262,13 @@ export function SettingsView({
                         : '正在连接…'}
                   </span>
                 </div>
+
+                {status?.version && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    <span className="text-[var(--fg-3)]">HarborDesk 版本</span>
+                    <span className="font-mono-num text-[var(--fg)]">v{status.version}</span>
+                  </div>
+                )}
 
                 {isAdmin && workspace?.info?.error && (
                   <div

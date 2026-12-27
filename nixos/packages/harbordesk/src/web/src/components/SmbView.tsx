@@ -171,9 +171,9 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
   const lanIfaces = (status?.config.global.interfaces ?? []).join(', ');
 
   const sidebarItems = [
-    { id: 'shares' as const, label: '共享目录', icon: FolderCog, count: shares.length },
-    { id: 'sessions' as const, label: '活跃会话', icon: Wifi, count: sessions.length },
-    { id: 'users' as const, label: 'SMB 用户', icon: Users, count: users.length },
+    { id: 'shares' as const, label: '共享目录', icon: FolderCog },
+    { id: 'sessions' as const, label: '活跃会话', icon: Wifi },
+    { id: 'users' as const, label: 'SMB 用户', icon: Users },
     { id: 'global' as const, label: '全局安全与绑定', icon: ShieldCheck },
   ];
 

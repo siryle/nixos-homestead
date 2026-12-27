@@ -302,8 +302,8 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   }
 
   const sidebarItems = [
-    { id: 'disks' as const, label: '物理磁盘', icon: HardDrive, count: disks.length },
-    { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert, count: managedMounts.length + mergerfsPools.length },
+    { id: 'disks' as const, label: '物理磁盘', icon: HardDrive },
+    { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert },
     { id: 'init' as const, label: '初始化新盘向导', icon: Plus },
     { id: 'smart' as const, label: 'SMART 自检', icon: Activity },
   ];

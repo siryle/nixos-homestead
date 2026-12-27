@@ -164,11 +164,6 @@ export function SystemWidget({
     (m) => (!m.disk || m.disk.total <= 0) && (m.type === 'pan115' || m.type === 'smb'),
   );
 
-  const dockerConnected = snapshot?.workspace?.info?.connected;
-  const uptime = snapshot?.workspace?.info?.uptime;
-  const healthLabel =
-    dockerConnected === false ? 'Docker 离线' : uptime ? `健康 · ${uptime}` : '健康 · 运行中';
-
   const cpuTemp = hardware?.cpuTempC != null ? `${Math.round(hardware.cpuTempC)}°C` : null;
   const primaryFan = hardware?.fans?.[0]?.rpm ? `${hardware.fans[0].rpm} RPM` : null;
   const sensorSummary = [cpuTemp, primaryFan].filter(Boolean).join(' · ');
@@ -187,8 +182,6 @@ export function SystemWidget({
       aria-label="系统状态挂件"
       className={`hd-os-widget ${visible ? 'is-open' : 'is-hidden'}`}
     >
-      <div className="hd-os-w-sec text-[10px] text-white/68">{healthLabel}</div>
-
       {/* System Resources (Admin) */}
       {isAdmin && (
         <div className="hd-os-w-sec">
