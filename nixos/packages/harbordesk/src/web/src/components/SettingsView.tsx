@@ -35,7 +35,6 @@ import type {
   SystemStatus,
   ThemeMode,
 } from '../types';
-import { ManagementPortPanel } from './ManagementPortPanel';
 import { HostOverviewStrip } from './HostOverviewStrip';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { BackupsPanel } from './MaintenancePanels';
@@ -45,7 +44,6 @@ import { ScheduleField } from './ScheduleField';
 import { UsersPanel } from './UsersPanel';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
-import { RestartWorkbenchButton } from './RestartWorkbenchButton';
 import { SystemUpdateView } from './SystemUpdateView';
 
 type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'updates';
@@ -209,7 +207,7 @@ export function SettingsView({
       ? ([['system', isAdmin ? '账户与备份' : '我的账户', ShieldCheck]] as const)
       : []),
     ...(isAdmin
-      ? ([['updates', '系统更新与电源', ArrowUpCircle]] as const)
+      ? ([['updates', '系统更新', ArrowUpCircle]] as const)
       : []),
   ];
 
@@ -242,14 +240,13 @@ export function SettingsView({
           )}
         </div>
         <div className="flex items-center gap-2">
-        {live && isAdmin && <RestartWorkbenchButton />}
-        <button
+        {tab === 'general' && <button
           type="button"
           onClick={onRefreshStatus}
           className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
         >
           <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
-        </button>
+        </button>}
         </div>
       </header>
 
@@ -352,8 +349,6 @@ export function SettingsView({
                   </div>
                 )}
               </section>
-
-              {isAdmin && live && <ManagementPortPanel />}
 
               {isAdmin && <HostOverviewStrip />}
 

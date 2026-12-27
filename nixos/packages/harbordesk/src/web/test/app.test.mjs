@@ -16,6 +16,7 @@ const { outputFiles } = await build({
       return { path: args.path, namespace: 'test' };
     });
     build.onResolve({ filter: /^\.\.\/BrandLogo$/ }, args => ({ path: './components/BrandLogo', namespace: 'test' }));
+    build.onResolve({ filter: /^\.\.\/PowerMenuButton$/ }, args => ({ path: './components/PowerMenuButton', namespace: 'test' }));
     build.onResolve({ filter: /^\.\.\/\.\.\/hostApi$/ }, args => ({ path: './hostApi', namespace: 'test' }));
     build.onLoad({ filter: /.*/, namespace: 'test' }, args => {
       if (args.path === './api') return { contents: 'export const fetchStatus=(...a)=>globalThis.appTest.status(...a); export const fetchHardware=(...a)=>globalThis.appTest.hardware(...a); export const fetchSystemInfo=async()=>({needsSetup:false}); export const fetchAuthMe=async()=>globalThis.appTest.user; export const authLogout=(...a)=>globalThis.appTest.logout(...a); export const fetchDemoState=async()=>({}); export const runDemoAction=async()=>({});' };

@@ -40,7 +40,7 @@ test('SystemWidget does not hardcode a stale fallback version string', () => {
     'utf8',
   );
   assert.doesNotMatch(widgetSrc, /status\?\.version \?\? '/);
-  assert.match(widgetSrc, /status\?\.version &&/);
+  assert.doesNotMatch(widgetSrc, /BrandLogo|status\?\.version/);
 });
 
 test('runAutoBump ignores ancillary changes and bumps once per functional change', () => {

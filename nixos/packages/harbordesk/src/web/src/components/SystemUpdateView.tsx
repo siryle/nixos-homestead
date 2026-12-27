@@ -1,23 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
   GitBranch,
   GitCompare,
   History,
   Loader2,
-  Power,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import {
   diffSystemGenerations,
   fetchSystemJob,
   fetchSystemOverview,
-  sendSystemPower,
   startSystemGC,
   startSystemRollback,
   startSystemUpgrade,
@@ -29,7 +25,6 @@ import {
 import { formatBytes } from '../lib/format';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
-import { RestartWorkbenchButton } from './RestartWorkbenchButton';
 
 interface SystemUpdateViewProps {
   onToast: (msg: string) => void;
@@ -105,7 +100,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   const [gcOpen, setGcOpen] = useState(false);
   const [gcDays, setGcDays] = useState(30);
 
-  const [powerModal, setPowerModal] = useState<'reboot' | 'poweroff' | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -124,7 +118,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   }, [load]);
 
   const jobRunning = overview?.job?.status === 'running';
-  const powerPending = Boolean(overview?.power?.pending);
 
   useEffect(() => {
     if (!jobRunning) return;
@@ -142,18 +135,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [jobRunning, load]);
-
-  useEffect(() => {
-    if (!powerPending) return;
-    const timer = window.setInterval(() => {
-      setOverview((prev) => {
-        if (!prev?.power?.pending) return prev;
-        const next = Math.max(0, (prev.power.remainingSec ?? 0) - 1);
-        return { ...prev, power: { ...prev.power, remainingSec: next } };
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [powerPending]);
 
   async function runUpgrade(mode: HostUpgradeMode, confirm?: string) {
     setBusy(true);
@@ -217,31 +198,8 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
     }
   }
 
-  async function submitPower(action: 'reboot' | 'poweroff' | 'cancel', confirm?: string) {
-    setBusy(true);
-    setError('');
-    try {
-      const power = await sendSystemPower(action, confirm);
-      setOverview((prev) => (prev ? { ...prev, power } : prev));
-      setPowerModal(null);
-      setConfirmText('');
-      onToast(
-        action === 'cancel'
-          ? '已取消电源操作'
-          : action === 'reboot'
-            ? '服务器将在 5 秒后重启'
-            : '服务器将在 5 秒后关机',
-      );
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const actionsDisabled =
     busy || jobRunning || !overview?.helperConnected || !overview?.actionReady;
-  const powerDisabled = busy || jobRunning || !overview?.helperConnected;
 
   return (
     <div className="space-y-5">
@@ -260,28 +218,8 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         </div>
       )}
 
-      {powerPending && overview?.power && (
-        <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-[var(--danger)] font-medium">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              服务器将在 <strong className="font-mono-num">{overview.power.remainingSec ?? 0}</strong> 秒后
-              {overview.power.action === 'poweroff' ? '关机' : '重启'}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={`h-8 ${buttonClass}`}
-            disabled={busy}
-            onClick={() => void submitPower('cancel')}
-          >
-            取消操作
-          </button>
-        </div>
-      )}
-
       {/* Top status strip */}
-      <section className="rounded-[14px] hd-card p-4 flex flex-wrap items-center justify-between gap-4">
+      <section aria-label="系统状态" className="rounded-[14px] hd-card p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-2 text-xs min-w-0">
           <div>
             <div className="text-[11px] text-[var(--fg-3)]">当前世代</div>
@@ -319,28 +257,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
             onClick={() => void load()}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
-          </button>
-          <button
-            type="button"
-            className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
-            disabled={powerDisabled}
-            onClick={() => {
-              setConfirmText('');
-              setPowerModal('reboot');
-            }}
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> 重启服务器
-          </button>
-          <button
-            type="button"
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger-soft)] text-xs font-medium disabled:opacity-40 cursor-pointer transition-colors"
-            disabled={powerDisabled}
-            onClick={() => {
-              setConfirmText('');
-              setPowerModal('poweroff');
-            }}
-          >
-            <Power className="w-3.5 h-3.5" /> 关机
           </button>
         </div>
       </section>
@@ -603,76 +519,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         </div>
       </section>
 
-      {/* Card 3: Power & Danger Zone */}
-      <section className="rounded-[14px] hd-card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold m-0 flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-[var(--warning)]" />
-            电源与危险操作
-          </h2>
-          {jobRunning && (
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] bg-[var(--warning-soft)] text-[var(--warning)] font-medium">
-              升级任务执行期间已自动锁定关机与重启
-            </span>
-          )}
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3.5 flex flex-col justify-between gap-3">
-            <div>
-              <div className="font-semibold">重启工作台</div>
-              <p className="text-[11px] text-[var(--fg-3)] m-0 mt-1">
-                仅重新加载 HarborDesk 进程，不影响 Docker 容器与系统服务。
-              </p>
-            </div>
-            <div>
-              <RestartWorkbenchButton />
-            </div>
-          </div>
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3.5 flex flex-col justify-between gap-3">
-            <div>
-              <div className="font-semibold">重启服务器</div>
-              <p className="text-[11px] text-[var(--fg-3)] m-0 mt-1">
-                延迟 5 秒后执行 systemctl reboot（期间可取消），需输入 REBOOT 确认。
-              </p>
-            </div>
-            <div>
-              <button
-                type="button"
-                className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
-                disabled={powerDisabled}
-                onClick={() => {
-                  setConfirmText('');
-                  setPowerModal('reboot');
-                }}
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> 重启服务器
-              </button>
-            </div>
-          </div>
-          <div className="rounded-xl border border-[var(--danger)]/25 bg-[var(--danger-soft)]/40 p-3.5 flex flex-col justify-between gap-3">
-            <div>
-              <div className="font-semibold text-[var(--danger)]">关闭服务器</div>
-              <p className="text-[11px] text-[var(--fg-3)] m-0 mt-1">
-                延迟 5 秒后安全关机（期间可取消），需输入 POWEROFF 确认。
-              </p>
-            </div>
-            <div>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--danger)]/50 text-[var(--danger)] hover:bg-[var(--danger-soft)] text-xs font-medium disabled:opacity-40 cursor-pointer transition-colors"
-                disabled={powerDisabled}
-                onClick={() => {
-                  setConfirmText('');
-                  setPowerModal('poweroff');
-                }}
-              >
-                <Power className="w-3.5 h-3.5" /> 关闭服务器
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* Switch confirmation modal */}
       {switchModal && (
         <Modal
@@ -808,45 +654,6 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         </Modal>
       )}
 
-      {/* Power confirmation modal */}
-      {powerModal && (
-        <Modal
-          title={powerModal === 'poweroff' ? '确认关闭服务器' : '确认重启服务器'}
-          onClose={() => { if (!busy) setPowerModal(null); }}
-          footer={
-            <>
-              <button type="button" className={buttonClass} disabled={busy} onClick={() => setPowerModal(null)}>取消</button>
-              <button
-                type="button"
-                className="rounded-[10px] px-4 py-2 bg-[var(--danger)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
-                disabled={busy || confirmText !== (powerModal === 'poweroff' ? 'POWEROFF' : 'REBOOT')}
-                onClick={() => void submitPower(powerModal, confirmText)}
-              >
-                {busy ? '正在提交…' : powerModal === 'poweroff' ? '确认关机' : '确认重启'}
-              </button>
-            </>
-          }
-        >
-          <div className="space-y-3 text-xs">
-            <p className="text-[var(--fg-2)] m-0">
-              {powerModal === 'poweroff'
-                ? '确认后服务器将在 5 秒倒计时结束时安全关机，倒计时内可随时取消。'
-                : '确认后服务器将在 5 秒倒计时结束时重启，期间所有容器与网络将短暂断开。'}
-            </p>
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium">
-                请输入 <code className="font-mono">{powerModal === 'poweroff' ? 'POWEROFF' : 'REBOOT'}</code> 确认
-              </span>
-              <input
-                className={`${fieldClass} h-9 font-mono`}
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-                placeholder={powerModal === 'poweroff' ? 'POWEROFF' : 'REBOOT'}
-              />
-            </label>
-          </div>
-        </Modal>
-      )}
     </div>
   );
 }

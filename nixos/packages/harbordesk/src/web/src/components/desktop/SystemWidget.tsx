@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { fetchNetworkOverview, type HostNetTrafficPoint } from '../../hostApi';
 import { formatBytes, formatSpeed } from '../../lib/format';
 import type { DemoMount, DemoSnapshot, HardwareInfo, PageId, SystemStatus } from '../../types';
-import { BrandLogo } from '../BrandLogo';
 
 export interface StoragePoolEntry {
   id: string;
@@ -102,7 +101,6 @@ export function SystemWidget({
   visible,
   live = false,
   isAdmin,
-  status,
   snapshot,
   hardware,
   storagePools,
@@ -189,38 +187,7 @@ export function SystemWidget({
       aria-label="系统状态挂件"
       className={`hd-os-widget ${visible ? 'is-open' : 'is-hidden'}`}
     >
-      {/* Host Header */}
-      <div className="hd-os-w-sec">
-        <div className="flex items-center gap-2.5">
-          <BrandLogo className="w-8 h-8 rounded-[9px]" />
-          <div className="min-w-0 flex-1">
-            <div
-              className="text-[12.5px] font-semibold leading-tight tracking-tight text-white truncate"
-              title={snapshot?.workspace?.info?.name || status?.hostname || 'HarborDesk'}
-            >
-              HarborDesk
-            </div>
-            <div className="flex items-center gap-1.5 text-[10px] text-white/68 mt-0.5 truncate">
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{
-                  background: dockerConnected === false ? '#fbbf24' : '#34d399',
-                  boxShadow:
-                    dockerConnected === false
-                      ? '0 0 8px rgba(251,191,36,0.75)'
-                      : '0 0 8px rgba(52,211,153,0.9)',
-                }}
-              />
-              <span className="truncate">{healthLabel}</span>
-            </div>
-          </div>
-          {status?.version && (
-            <span className="text-[9.5px] font-mono-num px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/82 shrink-0">
-              v{status.version}
-            </span>
-          )}
-        </div>
-      </div>
+      <div className="hd-os-w-sec text-[10px] text-white/68">{healthLabel}</div>
 
       {/* System Resources (Admin) */}
       {isAdmin && (

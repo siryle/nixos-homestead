@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import { formatBytes } from '../lib/format';
 import { BrandLogo } from './BrandLogo';
+import { PowerMenuButton } from './PowerMenuButton';
 import {
   formatTaskBytes,
   formatTaskSpeed,
@@ -335,6 +336,7 @@ export function ClassicSidebarShell({
             </div>
           </div>
         </div>
+        {isAdmin && !isDemo && <PowerMenuButton className="w-7 h-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] hover:text-rose-500 cursor-pointer shrink-0" />}
         {!isDemo && (
           <button
             type="button"

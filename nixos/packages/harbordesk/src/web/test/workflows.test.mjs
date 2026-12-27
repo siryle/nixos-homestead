@@ -361,18 +361,104 @@ test('Settings runtime status keeps Docker collection errors visible and unknown
 });
 
 test('system settings present one workbench, identity and configuration database', async () => {
+  let refreshes = 0;
+  globalThis.fetch=async(url)=>Response.json(String(url).includes('/backups') ? [] : {});
   await render('SettingsView', {
     live: true, isAdmin: true, currentUser: { id: 1, username: 'admin', role: 'admin' },
     status: { hostname:'nas', os:'linux', arch:'amd64', goVersion:'go1.27.5', dataDir:'/var/lib/harbordesk', stacksDir:'/opt/stacks', database:'/var/lib/harbordesk/harbordesk.db', webHost:'127.0.0.1', webPort:'8090', services:{} },
     theme:'light', stacks:[], mounts:[], registries:[],
     automation: { hostLabel:'nas', backupSchedule:'off', updateCheckSchedule:'off', autoUpdateSchedule:'off', blacklist:[] },
-    onThemeChange:noop, onRefreshStatus:noop, onAction:async()=>{}, onToast:noop,
+    onThemeChange:noop, onRefreshStatus:()=>{refreshes++;}, onAction:async()=>{}, onToast:noop,
   });
   await click('常规与状态');
   assert.match(document.body.textContent, /路径与配置库/);
   assert.match(document.body.textContent, /harbordesk\.db/);
   assert.ok(!/工作台入口与转码|127\.0\.0\.1:8090/.test(document.body.textContent));
   assert.ok(!/FileShelf|StackPier|Linky|16601/.test(document.body.textContent));
+  assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]'), null);
+  assert.ok(!document.body.textContent.includes('修改端口'));
+  assert.ok(![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='重启工作台'));
+  await click('刷新状态');
+  assert.equal(refreshes,1);
+  for (const label of ['外观与桌面','存储与容器','账户与备份']) {
+    await click(label);
+    assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'),label);
+  }
+  await click('系统更新');
+  assert.equal([...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='重启工作台').length,0);
+  assert.ok(document.querySelector('[aria-label="系统状态"]'));
+  assert.ok(!document.body.textContent.includes('电源与危险操作'));
+});
+
+test('desktop power menu keeps three actions in one dialog with confirmation and cancellation', async()=>{
+  const calls=[];
+  let power={pending:false};
+  globalThis.fetch=async(url,init={})=>{
+    const body=init.body?JSON.parse(init.body):null;
+    calls.push({url:String(url),body});
+    if (init.method==='POST') {
+      power=body.action==='cancel' ? {pending:false} : {pending:true,remainingSec:5,action:body.action};
+      return Response.json(power);
+    }
+    return Response.json({helperConnected:true,actionReady:true,generations:[],uptimeSec:100,power});
+  };
+  await render('PowerMenuButton',{});
+  assert.equal(document.querySelectorAll('button').length,1);
+  const entry=document.querySelector('[aria-label="电源"]');
+  await act(async()=>entry.click());
+  const dialog=document.querySelector('[role="dialog"]');
+  for (const label of ['重启工作台','重启服务器','关闭服务器']) {
+    const buttons=[...document.querySelectorAll('button')].filter(b=>b.textContent.trim()===label);
+    assert.equal(buttons.length,1,label);
+    assert.ok(dialog.contains(buttons[0]),label);
+  }
+  assert.ok(!document.body.textContent.includes('电源与危险操作'));
+  for (const [label,word,confirm] of [['重启服务器','REBOOT','确认重启'],['关闭服务器','POWEROFF','确认关机']]) {
+    await click(label);
+    const dialog=[...document.querySelectorAll('[role="dialog"]')].at(-1);
+    assert.ok(dialog);
+    assert.equal([...dialog.querySelectorAll('button')].find(b=>b.textContent===confirm).disabled,true);
+    const input=dialog.querySelector('input');
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(input,word);
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    await click(confirm);
+    assert.match(document.body.textContent,/服务器将在.*秒后/);
+    await click('取消操作');
+    assert.ok(!document.body.textContent.includes('取消操作'));
+  }
+  assert.deepEqual(calls.filter(c=>c.body).map(c=>c.body.action),['reboot','cancel','poweroff','cancel']);
+});
+
+test('power menu disables actions during system jobs and restores pending cancellation after reopening',async()=>{
+  let job={status:'running'};
+  let power={pending:false};
+  globalThis.fetch=async()=>Response.json({helperConnected:true,job,power});
+  await render('PowerMenuButton',{});
+  await act(async()=>document.querySelector('[aria-label="电源"]').click());
+  for(const label of ['重启工作台','重启服务器','关闭服务器']) {
+    assert.equal([...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label).disabled,true);
+  }
+  await act(async()=>document.querySelector('[aria-label="关闭窗口"]').click());
+  job={status:'idle'};power={pending:true,action:'reboot',remainingSec:4};
+  await act(async()=>document.querySelector('[aria-label="电源"]').click());
+  assert.match(document.body.textContent,/服务器将在.*4.*秒后重启/);
+  assert.ok([...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='取消操作'));
+});
+
+test('system widget retains telemetry without branding or version',async()=>{
+  await render('desktop/SystemWidget',{
+    visible:true,isAdmin:true,live:false,status:{version:'9.9.9'},
+    snapshot:{workspace:{info:{cpu:30,totalMemory:1024,usedMemory:512,connected:true}},containers:[],mounts:[],stacks:[]},
+    hardware:null,storagePools:[],onOpenApp:noop,
+  });
+  const widget=document.querySelector('[aria-label="系统状态挂件"]');
+  assert.ok(widget);
+  assert.ok(!/HarborDesk|9\.9\.9/.test(widget.textContent));
+  assert.match(widget.textContent,/系统资源/);
+  assert.match(widget.textContent,/容器运行/);
+  assert.equal(widget.querySelector('img'),null);
 });
 
 async function changePort(label,value) {
@@ -390,10 +476,15 @@ test('management port saves separately and requires an explicit workbench restar
     return Response.json(init.method==='PUT'?{...managementConfig,httpPort:8091,restartRequired:true}:managementConfig);
   };
   await render('ManagementPortPanel',{});
+  assert.equal(document.querySelector('[role="dialog"]'),null);
+  assert.match(document.body.textContent,/工作台访问.*http:\/\/nas.test/);
+  await click('修改端口');
   await changePort('HTTP 管理端口','8091');
   await act(async()=>document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
   assert.deepEqual(calls.filter(c=>c.method==='PUT').map(c=>[c.url,c.body.httpPort]),[['/api/harbordesk/settings/management',8091]]);
   assert.match(document.body.textContent,/8091.*重启工作台后生效/);
+  assert.equal(document.querySelector('[role="dialog"]'),null);
+  assert.ok([...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='重启工作台'));
   assert.ok(calls.every(c=>!c.url.endsWith('/restart')));
 });
 
@@ -404,10 +495,51 @@ test('management port range validation rejects out-of-range ports before saving'
     return Response.json(managementConfig);
   };
   await render('ManagementPortPanel',{});
+  await click('修改端口');
   await changePort('HTTP 管理端口','65536');
   await act(async()=>document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
   assert.match(document.querySelector('[role="alert"]').textContent,/1–65535/);
   assert.ok(calls.every(method=>method==='GET'));
+});
+
+test('network routes place workbench access above listeners and omit refresh from diagnostics', async()=>{
+  globalThis.fetch=async(url)=>Response.json(String(url).includes('/settings/management')
+    ? managementConfig
+    : {interfaces:[],routes:[],listeningPorts:[{protocol:'tcp',local:'0.0.0.0:8090',process:'harbordesk'}],traffic:[]});
+  await render('NetworkView',{onToast:noop});
+  assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
+  await click('路由与监听端口');
+  const access=document.querySelector('[aria-label="工作台访问"]');
+  assert.ok(access);
+  assert.ok(access.closest('section.hd-card').querySelector('table').textContent.includes('0.0.0.0:8090'));
+  assert.ok(access.compareDocumentPosition(access.closest('section.hd-card').querySelector('table')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  await click('修改端口');
+  await changePort('HTTP 管理端口','8092');
+  await click('取消');
+  await click('修改端口');
+  assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]').value,'8090');
+  await click('取消');
+  assert.ok([...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
+  await click('连通性诊断');
+  assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
+  assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
+});
+
+test('management port failed load can retry without allowing an uninitialized save', async()=>{
+  let failed=true;
+  const writes=[];
+  globalThis.fetch=async(url,init={})=>{
+    if (init.method==='PUT') writes.push(init.body);
+    return failed ? Response.json({error:'无法加载端口'},{status:500}) : Response.json(managementConfig);
+  };
+  await render('ManagementPortPanel',{});
+  assert.equal([...document.querySelectorAll('button')].find(b=>b.textContent==='修改端口').disabled,true);
+  assert.equal(document.querySelector('[role="dialog"]'),null);
+  failed=false;
+  await click('重新加载');
+  await click('修改端口');
+  assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]').value,'8090');
+  assert.equal(writes.length,0);
 });
 
 test('restart button reads saved ports and only sends a confirmed restart', async()=>{

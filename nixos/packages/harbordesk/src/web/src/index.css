@@ -683,7 +683,8 @@ button:active:not(:disabled) {
 /* Unified Weightless Frosted System Widget */
 .hd-os-widget {
   position: absolute;
-  top: 54px;
+  bottom: 18px;
+  max-height: calc(100% - 76px);
   right: 16px;
   width: 248px;
   z-index: 15;
@@ -695,7 +696,7 @@ button:active:not(:disabled) {
     0 22px 52px -14px rgba(0, 0, 0, 0.48),
     inset 0 0.5px 0 rgba(255, 255, 255, 0.30);
   color: rgba(255, 255, 255, 0.94);
-  overflow: hidden;
+  overflow: auto;
   transition: opacity 240ms cubic-bezier(.22,.61,.36,1), transform 240ms cubic-bezier(.22,.61,.36,1);
 }
 .hd-os-widget.is-hidden {

@@ -33,6 +33,7 @@ import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
+import { ManagementPortPanel } from './ManagementPortPanel';
 
 type NetTab = 'interfaces' | 'routes' | 'diag';
 
@@ -358,9 +359,9 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             </span>
           )}
         </div>
-        <button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
+        {tab !== 'diag' && <button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
           <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
-        </button>
+        </button>}
       </header>
 
       <div className="flex-1 min-h-0 overflow-auto p-6 space-y-5">
@@ -621,6 +622,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
                 <h2 className="text-sm font-semibold m-0">监听端口</h2>
               </div>
+              <ManagementPortPanel />
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">

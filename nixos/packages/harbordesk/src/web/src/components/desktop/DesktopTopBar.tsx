@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { request } from '../../api';
+import { PowerMenuButton } from '../PowerMenuButton';
 import type { AuthUser, PageId } from '../../types';
 import {
   formatTaskBytes,
@@ -508,6 +509,7 @@ export function DesktopTopBar({
             <Settings className="w-[14px] h-[14px]" strokeWidth={1.7} />
           </button>
 
+          {!isDemo && authUser?.role === 'admin' && <PowerMenuButton className="hd-os-tb-btn hover:!bg-red-500/25 hover:!text-red-200" />}
           <span className="w-[0.5px] h-3.5 bg-white/20 mx-0.5 hidden sm:block" />
 
           <div className="hidden sm:flex items-center gap-1.5 pl-1 pr-0.5 text-[11px] font-medium text-white/90">

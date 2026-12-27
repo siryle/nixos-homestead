@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Save } from 'lucide-react';
 import { request } from '../api';
 import type { ManagementConfig } from '../lib/workbench';
-import { fieldClass } from './ManagementUI';
+import { buttonClass, fieldClass } from './ManagementUI';
+import { Modal } from './Modal';
+import { RestartWorkbenchButton } from './RestartWorkbenchButton';
 
 export function ManagementPortPanel() {
+  const [open, setOpen] = useState(false);
+  const formId = useId();
   const [httpPort, setHTTPPort] = useState('8090');
   const [management, setManagement] = useState<ManagementConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -36,6 +40,7 @@ export function ManagementPortPanel() {
         body: JSON.stringify({ httpPort: parsed }),
       });
       setManagement(saved);
+      setOpen(false);
       setMessage(
         saved.restartRequired
           ? `配置已保存，HTTP 管理端口 ${saved.httpPort} 将在重启工作台后生效。`
@@ -78,19 +83,39 @@ export function ManagementPortPanel() {
   const disabled = busy || loading || !loaded;
 
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void savePort();
-      }}
-    >
-      <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[var(--border)]">
-          <h2 className="text-sm font-semibold m-0">管理端口</h2>
+    <>
+      <section aria-label="工作台访问" className="px-5 py-4 border-b border-[var(--border)] flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <span className="font-medium">工作台访问</span>
+            <span className="text-[var(--fg-3)]">管理地址</span>
+            <span className="font-mono-num break-all">{window.location.origin}</span>
+          </div>
+          <button type="button" disabled={disabled} className={`shrink-0 ${buttonClass}`} onClick={() => {
+            setHTTPPort(String(management!.httpPort));
+            setError('');
+            setMessage('');
+            setOpen(true);
+          }}>修改端口</button>
         </div>
-
-        <div className="p-5 space-y-3 text-xs">
-          <label className="flex flex-col gap-1.5 max-w-xs">
+        {loading && <p role="status" className="m-0 text-xs text-[var(--fg-3)]">正在加载端口配置…</p>}
+        {!loading && !loaded && <div className="flex flex-wrap items-center gap-2 text-xs">
+          <p role="alert" className="m-0 text-[var(--danger)]">{error}</p>
+          <button type="button" onClick={() => setLoadRevision(n => n + 1)} className="text-[var(--accent)] cursor-pointer">重新加载</button>
+        </div>}
+        {management?.restartRequired ? <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className="m-0 text-xs text-[var(--warning)]">当前监听 {management.runningPort}，已保存 {management.httpPort}，重启工作台后生效</p>
+          <RestartWorkbenchButton />
+        </div> : message && <p role="status" className="m-0 text-xs text-[var(--success)]">{message}</p>}
+      </section>
+      {open && <Modal title="修改管理端口" onClose={() => { if (!busy) setOpen(false); }} footer={<>
+        <button type="button" disabled={busy} className={buttonClass} onClick={() => setOpen(false)}>取消</button>
+        <button type="submit" form={formId} disabled={disabled} className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors">
+          <Save className="w-3.5 h-3.5" />{busy ? '正在保存…' : '保存端口'}
+        </button>
+      </>}>
+        <form id={formId} className="flex flex-col gap-4 text-xs" onSubmit={e => { e.preventDefault(); void savePort(); }}>
+          <label className="flex flex-col gap-2">
             <span className="text-[12px] font-medium text-[var(--fg)]">
               HTTP 管理端口
             </span>
@@ -106,49 +131,14 @@ export function ManagementPortPanel() {
               onChange={(e) => setHTTPPort(e.target.value)}
             />
           </label>
-          {management?.restartRequired && (
-            <p className="m-0 rounded-lg bg-[var(--warning-soft)] px-3 py-2 text-[11px] text-[var(--warning)]">
-              当前监听 {management.runningPort}，已保存 {management.httpPort} 待重启生效。
-            </p>
-          )}
-          {loading && <p className="text-[var(--fg-3)] m-0">正在加载…</p>}
-          {!loading && !loaded && (
-            <button
-              type="button"
-              onClick={() => setLoadRevision((n) => n + 1)}
-              className="text-[var(--accent)] cursor-pointer"
-            >
-              重新加载
-            </button>
-          )}
+          <p className="m-0 text-[var(--fg-3)]">修改后需重启工作台生效</p>
           {error && (
             <p role="alert" className="text-[var(--danger)] m-0">
               {error}
             </p>
           )}
-          {message && (
-            <p role="status" className="text-[var(--success)] m-0">
-              {message}
-            </p>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)]/50">
-          <span className="text-[11px] text-[var(--fg-3)]">
-            {management?.restartRequired
-              ? `已保存 ${management.httpPort}，重启工作台后生效`
-              : '修改后需重启工作台生效'}
-          </span>
-          <button
-            type="submit"
-            disabled={disabled}
-            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
-          >
-            <Save className="w-3.5 h-3.5" />
-            {busy ? '正在保存…' : '保存端口'}
-          </button>
-        </div>
-      </section>
-    </form>
+        </form>
+      </Modal>}
+    </>
   );
 }

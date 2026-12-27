@@ -5,7 +5,7 @@ import { workbenchRestartURL, type ManagementConfig } from '../lib/workbench';
 import { buttonClass } from './ManagementUI';
 import { Modal } from './Modal';
 
-export function RestartWorkbenchButton() {
+export function RestartWorkbenchButton({ disabled = false }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState<ManagementConfig | null>(null);
   const [error, setError] = useState('');
@@ -67,7 +67,7 @@ export function RestartWorkbenchButton() {
 
   const target = restarting ? workbenchRestartURL(restarting, window.location.href) : '';
   return <>
-    <button type="button" className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`} onClick={() => {setTimedOut(false);setOpen(true);}}>
+    <button type="button" disabled={disabled} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`} onClick={() => {setTimedOut(false);setOpen(true);}}>
       <RotateCw className="w-3.5 h-3.5" /> 重启工作台
     </button>
     {open && <Modal title={restarting ? '正在重启工作台' : '重启工作台'} onClose={() => { if (!busy && !restarting) setOpen(false); }} footer={restarting ? <a href={target} className={buttonClass}>重新连接</a> : <>
