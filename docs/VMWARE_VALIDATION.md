@@ -1,5 +1,24 @@
 # VMware 验证记录
 
+## 2026-12-27：新版离线 ISO 断网装机与默认端口 80 全流程验证（`882da9c`）
+
+使用提交 `882da9c` 生成的新版离线安装镜像 `nixos-homestead-installer-26.11-x86_64.iso`（`2016165888` 字节，SHA-256 `46ffad8021684e560d2aec23246743b9a06a258deede0c91699c202240533999`），在 VMware Workstation 测试虚拟机中**物理断开虚拟网卡**（`ethernet0.startConnected = "FALSE"`）完成全流程断网装机验证。
+
+### 本轮修复的离线安装问题
+
+1. **`nixos/installer/iso.nix` 缺少构建期依赖**：目标机重新生成 `hardware-configuration.nix` 与 `settings.nix` 时触发 `libcap-text-verifier`、`shellcheck-minimal`、`nukeReferences`、`kmod`、`kmod.dev`、`makeWrapper`、`dieHook`、`cpio`、`zstd`、`xz`、`findXMLCatalogs`、`nixos-install-tools` 及 `kernel.modules` 等构建依赖缺失，此前会级联尝试从 `stage0-posix` 重编源码。补齐至 `system.extraDependencies` 后，模拟差异化硬件与静态 IP 目标机的离线闭包缺失数为 `0`。
+2. **`nixos/installer/homelab-install.sh` 两步离线安装**：`nixos-install --flake` 默认通过 `--store /mnt` 触发构建，未能复用 Live ISO 宿主 store 中已预置的构建期工具。改为先在 Live ISO 宿主 store 执行 `nix build --offline --no-link --print-out-paths`，再执行 `nixos-install --system "$offline_system"` 拷贝闭包并安装引导，实测零在线回退一次成功。
+3. **`tty1` 自动启动与 ISO 命名**：将标记文件由 `/run/homelab-install-started` 改为 `/tmp/homelab-install-started-$UID`，消除自动登录 `nixos` 用户时的 `Permission denied` 提示；改用 `image.baseName = lib.mkForce "nixos-homestead-installer-26.11-x86_64"`，使构建直接输出 `nixos-homestead-installer-26.11-x86_64.iso`。
+
+### 执行与结果
+
+- 断网启动新版 ISO，`tty1` 无权限报错并自动启动安装向导；确认目标系统盘为 40 GiB 虚拟盘，两块数据盘（`11111111-2222-4333-8444-555555555555`、`22222222-3333-4444-8555-666666666666`）未触碰。
+- 运行原生 `sudo homelab-install --disk "$DISK" --iface ens160 --user admin --net-mode dhcp --confirm-wipe "$DISK"`（未指定 `--web-port`），退出码 `0`，日志中未出现 `Offline install did not complete`，`settings.nix` 生成 `port = 80;`，`systemd-boot` 引导安装完成。
+- 卸载 ISO 并重连网卡从系统盘启动（DHCP 获取 `192.168.80.129`），`systemctl is-system-running` 为 `running`，`/srv/data-ssd` 自动挂载且 `homelab-data-ssd-ready.service` 为 `active`，`ens160` 防火墙放行 TCP `80` 和 `445`。未挂载目标数据盘 `1b56c28a-...` 时，`homelab-storage-ready.service` 与 `harbordesk.service` 保持未启动，保护逻辑正常。
+- 将测试数据盘 UUID `11111111-...` 接入 `settings.nix` 并切换后（将旧 `994:992` 目录移至 `/srv/storage/appdata/harbordesk.legacy-994` 备份以避免属主冲突），`harbordesk.service`、`harbordesk-syshelper.service`、`docker.service`、`homelab-storage-ready.service`、`homelab-data-ssd-ready.service` 均为 `active`。
+- 运行中 `harbordesk` 进程 UID/GID 为 `1000`（`admin`），`CapEff`/`CapBnd`/`CapAmb` 均为 `0000000000000400`（仅 `CAP_NET_BIND_SERVICE`），`NoNewPrivs=1`，监听 `*:80`。
+- 从 Windows 宿主机访问 `http://192.168.80.129/` 返回 HTTP `200`，`/healthz` 返回 `{"app":"harbordesk","mode":"integrated","status":"ok"}`，加载的 CSS 资源包含 `.settings-status-fan-row` 与 `4.6ch` 风扇转速右对齐样式。
+
 ## 2026-12-27：新部署默认管理端口 80
 
 在既有 VMware Workstation 测试虚拟机 `192.168.80.128`（NixOS 26.11）中，使用独立空数据目录和临时 systemd 服务验证本次源码。测试没有分区、格式化磁盘或覆盖原有 HarborDesk 数据。
