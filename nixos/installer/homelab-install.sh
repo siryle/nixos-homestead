@@ -668,14 +668,24 @@ if [[ -z "$offline_nixpkgs_real" && -e "$OFFLINE_NIXPKGS_DIR" ]]; then
 fi
 if [[ -n "$offline_nixpkgs_real" && -d "$offline_nixpkgs_real" && ! -L "$offline_nixpkgs_real" ]]; then
   log "Trying offline install from embedded Nix store ($offline_nixpkgs_real)..."
-  if nixos-install --no-root-passwd \
-    --no-channel-copy \
-    --no-write-lock-file \
-    --option experimental-features 'nix-command flakes' \
-    --option substituters "auto?trusted=1" \
-    --option flake-registry "" \
-    --override-input nixpkgs "path:${offline_nixpkgs_real}" \
-    --flake "path:${TARGET_REPO}/nixos#homeserver"; then
+  # Build in the live host store first so Nix reuses embedded build-time tools
+  # (nixos-install --flake uses --store /mnt, which misses host-store build inputs),
+  # then install the resulting closure into /mnt.
+  if offline_system="$(nix build \
+      --offline \
+      --no-link \
+      --print-out-paths \
+      --no-write-lock-file \
+      --option experimental-features 'nix-command flakes' \
+      --option flake-registry "" \
+      --override-input nixpkgs "path:${offline_nixpkgs_real}" \
+      "path:${TARGET_REPO}/nixos#nixosConfigurations.homeserver.config.system.build.toplevel")" \
+    && [[ "$offline_system" == /nix/store/* && -e "$offline_system" ]] \
+    && nixos-install --no-root-passwd \
+      --no-channel-copy \
+      --system "$offline_system" \
+      --option experimental-features 'nix-command flakes' \
+      --option substituters "auto?trusted=1"; then
     install_ok=1
   else
     log "Offline install did not complete; retrying online from cache.nixos.org..."
