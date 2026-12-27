@@ -192,7 +192,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         name: String(s.name ?? s.relPath ?? ''),
         code: s.hasPassword ? '需提取码' : '公开',
         expiry: s.expiresAt ? formatTime(s.expiresAt) : '永久有效',
-        mode: s.allowDownload === false ? '仅预览' : '可下载',
+        paused: Boolean(s.paused), views: Number(s.views), downloads: Number(s.downloads), maxDownloads: Number(s.maxDownloads), expiresAt: String(s.expiresAt ?? ''),
+        mode: s.collect ? '仅收集' : s.allowDownload === false ? '仅预览' : '可下载',
         url: resolveShareURL({ token, url: typeof s.url === 'string' ? s.url : undefined }),
       };
     });
@@ -207,7 +208,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
     trash = (res.items ?? []).map((t) => ({
       id: String(t.id ?? ''),
       name: String(t.name ?? t.origPath ?? ''),
-      mount: String(t.mountId ?? ''),
+      mount: String(t.mountName || t.mountId || ''),
+      originalPath: String(t.originalPath ?? ''), bytes: Number(t.size ?? 0),
       size: formatBytes(Number(t.size ?? 0), { zero: '—' }),
       deleted: formatTime(t.deletedAt),
     }));
@@ -521,6 +523,9 @@ export async function runLiveAction(
       }
       return permanentIds.length ? `已删除 ${ids.length} 项（远程文件永久删除，本地文件移入回收站）` : `已将 ${ids.length} 项移入回收站`;
     }
+    case 'share.pause':
+      await apiReq('/api/shares/' + encodeURIComponent(String(payload.id)) + '/pause', {method:'POST',body: JSON.stringify({paused:payload.paused})});
+      return payload.paused ? '分享已暂停' : '分享已恢复';
     case 'share.delete':
       await apiReq(
         `/api/shares/${encodeURIComponent(String(payload.id ?? ''))}`,
@@ -529,7 +534,7 @@ export async function runLiveAction(
       return '已取消分享';
     case 'trash.restore':
       await apiReq(
-        `/api/trash/${encodeURIComponent(String(payload.id ?? ''))}/restore`,
+        `/api/trash/${encodeURIComponent(String(payload.id ?? ''))}/restore` + (payload.dir ? '?dir=' + encodeURIComponent(String(payload.dir)) : ''),
         { method: 'POST' },
       );
       return '已还原文件';

@@ -14,8 +14,8 @@ import (
 
 const (
 	metricsHistoryIntervalSec  = 60
-	metricsHistoryRetentionSec = 24 * 3600
-	metricsHistoryMaxRows      = 1500
+	metricsHistoryRetentionSec = 30 * 24 * 3600
+	metricsHistoryMaxRows      = 45000
 	metricsHistoryStartDelay   = 2 * time.Second
 )
 
@@ -156,6 +156,8 @@ func initMetricsHistorySchema(db *sql.DB) error {
 		return nil
 	}
 	_, err := db.Exec(`
+CREATE TABLE IF NOT EXISTS volume_samples(mount INTEGER,day INTEGER,used INTEGER,dirs TEXT,PRIMARY KEY(mount,day));
+CREATE TABLE IF NOT EXISTS disk_samples (ts INTEGER, identity TEXT, sample TEXT, PRIMARY KEY(ts,identity));
 CREATE TABLE IF NOT EXISTS system_metrics_history (
   ts INTEGER PRIMARY KEY,
   cpu_pct REAL NOT NULL,
@@ -227,7 +229,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	if _, err := db.ExecContext(ctx, `
 DELETE FROM system_metrics_history
-WHERE ts NOT IN (SELECT ts FROM system_metrics_history ORDER BY ts DESC LIMIT ?)`,
+WHERE ts <= (SELECT ts FROM system_metrics_history ORDER BY ts DESC LIMIT 1 OFFSET ?)`,
 		metricsHistoryMaxRows,
 	); err != nil {
 		return err
@@ -242,11 +244,12 @@ func queryMetricsHistory(ctx context.Context, db *sql.DB, hours int, now time.Ti
 	}
 	hours = clampMetricsHours(hours)
 	cutoff := now.Unix() - int64(hours)*3600
+	interval := historyInterval(hours)
 	rows, err := db.QueryContext(ctx, `
 SELECT ts, cpu_pct, mem_pct, load1, cpu_temp_c, disk_temp_c, fan1_rpm, fan2_rpm
 FROM system_metrics_history
-WHERE ts >= ?
-ORDER BY ts ASC`, cutoff)
+WHERE ts IN (SELECT max(ts) FROM system_metrics_history WHERE ts >= ? GROUP BY ts / ?)
+ORDER BY ts ASC`, cutoff, interval)
 	if err != nil {
 		return nil, err
 	}
@@ -283,9 +286,21 @@ ORDER BY ts ASC`, cutoff)
 	return points, nil
 }
 
+func historyInterval(hours int) int {
+	if hours == 720 {
+		return 3600
+	}
+	if hours == 168 {
+		return 900
+	}
+	return 60
+}
 func clampMetricsHours(hours int) int {
 	if hours < 1 {
 		return 1
+	}
+	if hours == 168 || hours == 720 {
+		return hours
 	}
 	if hours > 24 {
 		return 24
@@ -356,6 +371,7 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 		}
 	}
 	_ = recordMetricsPoint(ctx, s.fsDB.SQL, s.collectMetricsPoint(ctx, time.Now()))
+	s.recordDisks(ctx)
 
 	ticker := time.NewTicker(metricsHistoryIntervalSec * time.Second)
 	defer ticker.Stop()
@@ -365,16 +381,19 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			_ = recordMetricsPoint(ctx, s.fsDB.SQL, s.collectMetricsPoint(ctx, now))
+			if now.Minute()%15 == 0 {
+				s.recordDisks(ctx)
+			}
 		}
 	}
 }
 
 func demoMetricsHistory(hours int, now time.Time) []MetricsHistoryPoint {
-	count := hours * 60
+	count := hours * 3600 / historyInterval(hours)
 	points := make([]MetricsHistoryPoint, 0, count)
 	start := now.Unix() - int64(hours)*3600
 	for i := 0; i < count; i++ {
-		t := start + int64(i)*metricsHistoryIntervalSec
+		t := start + int64(i)*int64(historyInterval(hours))
 		wave := math.Sin(float64(i) / 18.0)
 		cpu := round1(14 + 8*wave)
 		mem := round1(42 + 4*math.Cos(float64(i)/30.0))
@@ -407,7 +426,7 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Demo {
 		writeJSON(w, http.StatusOK, MetricsHistoryResponse{
 			Hours:       hours,
-			IntervalSec: metricsHistoryIntervalSec,
+			IntervalSec: historyInterval(hours),
 			Points:      demoMetricsHistory(hours, now),
 		})
 		return
@@ -415,7 +434,7 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	if s.fsDB == nil || s.fsDB.SQL == nil {
 		writeJSON(w, http.StatusOK, MetricsHistoryResponse{
 			Hours:       hours,
-			IntervalSec: metricsHistoryIntervalSec,
+			IntervalSec: historyInterval(hours),
 			Points:      []MetricsHistoryPoint{},
 		})
 		return
@@ -427,7 +446,7 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, MetricsHistoryResponse{
 		Hours:       hours,
-		IntervalSec: metricsHistoryIntervalSec,
+		IntervalSec: historyInterval(hours),
 		Points:      points,
 	})
 }

@@ -149,6 +149,28 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     })
   );
 
+  systemd.services.homestead-recovery-check = {
+    description = "Verify NAS services on the first boot after recovery";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "harbordesk.service" "docker.service" "samba-smbd.service" ];
+    unitConfig.ConditionPathExists = "/etc/homelab/recovery.pending";
+    path = [ pkgs.systemd pkgs.util-linux pkgs.curl config.virtualisation.docker.package ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      exec > >(tee /var/log/homestead-recovery.log) 2>&1
+      mountpoint -q ${lib.escapeShellArg storageMount}
+      systemctl is-active harbordesk.service harbordesk-syshelper.service docker.service samba-smbd.service homelab-storage-ready.service
+      for unit in harbordesk harbordesk-syshelper docker samba-smbd homelab-storage-ready; do
+        systemctl is-active --quiet "$unit.service"
+      done
+      curl --noproxy '*' -fsS --retry 12 --retry-connrefused --retry-delay 3 http://${probeHost}:${toString cfg.port}/readyz
+      echo
+      docker ps -a --format '{{.Names}} {{.Status}}'
+      echo 'Check persistent volumes and redeploy missing Compose stacks after reviewing their data paths.'
+      mv /etc/homelab/recovery.pending /etc/homelab/recovery.checked
+    '';
+  };
+
   systemd.services.harbordesk = {
     description = "HarborDesk NAS workbench";
     wantedBy = [ "multi-user.target" ] ++ serviceDeps;
@@ -161,10 +183,23 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       pkgs.bash
       config.virtualisation.docker.package
       pkgs.coreutils
+      pkgs.qrencode
     ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg;
 
     environment = {
       HOME = dataPath;
+      HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
+      HD_RECYCLE_DAYS = toString homestead.samba.recycle.retentionDays;
+      HD_SHARE_PATHS = builtins.toJSON (lib.mapAttrsToList (_: rel: "${homestead.storage.mountPoint}/${rel}") homestead.samba.shares);
+      HD_RECOVERY = builtins.toJSON {
+        version = 1;
+        inherit (homestead) hostName network;
+        admin = { inherit (homestead.admin) name uid gid; };
+        storage = { inherit (homestead.storage) uuid fsType mountPoint; };
+        ssd = { inherit (ssd) uuid fsType mountPoint; };
+        inherit (homestead.samba) shares trustedInterfaces;
+        firewall = { inherit openFirewall firewallPorts; };
+      };
       HOST = cfg.host;
       PORT = toString cfg.port;
       HARBORDESK_DATA_DIR = dataPath;

@@ -32,7 +32,8 @@ import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
-type DiskTab = 'disks' | 'mounts' | 'init' | 'smart';
+import {DiskHealth} from './NasPanels';
+type DiskTab = 'health' | 'disks' | 'mounts' | 'init' | 'smart';
 
 export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   const [tab, setTab] = useState<DiskTab>('disks');
@@ -305,6 +306,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
     { id: 'disks' as const, label: '物理磁盘', icon: HardDrive },
     { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert },
     { id: 'init' as const, label: '初始化新盘向导', icon: Plus },
+    {id:'health' as const,label:'健康与休眠',icon:Activity},
     { id: 'smart' as const, label: 'SMART 自检', icon: Activity },
   ];
 
@@ -328,9 +330,9 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             ext4 / xfs · mergerfs
           </span>
         </div>
-        <button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
+        {tab!=='health'&&<button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
           <RefreshCw className="w-3.5 h-3.5" /> 刷新 SMART
-        </button>
+        </button>}
       </header>
 
       <div className="flex-1 min-h-0 overflow-auto p-6 space-y-5">
@@ -724,6 +726,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           </section>
         )}
 
+        {tab==='health'&&<DiskHealth/>}
         {tab === 'smart' && (
           <section className="rounded-[14px] hd-card overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[var(--border)]">

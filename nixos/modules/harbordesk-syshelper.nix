@@ -622,6 +622,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       config.services.samba.package
       networkmanager
       smartmontools
+      hdparm
+      iptables
       gptfdisk
       util-linux
       e2fsprogs
@@ -639,6 +641,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     ];
 
     environment = {
+      HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
+      HD_DOCKER_ROOT = if ssd.enable then "${ssd.mountPoint}/docker" else "/var/lib/docker";
       HARBORDESK_ALLOWED_UIDS = "0,${toString homestead.admin.uid}";
     };
 

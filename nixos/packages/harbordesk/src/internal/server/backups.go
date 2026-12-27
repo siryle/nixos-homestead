@@ -121,9 +121,10 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 				syshelperBundle = raw
 			}
 		}
+		recovery := s.recoveryManifest(ctx)
 		return s.spApp.WithWorkspaceSnapshot(func() error {
 			return workspace.CreateBackupWithOptions(ctx, s.fsDB.SQL, s.cfg.DataDir, s.cfg.StacksDir, filepath.Join(root, id+".zip"), workspace.BackupOptions{
-				SyshelperBundle: syshelperBundle,
+				SyshelperBundle: syshelperBundle, Recovery: recovery,
 			})
 		})
 	})

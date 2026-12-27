@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.2.9"
+const Version = "1.3.0"
 
 type Config struct {
 	Host             string
@@ -380,7 +380,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					if err := s.fsServer.Indexer.ReindexAll(ctx, nil); err != nil {
+					if err := s.fsServer.Indexer.ReindexActive(ctx, nil, s.sleepingMounts(ctx)); err != nil {
 						log.Printf("[fileshelf] periodic index error: %v", err)
 					}
 				}
@@ -510,6 +510,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/harbordesk/avatar/{id}", s.workspaceAvatar)
 	mux.Handle("/api/harbordesk/terminal/ws", s.requireUnifiedAdmin(http.HandlerFunc(s.handleLocalTerminalWS)))
 	mux.Handle("/api/host/capabilities", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostCapabilities)))
+	mux.Handle("/api/host/nas/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleNAS)))
 	mux.Handle("/api/host/smb", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostSMB)))
 	mux.Handle("/api/host/smb/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostSMB)))
 	mux.Handle("/api/host/network", s.requireUnifiedAdmin(http.HandlerFunc(s.handleHostNetwork)))

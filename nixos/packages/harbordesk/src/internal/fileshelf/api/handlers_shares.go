@@ -57,7 +57,10 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		Path          string `json:"path"`
 		Password      string `json:"password"`
 		ExpireHours   int    `json:"expireHours"` // 0 = never
-		AllowDownload *bool  `json:"allowDownload"`
+		Name          string
+		Collect       bool
+		MaxDownloads  int64
+		AllowDownload *bool `json:"allowDownload"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
@@ -74,6 +77,18 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = stat.Name
+	}
+	if len(name) > 512 || req.MaxDownloads < 0 || req.ExpireHours < 0 || req.ExpireHours > 87600 {
+		writeError(w, 400, "名称、有效期或下载次数无效")
+		return
+	}
+	if req.Collect && (!stat.IsDir || m.Kind != store.MountKindLocal || m.ReadOnly || !auth.CanWrite(currentAccess(r).Level(m, cleanRel)) || len(strings.TrimSpace(req.Password)) < 6 || req.ExpireHours == 0) {
+		writeError(w, 400, "收集需选择可写本地目录，设置有效期和至少 6 位提取码")
+		return
+	}
 	rawTok := make([]byte, 16)
 	if _, err := rand.Read(rawTok); err != nil {
 		writeError(w, http.StatusInternalServerError, "无法生成分享令牌")
@@ -105,14 +120,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sh, err := s.DB.CreateShare(&store.Share{
-		Token:         token,
-		UserID:        currentUser(r).ID,
-		MountID:       m.ID,
-		RelPath:       cleanRel,
-		Name:          stat.Name,
+		Token:   token,
+		UserID:  currentUser(r).ID,
+		MountID: m.ID,
+		RelPath: cleanRel,
+		Name:    name, Collect: req.Collect, MaxDownloads: req.MaxDownloads,
 		IsDir:         stat.IsDir,
 		PasswordHash:  pwHash,
-		AllowDownload: allowDl,
+		AllowDownload: allowDl && !req.Collect,
 		ExpiresAt:     exp,
 	})
 	if err != nil {
@@ -152,6 +167,9 @@ func (s *Server) loadActiveShare(token string) (*activeShare, *store.Mount, int,
 	sh, err := s.DB.GetShareByToken(token)
 	if err != nil || sh == nil {
 		return nil, nil, http.StatusNotFound, "分享链接不存在或已失效"
+	}
+	if sh.Paused {
+		return nil, nil, 410, "该分享已暂停"
 	}
 	if sh.ExpiresAt != nil && time.Now().After(*sh.ExpiresAt) {
 		return nil, nil, http.StatusGone, "该分享链接已过期"
@@ -227,6 +245,11 @@ func (s *Server) handlePublicShareInfo(w http.ResponseWriter, r *http.Request) {
 		ext = stat.Ext
 	}
 	s.DB.IncrementShareViews(sh.ID)
+	s.shareEvent(r, sh.ID, "访问")
+	if sh.Collect {
+		writeJSON(w, 200, map[string]any{"unlocked": true, "share": map[string]any{"name": sh.Name, "collect": true, "isDir": true}})
+		return
+	}
 	redirect302 := m.Kind == store.MountKind115 && m.Parse115Config().Redirect302
 	writeJSON(w, http.StatusOK, map[string]any{
 		"share":       sh.Share,
@@ -285,7 +308,7 @@ func (s *Server) handlePublicShareList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, msg)
 		return
 	}
-	if !s.isShareUnlocked(r, sh) {
+	if sh.Collect || !s.isShareUnlocked(r, sh) {
 		writeError(w, http.StatusUnauthorized, "请先输入提取码")
 		return
 	}
@@ -329,7 +352,7 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, msg)
 		return
 	}
-	if !s.isShareUnlocked(r, sh) {
+	if sh.Collect || !s.isShareUnlocked(r, sh) {
 		writeError(w, http.StatusUnauthorized, "请先输入提取码")
 		return
 	}
@@ -350,13 +373,24 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	// Count raw GETs too for capped links: omitting download=1 must not bypass a quota.
+	if r.Method == "GET" && (download || sh.MaxDownloads > 0) {
+		if !s.reserveDownload(sh.ID) {
+			if target.Stream != nil {
+				target.Stream.Close()
+			}
+			writeError(w, 429, "下载次数已用完或分享已暂停")
+			return
+		}
+		s.shareEvent(r, sh.ID, "下载")
+	}
 	s.Storage.ServeDownload(w, r, target, download)
 }
 
 func (s *Server) handlePublicShareThumb(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	sh, m, code, _ := s.loadActiveShare(token)
-	if code != 0 || !s.isShareUnlocked(r, sh) {
+	if code != 0 || sh.Collect || !s.isShareUnlocked(r, sh) {
 		http.NotFound(w, r)
 		return
 	}

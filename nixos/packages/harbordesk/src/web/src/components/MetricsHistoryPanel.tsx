@@ -21,7 +21,7 @@ export interface MetricsHistoryResponse {
   points: MetricsHistoryPoint[];
 }
 
-type RangeHours = 1 | 6 | 24;
+type RangeHours = 1 | 6 | 24 | 168 | 720;
 
 interface SeriesDef {
   key: string;
@@ -478,13 +478,13 @@ export function MetricsHistoryPanel() {
           <div
             role="group"
             aria-label="时间范围"
-            className="inline-flex p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] h-8 items-center"
+            className="inline-flex flex-wrap p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] items-center"
           >
             {(
               [
                 [1, '1 小时'],
                 [6, '6 小时'],
-                [24, '24 小时'],
+                [24, '24 小时'],[168,'7 天'],[720,'30 天'],
               ] as const
             ).map(([h, label]) => {
               const active = hours === h;

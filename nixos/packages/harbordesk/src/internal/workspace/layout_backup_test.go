@@ -298,7 +298,7 @@ func TestWorkspaceBackupWithSyshelperBundle(t *testing.T) {
 	}
 	archive := filepath.Join(t.TempDir(), "with-helper.zip")
 	if err := CreateBackupWithOptions(context.Background(), db, srcRoot, srcStacks, archive, BackupOptions{
-		SyshelperBundle: bundleBytes,
+		SyshelperBundle: bundleBytes, Recovery: json.RawMessage(`{"version":1,"port":80}`),
 	}); err != nil {
 		db.Close()
 		t.Fatal(err)
@@ -329,7 +329,7 @@ func TestWorkspaceBackupWithSyshelperBundle(t *testing.T) {
 		}
 	}
 	zr.Close()
-	if !foundManifest || manifest.SchemaVersion != 1 || !manifest.SyshelperIncluded {
+	if !foundManifest || len(manifest.Recovery) == 0 || manifest.SchemaVersion != 1 || !manifest.SyshelperIncluded {
 		t.Fatalf("unexpected manifest: found=%v %+v", foundManifest, manifest)
 	}
 

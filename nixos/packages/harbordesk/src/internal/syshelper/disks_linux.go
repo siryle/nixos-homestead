@@ -250,6 +250,12 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 	}
 	// Bound concurrent smartctl probes with a shorter per-disk timeout so >5 disks
 	// won't exceed the client's 25s RPC timeout.
+	policies, _ := s.sleepPolicies()
+	for i, d := range ov.Disks {
+		if m, ok := policies[d.Serial]; ok {
+			ov.Disks[i].SleepMinutes = &m
+		}
+	}
 	if ov.SmartctlReady && len(ov.Disks) > 0 {
 		const maxConcurrentSmart = 4
 		sem := make(chan struct{}, maxConcurrentSmart)
@@ -261,6 +267,7 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				smart, _ := s.diskSMARTWithTimeout(ctx, ov.Disks[idx].Path, 3*time.Second)
+				ov.Disks[idx].Smart = &smart
 				ov.Disks[idx].TempC = smart.TempC
 				ov.Disks[idx].Health = smart.Health
 				ov.Disks[idx].PowerOnHours = smart.PowerOnHours

@@ -26,10 +26,18 @@ STATIC_GATEWAY=""
 DNS_INPUT=""
 DNS_SERVERS=()
 DRY_RUN=0
+RECOVER=""
+RECOVERY_HOST=homeserver
+RECOVERY_SHARES='data = "data"; media = "media"; public = "public";'
+RECOVERY_SCRATCH=""
+RECOVERY_DEVICE=""
+RECOVERY_MODE=""
+RECOVERY_DISK_ID=""
 
 usage() {
   cat <<'EOF'
 Usage: sudo homelab-install [options]
+  --recover /path/nas.zip  Recover using a trusted HarborDesk backup, original data disk and blank replacement disk
   --disk /dev/XXX          Target system disk to wipe and partition (auto-detects --expected-model/--expected-serial)
   --expected-model MODEL   Expected target system disk model (env: EXPECTED_MODEL, default: UMISRPEYJ512MML1QWQ)
   --expected-serial SERIAL Expected target system disk serial (env: EXPECTED_SERIAL, default: 5CDFB805B1C0282D)
@@ -176,6 +184,7 @@ prompt_ipv4() {
 
 while (($#)); do
   case "$1" in
+    --recover) (($# >= 2)) && [[ -n "$2" ]] || die "Missing trusted backup"; RECOVER="$2"; shift 2 ;;
     --disk) (($# >= 2)) || die "Missing value for --disk"; TARGET_DISK="$2"; shift 2 ;;
     --expected-model) (($# >= 2)) || die "Missing value for --expected-model"; EXPECTED_MODEL="$2"; shift 2 ;;
     --expected-serial) (($# >= 2)) || die "Missing value for --expected-serial"; EXPECTED_SERIAL="$2"; shift 2 ;;
@@ -196,6 +205,54 @@ while (($#)); do
     *) die "Unknown argument: $1" ;;
   esac
 done
+
+if [[ -n "$RECOVER" ]]; then
+  [[ "$RECOVER" == /* && -f "$RECOVER" && -r "$RECOVER" ]] || die "Use an absolute path to a trusted backup"
+  [[ -z "$CONFIRM_WIPE" ]] || die "Recovery requires interactive wipe confirmation"
+  RECOVERY_SCRATCH="$(mktemp -d)"
+  cleanup_recovery() {
+    if mountpoint -q "$RECOVERY_SCRATCH/original"; then
+      umount "$RECOVERY_SCRATCH/original" || return 1
+    fi
+    if [[ -d "$RECOVERY_SCRATCH/original" ]]; then rmdir "$RECOVERY_SCRATCH/original" || return 1; fi
+    rm -rf --one-file-system -- "$RECOVERY_SCRATCH"
+  }
+  trap cleanup_recovery EXIT
+  # Validate the small, declarative subset before using any value. Never source a backup.
+  unzip -p "$RECOVER" manifest.json | head -c 1048577 > "$RECOVERY_SCRATCH/manifest"
+  (( $(stat -c %s "$RECOVERY_SCRATCH/manifest") <= 1048576 )) || die "Oversized recovery manifest"
+  jq -se '
+    select(length==1) | .[0] |
+    select(.format=="harbordesk/workspace-v1" and .dataDir=="/srv/storage/system/harbordesk" and .stacksDir=="/srv/storage/stacks") |
+    .recovery | select(.version==1 and .storage.mountPoint=="/srv/storage" and
+    (.storage.uuid|test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) and
+    (.storage.fsType=="xfs" or .storage.fsType=="ext4") and
+    (.hostName|test("^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")) and
+    (.admin.uid>=1000 and .admin.gid>=1000) and
+    (.shares|type=="object" and length>0 and all(to_entries[];
+      (.key|test("^[A-Za-z0-9_-]+$")) and (.value|test("^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$")) and
+      (.value|test("^(system|syshelper)(/|$)")|not))))' "$RECOVERY_SCRATCH/manifest" > "$RECOVERY_SCRATCH/profile" || die "Unsupported NAS backup, layout or share paths"
+  profile() { jq -r "$1" "$RECOVERY_SCRATCH/profile"; }
+  ADMIN_USER="$(profile .admin.name)"
+  [[ -n "$ADMIN_USER" ]] || die "Invalid recovery administrator"
+  ADMIN_UID="$(profile .admin.uid)"
+  ADMIN_GID="$(profile .admin.gid)"
+  WEB_PORT="$(profile .port)"
+  PROTECTED_DATA_UUID="$(profile .storage.uuid)"
+  DATA_DISK_FSTYPE="$(profile .storage.fsType)"
+  RECOVERY_HOST="$(profile .hostName)"
+  RECOVERY_SHARES="$(profile '.shares|to_entries[]|(.key|@json)+" = "+(.value|@json)+";"')"
+  if [[ -z "$NET_MODE" ]]; then
+    NET_MODE="$(profile .network.mode)"
+    STATIC_IP="$(profile .network.address)"
+    NETMASK_INPUT="$(profile .network.prefixLength)"
+    STATIC_GATEWAY="$(profile .network.gateway)"
+    DNS_INPUT="$(profile '.network.dns|join(",")')"
+  fi
+  log "Recovery profile: $RECOVERY_HOST, primary disk $PROTECTED_DATA_UUID. The old system SSD and its Docker volumes must be kept separately."
+  if [[ "$(profile .inventoryComplete)" != true ]]; then log "Warning: Docker inventory missing or incomplete"; fi
+  profile '.containers[]? | [.name, .image, ([.mounts[]?.Source]|join(",")), .depends] | @tsv'
+fi
 
 if ! [[ "$ADMIN_UID" =~ ^[0-9]+$ ]] || ! [[ "$ADMIN_GID" =~ ^[0-9]+$ ]]; then
   die "UID and GID must be integers"
@@ -319,6 +376,45 @@ TARGET_DISK="$(readlink -f "$TARGET_DISK")"
 [[ "$(lsblk -dnro TYPE "$TARGET_DISK")" == "disk" ]] || die "Target must be a whole disk, not a partition: $TARGET_DISK"
 if [[ -n "$boot_parent_disk" && "$TARGET_DISK" == "$boot_parent_disk" ]]; then
   die "Refusing to wipe the live boot device: $TARGET_DISK"
+fi
+
+check_replacement() {
+  local devices
+  devices="$(lsblk -nrpo PATH "$TARGET_DISK")" || die "Unable to inspect target"
+  [[ "$devices" == "$TARGET_DISK" ]] || die "Recovery requires a blank target without partitions"
+  [[ -z "$(wipefs -n --noheadings --output TYPE "$TARGET_DISK" || echo unknown)" ]] || die "Recovery target contains signatures"
+  [[ "$(stat -Lc '%t:%T' "$TARGET_DISK")" == "$RECOVERY_DISK_ID" ]] || die "Target changed during recovery"
+  [[ "$(blkid -s UUID -o value "$RECOVERY_DEVICE")" == "$PROTECTED_DATA_UUID" ]] || die "Data disk changed"
+  [[ "$(resolve_parent_disk "$RECOVERY_DEVICE")" != "$TARGET_DISK" ]] || die "Never overwrite original storage"
+}
+
+if [[ -n "$RECOVER" ]]; then
+  RECOVERY_DEVICE="$(blkid -c /dev/null -t "UUID=$PROTECTED_DATA_UUID" -o device || true)"
+  [[ -b "$RECOVERY_DEVICE" ]] || die "Connect exactly one matching original data disk"
+  [[ "$(blkid -s TYPE -o value "$RECOVERY_DEVICE")" == "$DATA_DISK_FSTYPE" ]] || die "Unexpected data filesystem"
+  RECOVERY_DISK_ID="$(stat -Lc '%t:%T' "$TARGET_DISK")"
+  check_replacement
+  # All backup validation and staging happen before the first destructive command.
+  HARBORDESK_DATA_DIR="$RECOVERY_SCRATCH/data" HARBORDESK_STACKS_DIR="$RECOVERY_SCRATCH/stacks" \
+    harbordesk -restore "$RECOVER" -restore-companion || die "Invalid workspace archive"
+  original="$RECOVERY_SCRATCH/original"
+  mkdir "$original"
+  ro_opts="ro,nosuid,nodev,noexec,norecovery"
+  if [[ "$DATA_DISK_FSTYPE" == ext4 ]]; then ro_opts="ro,nosuid,nodev,noexec,noload"; fi
+  mount -o "$ro_opts" "$RECOVERY_DEVICE" "$original"
+  for item in system system/harbordesk stacks; do
+    [[ ! -L "$original/$item" ]] || die "Refusing a symlink in a recovery path"
+  done
+  if [[ -f "$original/system/harbordesk/harbordesk.db" && -s "$original/system/harbordesk/secret.key" ]]; then
+    RECOVERY_MODE=reuse
+    log "Keeping the original workspace and stacks. Existing HarborDesk login remains unchanged."
+  elif [[ ! -e "$original/system/harbordesk" && ! -e "$original/stacks" ]]; then
+    RECOVERY_MODE=restore
+    log "Workspace and stacks absent. Restore both to NEW directories from the validated ZIP."
+  else
+    die "Partial workspace found. Resolve it manually. No existing directories will be replaced."
+  fi
+  umount "$original"
 fi
 
 # Hard safety barrier: never touch the existing 1.8T XFS data disk.
@@ -546,7 +642,7 @@ render_settings() {
   local ssd_uuid="$1"
   cat <<NIX
 {
-  hostName = "homeserver";
+  hostName = "${RECOVERY_HOST}";
   timeZone = "Asia/Shanghai";
 
   admin = {
@@ -607,9 +703,7 @@ NIX
     enable = true;
     trustedInterfaces = [ "${LAN_IFACE}" ];
     shares = {
-      data = "data";
-      media = "media";
-      public = "public";
+      ${RECOVERY_SHARES}
     };
   };
 
@@ -640,7 +734,7 @@ if [[ "$NET_MODE" == "static" ]]; then
 else
   echo "  Network ($LAN_IFACE):        DHCP (automatic)"
 fi
-echo "  Samba shares:                data, media, public (valid user: ${ADMIN_USER}, $LAN_IFACE)"
+echo "  Samba shares:                $RECOVERY_SHARES (valid user: ${ADMIN_USER}, $LAN_IFACE)"
 echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
 echo "  HarborDesk Web UI firewall:  TCP ${WEB_PORT} (open on $LAN_IFACE)"
 echo "  HarborDesk FFmpeg & mount:   enabled, default mounts data/media/public under /srv/storage"
@@ -661,6 +755,7 @@ else
   [[ "$confirm" == "YES" ]] || die "Aborted by user."
 fi
 
+if [[ -n "$RECOVER" ]]; then check_replacement; fi
 log "Partitioning $TARGET_DISK..."
 wipefs -af "$TARGET_DISK"
 parted -s "$TARGET_DISK" mklabel gpt
@@ -748,6 +843,30 @@ if ((! install_ok)); then
     --no-channel-copy \
     --option experimental-features 'nix-command flakes' \
     --flake "path:${TARGET_REPO}/nixos#homeserver"
+fi
+
+if [[ -n "$RECOVER" ]]; then
+  if [[ "$RECOVERY_MODE" == restore ]]; then
+    [[ "$(blkid -s UUID -o value "$RECOVERY_DEVICE")" == "$PROTECTED_DATA_UUID" ]] || die "Original disk changed"
+    mount -o nosuid,nodev,noexec "$RECOVERY_DEVICE" "$original"
+    [[ ! -L "$original/system" && ! -L "$original/stacks" && ! -L "$original/system/harbordesk" && ! -e "$original/system/harbordesk" && ! -e "$original/stacks" ]] || die "Recovery paths changed"
+    mkdir -p "$original/system"
+    chown -R "$ADMIN_UID:$ADMIN_GID" "$RECOVERY_SCRATCH/data" "$RECOVERY_SCRATCH/stacks"
+    if [[ -d "$RECOVERY_SCRATCH/data/syshelper" ]]; then
+      chown -R 0:0 "$RECOVERY_SCRATCH/data/syshelper"
+    fi
+    staged="$(mktemp -d "$original/.recovery-XXXXXXXX")"
+    cp -a "$RECOVERY_SCRATCH/data" "$RECOVERY_SCRATCH/stacks" "$staged/"
+    mv -T --update=none-fail "$staged/stacks" "$original/stacks"
+    if ! mv -T --update=none-fail "$staged/data" "$original/system/harbordesk"; then
+      mv -T --update=none-fail "$original/stacks" "$staged/stacks"
+      die "Could not publish the restored workspace. Staged data remains in $staged"
+    fi
+    rmdir "$staged"
+    umount "$original"
+  fi
+  install -D -m 0600 "$RECOVERY_SCRATCH/profile" /mnt/etc/homelab/recovery.pending
+  log "Verify /var/log/homestead-recovery.log after the first boot. Docker volumes require separate recovery."
 fi
 
 if [[ -n "$ADMIN_PASS" ]]; then

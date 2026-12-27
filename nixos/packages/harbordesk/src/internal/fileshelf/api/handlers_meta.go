@@ -210,7 +210,15 @@ func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权操作此回收站记录")
 		return
 	}
-	m, dstFull, cleanRel, code, msg := s.resolveMountAccess(r, item.MountID, item.OriginalPath, true)
+	dest := item.OriginalPath
+	if dir := r.URL.Query().Get("dir"); dir != "" {
+		if u.Role != "admin" {
+			writeError(w, 403, "仅管理员可指定目录")
+			return
+		}
+		dest = path.Join(dir, path.Base(item.OriginalPath))
+	}
+	m, dstFull, cleanRel, code, msg := s.resolveMountAccess(r, item.MountID, dest, true)
 	if code != 0 {
 		writeError(w, code, msg)
 		return

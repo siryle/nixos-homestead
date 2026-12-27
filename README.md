@@ -21,6 +21,10 @@
 更新 `nixos/flake.lock` 可拉取小版本与安全更新；跨大版本升级时再切换分支。
 HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（当前 `v1.2.4`，以 `src/VERSION` 为准）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。执行 `git config core.hooksPath .githooks` 后，`.githooks/pre-commit` 会在功能代码变更时自动递增 HarborDesk 版本号。
 
+## NAS 管理与离线恢复
+
+[管理功能与恢复手册](docs/NAS_RECOVERY.md) 说明统一回收站、资源监控、硬盘休眠、容器网络、深度扫描、外链收集和更换系统盘后的恢复流程。
+
 ## 从哪里开始
 
 先读 [迁移设计](docs/NIXOS_MIGRATION.md)，安装时再按 [NixOS 安装与运维说明](docs/NIXOS_SETUP.md) 操作。

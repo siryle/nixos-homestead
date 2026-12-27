@@ -275,6 +275,10 @@ type SMARTAttribute struct {
 }
 
 type SMARTDetail struct {
+	PowerCycles    *uint64          `json:"cycles,omitempty"`
+	Pending        *uint64          `json:"pending,omitempty"`
+	Written        *uint64          `json:"written,omitempty"`
+	Tests          []string         `json:"tests,omitempty"`
 	Device         string           `json:"device"`
 	Available      bool             `json:"available"`
 	Standby        bool             `json:"standby,omitempty"`
@@ -293,6 +297,8 @@ type SMARTDetail struct {
 }
 
 type DiskDevice struct {
+	Smart           *SMARTDetail    `json:"smart,omitempty"`
+	SleepMinutes    *int            `json:"sleepMinutes,omitempty"`
 	Name            string          `json:"name"`
 	Path            string          `json:"path"`
 	Model           string          `json:"model"`

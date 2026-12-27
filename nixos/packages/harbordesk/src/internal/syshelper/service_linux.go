@@ -136,6 +136,7 @@ func (s *Service) Serve(ctx context.Context) error {
 	}()
 
 	go s.recoverPendingRollback(ctx)
+	go s.restoreSleep(ctx)
 	sem := make(chan struct{}, maxConcurrentConns)
 	log.Printf("[syshelper] listening on %s (state=%s)", s.cfg.SocketPath, s.cfg.StateDir)
 	for {
@@ -387,6 +388,22 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		log.Printf("[syshelper] audit actor=%s%s net.connection.delete con=%s", req.Actor, peer, p.Connection)
 		return s.netDeleteConnection(ctx, p.Connection)
 	// Disks
+	case "docker.rules":
+		return dockerRules(ctx), nil
+	case "docker.log-size":
+		return dockerLogSize()
+	case "disks.sleep":
+		var p struct {
+			Device, Serial string
+			Minutes        int
+		}
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.diskMu.Lock()
+		defer s.diskMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s disks.sleep dev=%q min=%d", req.Actor, p.Device, p.Minutes)
+		return true, s.changeSleep(ctx, p.Device, p.Serial, p.Minutes)
 	case "disks.overview":
 		return s.disksOverviewCached(ctx)
 	case "disks.smart":

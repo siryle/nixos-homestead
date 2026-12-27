@@ -14,7 +14,7 @@ import (
 )
 
 func floatPtr(v float64) *float64 { return &v }
-func intPtr(v int) *int         { return &v }
+func intPtr(v int) *int           { return &v }
 
 func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 	db, err := fsstore.Open(filepath.Join(t.TempDir(), "metrics.db"))
@@ -34,7 +34,7 @@ func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1735300000, 0)
 
-	// Old point (> 24h) should be pruned when a newer point is inserted.
+	// Older samples are retained for the 7 and 30 day views.
 	oldPt := MetricsHistoryPoint{At: now.Unix() - 25*3600, CPUPct: 5, MemPct: 10, Load1: 0.1}
 	if err := recordMetricsPoint(ctx, db.SQL, oldPt); err != nil {
 		t.Fatal(err)
@@ -66,6 +66,12 @@ func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, hours := range []int{168, 720} {
+		points, e := queryMetricsHistory(ctx, db.SQL, hours, now)
+		if e != nil || len(points) != 3 || historyInterval(hours) < 900 {
+			t.Fatalf("bad long range %d %v %v", hours, points, e)
+		}
+	}
 	pts24, err := queryMetricsHistory(ctx, db.SQL, 24, now)
 	if err != nil {
 		t.Fatal(err)

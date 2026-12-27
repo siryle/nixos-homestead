@@ -85,7 +85,9 @@ function stepState(
   return 'idle';
 }
 
+import {WorkspaceBackupsPanel} from './WorkspaceBackupsPanel';
 export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
+  const [recoveryOpen,setRecoveryOpen]=useState(false);
   const [overview, setOverview] = useState<HostSystemOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -329,6 +331,11 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         </div>
       </section>
 
+      <details onToggle={e=>setRecoveryOpen(e.currentTarget.open)} className="rounded-[14px] hd-card p-5 space-y-4">
+        <summary className="cursor-pointer text-sm font-semibold">灾难恢复 · 离线安装</summary>
+        <p className="text-xs text-[var(--fg-2)] leading-6">下载新备份到独立介质，妥善保管其中的密钥和应用配置。业务文件和 Docker 数据卷需另行备份。更换系统盘后，在新版离线 ISO 中选择恢复已有 NAS，接入原数据盘及空白系统盘。系统会优先沿用原工作台和应用栈，已有目录不会被覆盖。</p>
+        {recoveryOpen&&<WorkspaceBackupsPanel/>}
+      </details>
       {/* Card 1: NixOS & Package Upgrade */}
       <section className="rounded-[14px] hd-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

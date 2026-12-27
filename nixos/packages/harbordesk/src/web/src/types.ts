@@ -11,6 +11,7 @@ export type PageId =
   | 'logs'
   | 'smb'
   | 'network'
+  | 'resources'
   | 'disks'
   | 'settings';
 
@@ -95,6 +96,7 @@ export interface DemoFile {
 }
 
 export interface DemoShare {
+  paused?: boolean; views?: number; downloads?: number; maxDownloads?: number; expiresAt?: string;
   id: string;
   name: string;
   code: string;
@@ -104,6 +106,8 @@ export interface DemoShare {
 }
 
 export interface DemoTrashItem {
+  originalPath?: string;
+  bytes?: number;
   id: string;
   name: string;
   mount: string;

@@ -33,14 +33,14 @@ import (
 )
 
 const (
-	maxNotificationHistory  = 200
-	defaultTempThresholdC   = 55
-	defaultDiskFreePct      = 10
-	defaultCooldownMinutes  = 360
-	notificationTimeout     = 10 * time.Second
-	maxAlertQueueFileBytes  = 64 * 1024
-	maxAlertQueueRetries    = 5
-	engineAlertQueueCap     = 64
+	maxNotificationHistory = 200
+	defaultTempThresholdC  = 55
+	defaultDiskFreePct     = 10
+	defaultCooldownMinutes = 360
+	notificationTimeout    = 10 * time.Second
+	maxAlertQueueFileBytes = 64 * 1024
+	maxAlertQueueRetries   = 5
+	engineAlertQueueCap    = 64
 )
 
 type notificationEvents struct {
@@ -50,6 +50,7 @@ type notificationEvents struct {
 	Container    bool `json:"container"`
 	Backup       bool `json:"backup"`
 	ImageUpdate  bool `json:"imageUpdate"`
+	ShareExpiry  bool `json:"shareExpiry"`
 	NixosUpgrade bool `json:"nixosUpgrade"`
 }
 
@@ -1156,6 +1157,8 @@ func (nm *notificationManager) isEventEnabledLocked(event string) bool {
 		return nm.settings.Events.Backup
 	case "imageUpdate":
 		return nm.settings.Events.ImageUpdate
+	case "shareExpiry":
+		return nm.settings.Events.ShareExpiry
 	case "nixosUpgrade", "nixos":
 		return nm.settings.Events.NixosUpgrade
 	default:
@@ -1867,6 +1870,24 @@ func (s *Server) runResourceAlertPatrol(ctx context.Context) {
 	}
 }
 
+func (s *Server) checkShareExpiry(ctx context.Context, now time.Time) {
+	list, e := s.fsDB.ListShares(0, true)
+	if e != nil {
+		return
+	}
+	for _, sh := range list {
+		if sh.Paused || sh.ExpiresAt == nil || !sh.ExpiresAt.After(now) || sh.ExpiresAt.Sub(now) > 24*time.Hour {
+			continue
+		}
+		var sent int
+		if e := s.fsDB.SQL.QueryRowContext(ctx, "SELECT expiry_notified FROM shares WHERE id=?", sh.ID).Scan(&sent); e != nil || sent != 0 {
+			continue
+		}
+		if s.notifications.dispatchAlert(ctx, "shareExpiry", "info", fmt.Sprintf("share:%d", sh.ID), "外链分享即将到期", fmt.Sprintf("%s 将于 %s 到期", sh.Name, sh.ExpiresAt.Local().Format("2006-01-02 15:04")), "") {
+			_, _ = s.fsDB.SQL.ExecContext(ctx, "UPDATE shares SET expiry_notified=1 WHERE id=?", sh.ID)
+		}
+	}
+}
 func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 	if s.notifications == nil {
 		return
@@ -1874,6 +1895,9 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 	st := s.notifications.snapshotSettings()
 	if !st.Enabled {
 		return
+	}
+	if st.Events.ShareExpiry && s.fsDB != nil {
+		s.checkShareExpiry(ctx, time.Now())
 	}
 	tempThreshold := float64(st.TempThresholdC)
 	diskFreeThreshold := float64(st.DiskFreePctThreshold)

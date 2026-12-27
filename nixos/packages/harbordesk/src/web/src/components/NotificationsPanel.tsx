@@ -24,6 +24,7 @@ export interface NotificationEvents {
   container: boolean;
   backup: boolean;
   imageUpdate: boolean;
+  shareExpiry: boolean;
   nixosUpgrade: boolean;
 }
 
@@ -145,6 +146,7 @@ const DEFAULT_SETTINGS: NotificationSettings = {
     container: true,
     backup: true,
     imageUpdate: true,
+    shareExpiry: false,
     nixosUpgrade: true,
   },
   webhook: { enabled: false, url: '', hasSecret: false },
@@ -169,6 +171,7 @@ const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string])[] = [
   ['container', '容器崩溃/不健康'],
   ['backup', '备份失败'],
   ['imageUpdate', '镜像更新失败'],
+  ['shareExpiry','外链分享即将到期（24 小时内）'],
   ['nixosUpgrade', 'NixOS 升级/回滚完成'],
 ];
 
@@ -182,6 +185,7 @@ const EVENT_SHORT_LABELS: Record<keyof NotificationEvents, string> = {
   container: '容器异常',
   backup: '备份失败',
   imageUpdate: '镜像更新',
+  shareExpiry: '分享到期',
   nixosUpgrade: 'NixOS 升级',
 };
 

@@ -22,17 +22,19 @@ const archiveLimit int64 = 2 << 30
 const SyshelperBundleEntry = "syshelper-state.json"
 
 type Manifest struct {
-	Format            string    `json:"format"`
-	SchemaVersion     int       `json:"schemaVersion"`
-	SyshelperIncluded bool      `json:"syshelperIncluded"`
-	CreatedAt         time.Time `json:"createdAt"`
-	DataDir           string    `json:"dataDir"`
-	StacksDir         string    `json:"stacksDir"`
-	Excluded          []string  `json:"excluded"`
+	Recovery          json.RawMessage `json:"recovery,omitempty"`
+	Format            string          `json:"format"`
+	SchemaVersion     int             `json:"schemaVersion"`
+	SyshelperIncluded bool            `json:"syshelperIncluded"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	DataDir           string          `json:"dataDir"`
+	StacksDir         string          `json:"stacksDir"`
+	Excluded          []string        `json:"excluded"`
 }
 
 // BackupOptions configures optional companion state bundled into a workspace backup.
 type BackupOptions struct {
+	Recovery        json.RawMessage
 	SyshelperBundle []byte
 }
 
@@ -155,6 +157,7 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 		return err
 	}
 	manifest := Manifest{
+		Recovery:          opts.Recovery,
 		Format:            "harbordesk/workspace-v1",
 		SchemaVersion:     1,
 		SyshelperIncluded: len(opts.SyshelperBundle) > 0,
@@ -164,6 +167,9 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 		Excluded:          []string{"缓存和上传分片", "搜索索引缓存", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"},
 	}
 	data, _ := json.MarshalIndent(manifest, "", "  ")
+	if len(data) > 1<<20 {
+		return fmt.Errorf("备份清单超过 1 MiB")
+	}
 	writer, err := zw.Create("manifest.json")
 	if err == nil {
 		_, err = writer.Write(data)

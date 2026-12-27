@@ -17,6 +17,8 @@ let
       nixos-install-tools
       parted
       util-linux
+      unzip
+      harbordeskPkg
       xfsprogs
     ];
     text = builtins.readFile ./homelab-install.sh;
@@ -165,7 +167,14 @@ in
   programs.bash.loginShellInit = lib.mkAfter ''
     if [ "$(tty 2>/dev/null || true)" = "/dev/tty1" ] && [ ! -e "/tmp/homelab-install-started-$UID" ]; then
       touch "/tmp/homelab-install-started-$UID"
-      sudo homelab-install || echo "[homelab-install] Exited. Run 'sudo homelab-install' to retry."
+      echo "1. Install NixOS Homestead    2. Recover existing NAS"
+      read -r -p "Choose [1/2, default 1]: " hd_mode
+      if [ "$hd_mode" = 2 ]; then
+        read -r -p "Trusted backup ZIP (absolute path on mounted USB): " hd_zip
+        sudo homelab-install --recover "$hd_zip" || echo "Recovery stopped. Check the error above."
+      else
+        sudo homelab-install || echo "[homelab-install] Exited. Run 'sudo homelab-install' to retry."
+      fi
     fi
   '';
 

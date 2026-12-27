@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"harbordesk/internal/server"
+	"harbordesk/internal/syshelper"
 	"harbordesk/internal/webui"
 	"harbordesk/internal/workspace"
 )
@@ -25,6 +26,7 @@ func main() {
 	staticDir := flag.String("static-dir", "", "serve frontend from directory instead of embedded dist")
 	rollback := flag.Bool("prepare-rollback", false, "restore pre-migration paths before rolling back a stopped service")
 	backup := flag.String("backup", "", "export complete workbench configuration while the service is stopped")
+	companion := flag.Bool("restore-companion", false, "restore trusted syshelper settings with a workspace backup into a new directory")
 	restore := flag.String("restore", "", "restore a workbench ZIP into empty data and stacks directories")
 	httpPort := flag.Int("http-port", 0, "override the saved HTTP management port (recovery)")
 	flag.Parse()
@@ -47,6 +49,17 @@ func main() {
 		}
 		if err := workspace.RestoreBackup(root, stacks, *restore); err != nil {
 			log.Fatal(err)
+		}
+		if *companion {
+			data, e := workspace.ReadSyshelperBundle(*restore)
+			if e != nil {
+				log.Fatal(e)
+			}
+			if len(data) > 0 {
+				if e = syshelper.ImportBackupBundle(filepath.Join(root, "syshelper"), data); e != nil {
+					log.Fatal(e)
+				}
+			}
 		}
 		fmt.Println("工作台配置已恢复，可使用相同的数据与栈目录启动 HarborDesk")
 		return

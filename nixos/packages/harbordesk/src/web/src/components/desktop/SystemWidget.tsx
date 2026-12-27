@@ -183,7 +183,7 @@ export function SystemWidget({
     >
       {/* System Resources (Admin) */}
       {isAdmin && (
-        <div className="hd-os-w-sec">
+        <button type="button" onClick={()=>onOpenApp('resources')} className="hd-os-w-sec w-full text-left hover:bg-white/6 cursor-pointer">
           <div className="flex items-center justify-between text-[10.5px] text-white/74 mb-2.5">
             <span className="font-medium">系统资源</span>
             {sensorSummary && (
@@ -264,7 +264,7 @@ export function SystemWidget({
               </div>
             </div>
           </div>
-        </div>
+        </button>
       )}
 
       {/* Real-time Network Traffic Sparkline (Admin) */}

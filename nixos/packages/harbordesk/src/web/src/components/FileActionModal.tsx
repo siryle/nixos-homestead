@@ -102,6 +102,7 @@ export function FileActionModal({
   const [dirRevision, setDirRevision] = useState(0);
   const move = initialMove;
   const [code, setCode] = useState('');
+  const [shareName,setShareName]=useState(''), [collect,setCollect]=useState(false), [limit,setLimit]=useState(0);
   const [hours, setHours] = useState(168);
   const [allowDownload, setAllowDownload] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -328,7 +329,7 @@ export function FileActionModal({
               mountId: Number(file.mount),
               path: file.relPath,
               password: code,
-              expireHours: hours,
+              expireHours: hours, name:shareName, collect, maxDownloads:allowDownload&&!collect?limit:0,
               allowDownload,
             }),
           },
@@ -961,10 +962,14 @@ export function FileActionModal({
                 <option value={0}>永久</option>
               </select>
             </label>
+            <label className="grid gap-2">分享名称<input className={input} placeholder={files[0]?.name} value={shareName} onChange={e=>setShareName(e.target.value)}/></label>
+            {files[0]?.kind==='dir'&&<label className="flex items-center gap-2"><input type="checkbox" checked={collect} onChange={e=>setCollect(e.target.checked)}/>仅收集上传（本地目录，需有效期和至少 6 位提取码）</label>}
+            {!collect&&allowDownload&&<label className="grid gap-2">最多下载请求数（0 不限，设限后预览和分段读取也计次）<input className={input} type="number" min={0} value={limit} onChange={e=>setLimit(Number(e.target.value))}/></label>}
             <label className="inline-flex items-center gap-2 text-[var(--fg-2)] hover:text-[var(--fg)] cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={allowDownload}
+                disabled={collect}
+                checked={!collect&&allowDownload}
                 onChange={(e) => setAllowDownload(e.target.checked)}
               />
               允许下载

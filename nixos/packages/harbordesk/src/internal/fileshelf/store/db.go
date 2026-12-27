@@ -66,6 +66,11 @@ type Permission struct {
 }
 
 type Share struct {
+	Paused       bool  `json:"paused"`
+	Collect      bool  `json:"collect"`
+	Downloads    int64 `json:"downloads"`
+	MaxDownloads int64 `json:"maxDownloads"`
+
 	ID            int64      `json:"id"`
 	Token         string     `json:"token"`
 	UserID        int64      `json:"userId"`
@@ -240,6 +245,11 @@ CREATE TABLE IF NOT EXISTS shares (
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS share_events (
+ id INTEGER PRIMARY KEY, share_id INTEGER NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+ at TEXT DEFAULT CURRENT_TIMESTAMP, ip TEXT, action TEXT
+);
+CREATE INDEX IF NOT EXISTS share_event_idx ON share_events(share_id,id);
 CREATE TABLE IF NOT EXISTS trash_items (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	mount_id INTEGER NOT NULL REFERENCES mounts(id) ON DELETE CASCADE,
@@ -274,6 +284,11 @@ CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id,
 `
 	if _, err := db.SQL.Exec(schema); err != nil {
 		return err
+	}
+	for _, column := range []string{"paused", "collect", "downloads", "max_downloads", "uploaded_bytes", "expiry_notified"} {
+		if _, err := db.SQL.Exec("ALTER TABLE shares ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
 	}
 	// Idempotent column migrations for existing databases
 	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'`)
@@ -567,9 +582,9 @@ func (db *DB) CreateShare(s *Share) (*Share, error) {
 		allowDl = 1
 	}
 	res, err := db.SQL.Exec(`
-		INSERT INTO shares(token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.Token, s.UserID, s.MountID, s.RelPath, s.Name, isDir, s.PasswordHash, allowDl, s.ExpiresAt)
+		INSERT INTO shares(token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, collect,max_downloads)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)`,
+		s.Token, s.UserID, s.MountID, s.RelPath, s.Name, isDir, s.PasswordHash, allowDl, s.ExpiresAt, s.Collect, s.MaxDownloads)
 	if err != nil {
 		return nil, err
 	}
@@ -578,18 +593,18 @@ func (db *DB) CreateShare(s *Share) (*Share, error) {
 }
 
 func (db *DB) GetShareByID(id int64) (*Share, error) {
-	return db.scanShare(db.Reader().QueryRow(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at FROM shares WHERE id = ?`, id))
+	return db.scanShare(db.Reader().QueryRow(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at,paused,collect,downloads,max_downloads FROM shares WHERE id = ?`, id))
 }
 
 func (db *DB) GetShareByToken(token string) (*Share, error) {
-	return db.scanShare(db.Reader().QueryRow(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at FROM shares WHERE token = ?`, token))
+	return db.scanShare(db.Reader().QueryRow(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at,paused,collect,downloads,max_downloads FROM shares WHERE token = ?`, token))
 }
 
 func (db *DB) scanShare(row *sql.Row) (*Share, error) {
 	var s Share
 	var isDir, allowDl int
 	var exp sql.NullTime
-	err := row.Scan(&s.ID, &s.Token, &s.UserID, &s.MountID, &s.RelPath, &s.Name, &isDir, &s.PasswordHash, &allowDl, &exp, &s.Views, &s.CreatedAt)
+	err := row.Scan(&s.ID, &s.Token, &s.UserID, &s.MountID, &s.RelPath, &s.Name, &isDir, &s.PasswordHash, &allowDl, &exp, &s.Views, &s.CreatedAt, &s.Paused, &s.Collect, &s.Downloads, &s.MaxDownloads)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -610,9 +625,9 @@ func (db *DB) ListShares(userID int64, isAdmin bool) ([]Share, error) {
 	var rows *sql.Rows
 	var err error
 	if isAdmin {
-		rows, err = db.Reader().Query(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at FROM shares ORDER BY created_at DESC`)
+		rows, err = db.Reader().Query(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at,paused,collect,downloads,max_downloads FROM shares ORDER BY created_at DESC`)
 	} else {
-		rows, err = db.Reader().Query(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at FROM shares WHERE user_id = ? ORDER BY created_at DESC`, userID)
+		rows, err = db.Reader().Query(`SELECT id, token, user_id, mount_id, rel_path, name, is_dir, password_hash, allow_download, expires_at, views, created_at,paused,collect,downloads,max_downloads FROM shares WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	}
 	if err != nil {
 		return nil, err
@@ -623,7 +638,7 @@ func (db *DB) ListShares(userID int64, isAdmin bool) ([]Share, error) {
 		var s Share
 		var isDir, allowDl int
 		var exp sql.NullTime
-		if err := rows.Scan(&s.ID, &s.Token, &s.UserID, &s.MountID, &s.RelPath, &s.Name, &isDir, &s.PasswordHash, &allowDl, &exp, &s.Views, &s.CreatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.Token, &s.UserID, &s.MountID, &s.RelPath, &s.Name, &isDir, &s.PasswordHash, &allowDl, &exp, &s.Views, &s.CreatedAt, &s.Paused, &s.Collect, &s.Downloads, &s.MaxDownloads); err != nil {
 			return nil, err
 		}
 		s.IsDir = isDir == 1

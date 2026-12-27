@@ -43,6 +43,7 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
     desktop: true,
     adminOnly: true,
   },
+  {id:'resources',name:'资源监控',keywords:'CPU 温度 风扇 资源 监控 进程 流量 IOPS',group:'sys',desktop:true,adminOnly:true},
   // Column 2 (top -> bottom)
   {
     id: 'disks',
@@ -238,6 +239,10 @@ export function DesktopAppIcon({
           />
         </Squircle>
       );
+    case 'resources':
+      return <Squircle top="#38bdf8" bot="#115e59" className={className}>
+        <path d="M7 23h7l4-10 7 18 4-11 3 3h5" fill="none" stroke="white" strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round"/>
+      </Squircle>;
     case 'disks':
       return (
         <Squircle top="#E2E8F0" bot="#94A3B8" rim="rgba(255,255,255,0.62)" className={className}>

@@ -276,7 +276,9 @@ func (s *Service) writeAndApplySMBConfig(ctx context.Context, cfg SMBConfig) (SM
 	if err != nil {
 		return SMBStatus{}, err
 	}
-	rendered = injectSMBRecycleConfig(rendered, defaultSMBRecycleDir)
+	if dir, ok := os.LookupEnv("HD_RECYCLE_DIR"); !ok || dir != "" {
+		rendered = injectSMBRecycleConfig(rendered, dir)
+	}
 	// Validate via testparm BEFORE creating/chowning share directories or touching the managed file.
 	tmp, err := os.CreateTemp(filepath.Dir(s.managedSMBPath()), ".smbcheck-*")
 	if err != nil {

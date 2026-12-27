@@ -63,6 +63,7 @@ import {
   type ListColumns,
 } from './files/fileViewHelpers';
 import { QuickLookModal } from './QuickLookModal';
+import { RecyclePanel, ShareTools } from './ShareTools';
 import { ShareAddressButton } from './ShareAddressButton';
 import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
 
@@ -620,7 +621,7 @@ export function FilesView({
           </header>
           <div className="p-6 overflow-auto">
             <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
-              {shares.length === 0 ? (
+              {live ? <ShareTools shares={shares} onAction={onAction} onToast={onToast}/> : shares.length === 0 ? (
                 <div className="py-14 text-center text-sm text-[var(--fg-2)]">
                   暂无外链分享
                 </div>
@@ -670,6 +671,7 @@ export function FilesView({
     );
   }
 
+  if (live && page === 'trash') return <div className="hd-win-body-layout">{filesSidebar}<RecyclePanel trash={trash} onAction={onAction}/></div>;
   if (page === 'trash') {
     return (
       <div className="hd-win-body-layout">

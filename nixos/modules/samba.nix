@@ -45,9 +45,11 @@ let
     fi
     for share_path in ${lib.concatStringsSep " " (map lib.escapeShellArg (lib.attrValues sharePaths))}; do
       recycle_dir="$share_path/$dir_name"
-      if [ -d "$recycle_dir" ]; then
-        ${pkgs.findutils}/bin/find "$recycle_dir" -type f -mtime +${toString recycleRetentionDays} -delete
-        ${pkgs.findutils}/bin/find "$recycle_dir" -mindepth 1 -type d -empty -delete
+      # Samba rename changes inode ctime, even when the original mtime is old.
+      # Later metadata changes may extend retention, never shorten it.
+      if [ -d "$recycle_dir" ] && [ ! -L "$recycle_dir" ]; then
+        ${pkgs.findutils}/bin/find "$recycle_dir" -xdev -type f -ctime +${toString recycleRetentionDays} -delete
+        ${pkgs.findutils}/bin/find "$recycle_dir" -xdev -mindepth 1 -type d -empty -delete
       fi
     done
   '';

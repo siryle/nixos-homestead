@@ -108,6 +108,7 @@ const NetworkView = lazy(() =>
   import('./components/NetworkView').then((m) => ({ default: m.NetworkView })),
 );
 
+const ResourceView=lazy(()=>import('./components/NasPanels').then(m=>({default:m.ResourceView})));
 const DisksView = lazy(() =>
   import('./components/DisksView').then((m) => ({ default: m.DisksView })),
 );
@@ -1193,6 +1194,7 @@ export default function App() {
     if (page === 'logs' && isAdmin) return <LogsView onToast={showToast} />;
     if (page === 'smb' && isAdmin) return <SmbView onToast={showToast} />;
     if (page === 'network' && isAdmin) return <NetworkView onToast={showToast} />;
+    if(page==='resources'&&isAdmin)return <ResourceView/>;
     if (page === 'disks' && isAdmin) return <DisksView onToast={showToast} />;
     if (page === 'tasks' && !isDemo) {
       return (

@@ -55,7 +55,18 @@ function buildSnippet({
   listen 443 ssl http2;
   server_name ${domain};
 
-  # 推荐：仅将 /s/ 外链分享路径暴露公网
+  # 外链页面、静态资源及公开分享 API
+  location /assets/ {
+    proxy_pass ${upstream};
+  }
+  location /api/public/shares/ {
+    client_max_body_size 512m;
+    proxy_pass ${upstream};
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
   location /s/ {
     proxy_pass ${upstream};
     proxy_set_header Host $host;
@@ -93,7 +104,13 @@ function buildSnippet({
 
   if (mode === 'share-only') {
     return `${domain} {
-  # 推荐：仅将 /s/ 外链分享路径暴露公网
+  # 外链页面、静态资源及公开分享 API
+  handle /assets/* {
+    reverse_proxy ${upstream}
+  }
+  handle /api/public/shares/* {
+    reverse_proxy ${upstream}
+  }
   handle /s/* {
     reverse_proxy ${upstream}
   }
@@ -331,7 +348,7 @@ export function ProxySecurityPanel({
       >
         <div className="text-[var(--warning)]">
           <strong>推荐模式：</strong>
-          强烈建议仅将 <code className="font-mono-num font-semibold">/s/</code> 外链分享路径暴露公网，管理后台仅限局域网 / VPN（管理后台拥有 Docker root 等价权限）。
+          公网仅开放 /s/、/assets/ 和 /api/public/shares/，管理后台仅限局域网 / VPN（管理后台拥有 Docker root 等价权限）。
         </div>
         {warningCount > 0 && (
           <ul className="m-0 pl-4 space-y-1 list-disc text-[var(--danger)]">
@@ -352,7 +369,7 @@ export function ProxySecurityPanel({
             <div className="inline-flex p-0.5 rounded-lg bg-white/10">
               {(
                 [
-                  ['share-only', '推荐：仅暴露 /s/ 外链分享'],
+                  ['share-only', '推荐：仅开放外链分享'],
                   ['full', '完整工作台反代'],
                 ] as const
               ).map(([id, label]) => (

@@ -64,6 +64,7 @@ interface StorageAnalyzerPanelProps {
   onToast?: (msg: string) => void;
 }
 
+import {CapacityPanel,VerifyFiles} from './StorageExtras';
 type AnalyzerTab = 'dirs' | 'files' | 'dups';
 
 type KindBucketKey = 'video' | 'image' | 'audio' | 'archive' | 'doc' | 'other';
@@ -277,6 +278,7 @@ export function StorageAnalyzerPanel({
         </button>
       </div>
 
+      <CapacityPanel key={selectedMountId} mount={selectedMountId} navigate={handleNavigateDir}/>
       {error && (
         <div
           role="alert"
@@ -527,9 +529,10 @@ export function StorageAnalyzerPanel({
                       <span className="text-[var(--fg-3)]">· {group.count} 份</span>
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--warning)] text-[11px] font-mono-num tabular-nums font-medium">
-                      可省 {formatBytes(group.reclaimableBytes)}
+                      候选上限 {formatBytes(group.reclaimableBytes)}
                     </span>
                   </div>
+                  <VerifyFiles files={group.files} key={JSON.stringify(group.files)}/>
                   <div className="space-y-1 pl-5">
                     {group.files.map((f) => {
                       const folder = parentFolderPath(f.relPath);

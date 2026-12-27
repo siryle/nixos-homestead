@@ -4,7 +4,7 @@ import { request } from '../api';
 import { renderMarkdownSafe } from '../lib/markdown';
 
 type ShareInfo = {
-  share: { name: string; isDir: boolean; allowDownload: boolean };
+  share: { collect?:boolean; maxDownloads?:number; name: string; isDir: boolean; allowDownload: boolean };
   unlocked: boolean;
   kind: string;
 };
@@ -34,7 +34,7 @@ export function PublicShareView({ token }: { token: string }) {
       .then((data) => {
         if (controller.signal.aborted) return;
         setInfo(data);
-        if (data.unlocked && !data.share.isDir)
+        if (data.unlocked && !data.share.isDir && !data.share.maxDownloads)
           setPreview({
             name: data.share.name,
             relPath: '',
@@ -51,7 +51,7 @@ export function PublicShareView({ token }: { token: string }) {
     return () => controller.abort();
   }, [base, revision]);
   useEffect(() => {
-    if (!info?.unlocked || !info.share.isDir) return;
+    if (!info?.unlocked || info.share.collect || !info.share.isDir) return;
     const controller = new AbortController();
     setLoading(true);
     void request<{ items: SharedFile[] }>(
@@ -178,7 +178,15 @@ export function PublicShareView({ token }: { token: string }) {
             </button>
           </form>
         )}
-        {info?.unlocked && (
+        {info?.unlocked&&info.share.collect&&<label className="grid gap-4 rounded-xl border border-[var(--border)] p-5">上传文件 · 单个最多 512 MiB，链接累计 5 GiB
+          <input type="file" disabled={loading} onChange={async e=>{
+            const file=e.target.files?.[0]; if(!file)return;
+            e.target.value='';setLoading(true);setError('');setText('');
+            try{await request(base+'/collect?'+new URLSearchParams({name:file.name}),{method:'POST',body:file,headers:{'X-HarborDesk-Upload':'1','Content-Type':'application/octet-stream'}});setText('上传完成')}
+            catch(e){setError((e as Error).message)}finally{setLoading(false)}
+          }}/>{text}</label>}
+        {info?.unlocked&&!info.share.collect&&!!info.share.maxDownloads&&!info.share.isDir&&<a href={base+'/raw?download=1'}>下载文件</a>}
+        {info?.unlocked && !info.share.collect && (
           <>
             {info.share.isDir && (
               <>

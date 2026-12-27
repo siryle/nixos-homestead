@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.2.9"
+const Version = "1.3.0"
 
 type ctxKey string
 
@@ -149,6 +149,7 @@ func (s *Server) Router() http.Handler {
 		api.Route("/public/shares/{token}", func(ps chi.Router) {
 			ps.Get("/", s.handlePublicShareInfo)
 			ps.Post("/unlock", s.handlePublicShareUnlock)
+			ps.Post("/collect", s.collectUpload)
 			ps.Get("/list", s.handlePublicShareList)
 			ps.Get("/raw", s.handlePublicShareRaw)
 			ps.Head("/raw", s.handlePublicShareRaw)
@@ -210,6 +211,8 @@ func (s *Server) Router() http.Handler {
 			// Shares management
 			pr.Get("/shares", s.handleListShares)
 			pr.Post("/shares", s.handleCreateShare)
+			pr.Get("/shares/{id}/events", s.shareControls)
+			pr.Post("/shares/{id}/pause", s.shareControls)
 			pr.Delete("/shares/{id}", s.handleDeleteShare)
 
 			// Admin routes

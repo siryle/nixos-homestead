@@ -37,6 +37,35 @@ async function loadModule(relPath) {
   return mod.exports;
 }
 
+test('NAS windows combine both trash sources and use the chosen container for diagnostics',async()=>{
+ const env=setupDom();
+ const {createRoot}=await import('react-dom/client');
+ const root=createRoot(document.getElementById('root'));
+ try{
+ let probe;
+ globalThis.fetch=async(url,opts)=>{
+   if(url.endsWith('/recycle'))return Response.json([{root:'/srv/storage/media',path:'movie.mkv',size:1024,id:'x',deleted:new Date().toISOString(),days:27}]);
+   if(url.endsWith('/docker-network'))return Response.json({items:[{ID:'a'.repeat(64),Name:'sample',Running:true,Mode:'bridge',Ports:{'80/tcp':[{HostPort:'28080',HostIp:'0.0.0.0'}]},Networks:{}}],firewall:{},rules:{}});
+   if(url.endsWith('/probe')){probe=JSON.parse(opts.body);return Response.json('HTTP 200')}
+   throw Error(url)
+ };
+ const {RecyclePanel}=await loadModule('../src/components/ShareTools.tsx');
+ await act(async()=>{root.render(React.createElement(RecyclePanel,{trash:[{id:'1',mount:'data',name:'memo.txt',deleted:'today'}]}))});
+ await act(async()=>{await flush()});
+ assert.match(document.body.textContent,/memo.txt/);
+ assert.match(document.body.textContent,/movie.mkv/);
+ assert.match(document.body.textContent,/27 天/);
+ const {DockerNetwork}=await loadModule('../src/components/NasPanels.tsx');
+ await act(async()=>{root.render(React.createElement(DockerNetwork))});
+ await act(async()=>{await flush()});
+ const click=async label=>act(async()=>{Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes(label)).click();await flush()});
+ await click('28080');
+ await click('测试');
+ assert.deepEqual(probe,{id:'a'.repeat(64),mode:'http',host:'10.10.10.10',port:28080});
+ assert.match(document.body.textContent,/HTTP 200/);
+ }finally{await act(async()=>root.unmount());env.restore()}
+});
+
 function setupDom(url = 'http://10.10.10.10') {
   const dom = new JSDOM('<div id="root"></div>', {
     url,
@@ -278,7 +307,10 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     const eventsGrid = eventsHeading.nextElementSibling;
     assert.ok(eventsGrid);
     assert.match(eventsGrid.className, /\blg:grid-cols-4\b/);
-    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 7);
+    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 8);
+    const expiry = Array.from(eventsGrid.querySelectorAll('label')).find(l => l.textContent.includes('外链分享即将到期'));
+    assert.equal(expiry.querySelector('input').checked,false);
+    await act(async()=>{expiry.querySelector('input').click();await flush()});
     assert.doesNotMatch(eventsSection.textContent, /硬盘健康状态异常|超过上方阈值|可用空间低于/);
 
     const secretInput = document.querySelector('input[aria-label="Webhook Secret"]');
@@ -297,6 +329,7 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     assert.equal(savedBody.tempThresholdC, 52);
     assert.equal(savedBody.diskFreePctThreshold, 12);
     assert.equal(savedBody.events.nixosUpgrade, false);
+    assert.equal(savedBody.events.shareExpiry, true);
     assert.equal(savedBody.smtp.tlsMode, 'tls');
     assert.equal('secret' in savedBody.webhook, false);
     assert.equal('clearSecret' in savedBody.webhook, false);
@@ -355,7 +388,7 @@ test('ProxySecurityPanel renders live check status, warnings, recommended share-
     });
 
     const text = document.body.textContent ?? '';
-    assert.match(text, /强烈建议仅将 \/s\/ 外链分享路径暴露公网/);
+    assert.ok(text.includes('公网仅开放 /s/、/assets/ 和 /api/public/shares/，管理后台仅限局域网 / VPN'));
     assert.match(text, /10\.10\.10\.1:54321/);
     assert.match(text, /203\.0\.113\.5/);
     assert.match(text, /127\.0\.0\.1,10\.0\.0\.0\/8/);
@@ -363,6 +396,8 @@ test('ProxySecurityPanel renders live check status, warnings, recommended share-
 
     const pre = () => document.querySelector('pre')?.textContent ?? '';
     assert.match(pre(), /location \/s\//);
+    assert.ok(pre().includes('location /api/public/shares/'));
+    assert.ok(pre().includes('location /assets/'));
     assert.match(pre(), /http:\/\/10\.10\.10\.22:8080/);
     assert.match(pre(), /share\.myhome\.test/);
 
@@ -372,6 +407,7 @@ test('ProxySecurityPanel renders live check status, warnings, recommended share-
     assert.ok(caddyBtn);
     await act(async () => caddyBtn.click());
     assert.match(pre(), /handle \/s\/\*/);
+    assert.ok(pre().includes('handle /api/public/shares/*'));
     assert.match(pre(), /reverse_proxy http:\/\/10\.10\.10\.22:8080/);
 
     const fullBtn = Array.from(document.querySelectorAll('button')).find((b) =>
@@ -1177,6 +1213,11 @@ test('MetricsHistoryPanel fetches 24h metrics, switches to 6h, renders SVG paths
     assert.ok((document.body.textContent ?? '').includes('性能与温度趋势'));
     assert.ok((document.body.textContent ?? '').includes('1350 RPM'));
 
+    for(const [name,hours] of [['7 天',168],['30 天',720]]){
+      const btn=Array.from(document.querySelectorAll('button')).find(b=>b.textContent?.trim()===name);
+      await act(async()=>{btn.click();await flush()});
+      assert.ok(requestedUrls.some(u=>u.endsWith('/metrics/history?hours='+hours)));
+    }
     // Switch to 6 小时 and return null sensor values
     nullSensors = true;
     const range6Btn = Array.from(document.querySelectorAll('button')).find(

@@ -116,6 +116,9 @@ func (idx *Indexer) Close() error {
 	return idx.searchDB.Close()
 }
 
+func (idx *Indexer) SkipLocal(path string) bool {
+	return idx.isSkippedPath(path) || shouldSkipIndexedDir(filepath.Base(path))
+}
 func shouldSkipIndexedDir(name string) bool {
 	if strings.EqualFold(name, fsops.TrashDirName) || strings.HasPrefix(name, ".") {
 		return true
@@ -129,6 +132,9 @@ func shouldSkipIndexedDir(name string) bool {
 }
 
 func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total int64)) error {
+	return idx.ReindexActive(ctx, progress, nil)
+}
+func (idx *Indexer) ReindexActive(ctx context.Context, progress func(done, total int64), sleeping []string) error {
 	mounts, err := idx.db.ListMounts()
 	if err != nil {
 		return err
@@ -139,6 +145,16 @@ func (idx *Indexer) ReindexAll(ctx context.Context, progress func(done, total in
 	var failures []error
 	for _, m := range mounts {
 		activeIDs[m.ID] = true
+		skip := false
+		for _, p := range sleeping {
+			if m.Path == p || strings.HasPrefix(m.Path, p+"/") {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

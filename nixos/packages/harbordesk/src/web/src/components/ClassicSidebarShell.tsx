@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  Activity,
   Bell,
   Box,
   FolderInput,
@@ -74,6 +75,7 @@ const CORE_NAV_ITEMS: readonly SidebarNavItem[] = [
 ];
 
 const SYSTEM_NAV_ITEMS: readonly SidebarNavItem[] = [
+  {id:'resources',label:'资源监控',icon:Activity,adminOnly:true},
   { id: 'disks', label: '磁盘管理', icon: HardDrive, adminOnly: true },
   { id: 'network', label: '网络管理', icon: Network, adminOnly: true },
   { id: 'terminal', label: '本地终端', icon: Terminal, adminOnly: true },
@@ -91,6 +93,7 @@ const PAGE_LABELS: Record<PageId, string> = {
   stacks: '容器与栈',
   smb: '文件共享',
   scripts: '用户脚本',
+  resources:'资源监控',
   disks: '磁盘管理',
   network: '网络管理',
   terminal: '本地终端',

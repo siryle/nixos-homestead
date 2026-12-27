@@ -1012,6 +1012,17 @@ func ParseSmartctlFull(device string, data []byte, exitCode int) SMARTDetail {
 		return detail
 	}
 	var payload struct {
+		Cycles *uint64 `json:"power_cycle_count"`
+		Tests  struct {
+			Standard struct {
+				Table []struct {
+					Status struct {
+						String string `json:"string"`
+					} `json:"status"`
+					Hours int `json:"lifetime_hours"`
+				} `json:"table"`
+			} `json:"standard"`
+		} `json:"ata_smart_self_test_log"`
 		ModelName    string `json:"model_name"`
 		SerialNumber string `json:"serial_number"`
 		Device       struct {
@@ -1027,6 +1038,8 @@ func ParseSmartctlFull(device string, data []byte, exitCode int) SMARTDetail {
 			Hours *uint64 `json:"hours"`
 		} `json:"power_on_time"`
 		NVMeSmartHealth struct {
+			Written        *uint64  `json:"data_units_written"`
+			Cycles         *uint64  `json:"power_cycles"`
 			PercentageUsed *int     `json:"percentage_used"`
 			MediaErrors    *uint64  `json:"media_errors"`
 			PowerOnHours   *uint64  `json:"power_on_hours"`
@@ -1095,7 +1108,26 @@ func ParseSmartctlFull(device string, data []byte, exitCode int) SMARTDetail {
 		v := *payload.NVMeSmartHealth.MediaErrors
 		detail.MediaErrors = &v
 	}
+	detail.PowerCycles = payload.Cycles
+	if detail.PowerCycles == nil {
+		detail.PowerCycles = payload.NVMeSmartHealth.Cycles
+	}
+	if v := payload.NVMeSmartHealth.Written; v != nil {
+		b := *v * 512000
+		detail.Written = &b
+	}
+	for _, t := range payload.Tests.Standard.Table {
+		detail.Tests = append(detail.Tests, fmt.Sprintf("%d h · %s", t.Hours, t.Status.String))
+	}
 	for _, row := range payload.ATASmartAttributes.Table {
+		if row.ID == 197 {
+			v := row.Raw.Value
+			detail.Pending = &v
+		}
+		if row.ID == 12 && detail.PowerCycles == nil {
+			v := row.Raw.Value
+			detail.PowerCycles = &v
+		}
 		detail.Attributes = append(detail.Attributes, SMARTAttribute{
 			ID:        row.ID,
 			Name:      row.Name,

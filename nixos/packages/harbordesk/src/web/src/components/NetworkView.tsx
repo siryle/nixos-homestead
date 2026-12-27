@@ -37,7 +37,8 @@ import { Modal } from './Modal';
 import { ManagementPortPanel } from './ManagementPortPanel';
 import { ProxySecurityPanel } from './ProxySecurityPanel';
 
-type NetTab = 'interfaces' | 'routes' | 'access' | 'diag';
+import {DockerNetwork} from './NasPanels';
+type NetTab = 'docker' | 'interfaces' | 'routes' | 'access' | 'diag';
 
 function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   if (points.length < 2) {
@@ -337,6 +338,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
     { id: 'interfaces' as const, label: '接口与流量', icon: Activity },
     { id: 'routes' as const, label: '路由与监听端口', icon: Router },
     { id: 'access' as const, label: '访问与反代', icon: ShieldCheck },
+    {id:'docker' as const,label:'容器网络',icon:Router},
     { id: 'diag' as const, label: '连通性诊断', icon: Stethoscope },
   ];
 
@@ -372,7 +374,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             <RefreshCw className="w-3.5 h-3.5" /> 重新检测
           </button>
         ) : (
-          tab !== 'diag' && (
+          tab !== 'diag' && tab !== 'docker' && (
             <button
               type="button"
               onClick={() => void load()}
@@ -677,6 +679,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
           </div>
         )}
 
+        {tab==='docker'&&<DockerNetwork/>}
         {tab === 'diag' && (
           <section className="rounded-[14px] hd-card p-5 flex flex-col gap-4 max-w-2xl">
             <h2 className="text-sm font-semibold m-0">连通性诊断</h2>
