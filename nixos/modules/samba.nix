@@ -116,12 +116,16 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     enable = true;
     nssmdns4 = true;
     openFirewall = false;
-    allowInterfaces = cfg.samba.trustedInterfaces;
-    publish = {
-      enable = true;
-      addresses = true;
-      workstation = true;
-      userServices = true;
+    settings = {
+      server = {
+        allow-interfaces = cfg.samba.trustedInterfaces;
+      };
+      publish = {
+        disable-publishing = false;
+        disable-user-service-publishing = false;
+        publish-addresses = true;
+        publish-workstation = true;
+      };
     };
     extraServiceFiles = {
       smb = ''
