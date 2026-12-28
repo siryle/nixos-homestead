@@ -149,7 +149,26 @@ export interface DemoNetwork {
   name: string;
   driver: string;
   subnet: string;
+  gateway?: string;
+  ipRange?: string;
+  parent?: string;
+  hostAccess?: boolean;
+  shimName?: string;
   containers: number;
+}
+
+export interface MacvlanParentOption {
+  name: string;
+  driver?: string;
+  mac?: string;
+  speedMbps?: number;
+  state: string;
+  ipv4?: string;
+  subnet?: string;
+  gateway?: string;
+  suggestedIpRange?: string;
+  defaultRoute?: boolean;
+  shimName: string;
 }
 
 export interface DemoRegistryAccount {
@@ -220,6 +239,13 @@ export interface LiveContainer {
     localOnly: boolean;
     hostIp?: string;
     ambiguous?: boolean;
+  }[];
+  networks?: {
+    name: string;
+    driver?: string;
+    ipAddress?: string;
+    prefixLen?: number;
+    gateway?: string;
   }[];
   cpu: number | null;
   memory: number | null;

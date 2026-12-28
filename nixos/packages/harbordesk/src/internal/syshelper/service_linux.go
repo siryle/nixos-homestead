@@ -137,6 +137,7 @@ func (s *Service) Serve(ctx context.Context) error {
 	}()
 
 	go s.recoverPendingRollback(ctx)
+	go s.syncMacvlanOnStart(ctx)
 	go s.restoreSleep(ctx)
 	sem := make(chan struct{}, maxConcurrentConns)
 	log.Printf("[syshelper] listening on %s (state=%s)", s.cfg.SocketPath, s.cfg.StateDir)
@@ -388,6 +389,29 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		defer s.netMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s net.connection.delete con=%s", req.Actor, peer, p.Connection)
 		return s.netDeleteConnection(ctx, p.Connection)
+	// Docker Macvlan Host-Access
+	case "macvlan.status":
+		return s.macvlanStatus(ctx)
+	case "macvlan.parents":
+		return s.macvlanParents(ctx)
+	case "macvlan.sync":
+		var p MacvlanSyncRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.netMu.Lock()
+		defer s.netMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s macvlan.sync net=%s parent=%s range=%s hostAccess=%v", req.Actor, peer, p.NetworkName, p.Parent, p.IPRange, p.HostAccess)
+		return s.macvlanSync(ctx, p)
+	case "macvlan.remove":
+		var p MacvlanRemoveRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.netMu.Lock()
+		defer s.netMu.Unlock()
+		log.Printf("[syshelper] audit actor=%s%s macvlan.remove net=%s", req.Actor, peer, p.NetworkName)
+		return s.macvlanRemoveEntry(ctx, p.NetworkName)
 	// Disks
 	case "docker.rules":
 		return dockerRules(ctx), nil
@@ -601,7 +625,7 @@ func (s *Service) capabilities() Capabilities {
 	tools := map[string]bool{}
 	for _, name := range []string{
 		"smbd", "testparm", "pdbedit", "smbpasswd", "smbstatus", "smbcontrol",
-		"nmcli", "ip", "ss", "smartctl", "lsblk", "findmnt", "blkid",
+		"nmcli", "ip", "ss", "arptables", "iptables", "smartctl", "lsblk", "findmnt", "blkid",
 		"sgdisk", "sfdisk", "mkfs.ext4", "mkfs.xfs", "mount", "umount", "systemd-mount", "systemd-run", "mergerfs", "fusermount3",
 		"nix", "nixos-rebuild", "nvd", "git", "systemctl", "nix-collect-garbage",
 	} {

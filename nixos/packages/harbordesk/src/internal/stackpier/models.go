@@ -38,21 +38,30 @@ type Mount struct {
 	Destination string `json:"Destination,omitempty"`
 }
 
+type ContainerNetwork struct {
+	Name      string `json:"name"`
+	Driver    string `json:"driver,omitempty"`
+	IPAddress string `json:"ipAddress,omitempty"`
+	PrefixLen int    `json:"prefixLen,omitempty"`
+	Gateway   string `json:"gateway,omitempty"`
+}
+
 type Container struct {
-	ID           string        `json:"id"`
-	Name         string        `json:"name"`
-	Image        string        `json:"image"`
-	Stack        string        `json:"stack"`
-	Service      string        `json:"service,omitempty"`
-	OneOff       bool          `json:"oneOff,omitempty"`
-	State        string        `json:"state"`
-	Status       string        `json:"status"`
-	Ports        string        `json:"ports"`
-	PortMappings []PortMapping `json:"portMappings"`
-	CPU          *float64      `json:"cpu"`
-	Memory       *float64      `json:"memory"`
-	ImageID      string        `json:"imageId,omitempty"`
-	Mounts       []Mount       `json:"mounts,omitempty"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Image        string             `json:"image"`
+	Stack        string             `json:"stack"`
+	Service      string             `json:"service,omitempty"`
+	OneOff       bool               `json:"oneOff,omitempty"`
+	State        string             `json:"state"`
+	Status       string             `json:"status"`
+	Ports        string             `json:"ports"`
+	PortMappings []PortMapping      `json:"portMappings"`
+	Networks     []ContainerNetwork `json:"networks,omitempty"`
+	CPU          *float64           `json:"cpu"`
+	Memory       *float64           `json:"memory"`
+	ImageID      string             `json:"imageId,omitempty"`
+	Mounts       []Mount            `json:"mounts,omitempty"`
 }
 
 type PortMapping struct {
@@ -79,7 +88,49 @@ type Network struct {
 	Driver     string `json:"driver"`
 	Scope      string `json:"scope"`
 	Subnet     string `json:"subnet"`
+	Gateway    string `json:"gateway,omitempty"`
+	IPRange    string `json:"ipRange,omitempty"`
+	Parent     string `json:"parent,omitempty"`
+	HostAccess bool   `json:"hostAccess,omitempty"`
+	ShimName   string `json:"shimName,omitempty"`
 	Containers int    `json:"containers"`
+}
+
+type NetworkCreateRequest struct {
+	Name       string `json:"name"`
+	Driver     string `json:"driver,omitempty"` // "" | "bridge" | "macvlan"
+	Parent     string `json:"parent,omitempty"`
+	Subnet     string `json:"subnet,omitempty"`
+	Gateway    string `json:"gateway,omitempty"`
+	IPRange    string `json:"ipRange,omitempty"`
+	HostAccess bool   `json:"hostAccess,omitempty"`
+	AuxAddress map[string]string `json:"-"`
+}
+
+type MacvlanHostInfo struct {
+	NetworkName string `json:"networkName"`
+	Parent      string `json:"parent"`
+	ShimName    string `json:"shimName"`
+	Subnet      string `json:"subnet"`
+	Gateway     string `json:"gateway,omitempty"`
+	IPRange     string `json:"ipRange,omitempty"`
+	RouteCIDR   string `json:"routeCidr"`
+	HostIP      string `json:"hostIp"`
+	HostAccess  bool   `json:"hostAccess"`
+}
+
+type MacvlanParentInfo struct {
+	Name             string `json:"name"`
+	Driver           string `json:"driver,omitempty"`
+	MAC              string `json:"mac,omitempty"`
+	SpeedMbps        int    `json:"speedMbps,omitempty"`
+	State            string `json:"state"`
+	IPv4             string `json:"ipv4,omitempty"`
+	Subnet           string `json:"subnet,omitempty"`
+	Gateway          string `json:"gateway,omitempty"`
+	SuggestedIPRange string `json:"suggestedIpRange,omitempty"`
+	DefaultRoute     bool   `json:"defaultRoute,omitempty"`
+	ShimName         string `json:"shimName"`
 }
 
 type Volume struct {
@@ -286,6 +337,7 @@ func cloneStacks(items []Stack) []Stack {
 
 func cloneContainer(c Container) Container {
 	c.PortMappings = slices.Clone(c.PortMappings)
+	c.Networks = slices.Clone(c.Networks)
 	c.CPU = cloneFloatPtr(c.CPU)
 	c.Memory = cloneFloatPtr(c.Memory)
 	c.Mounts = slices.Clone(c.Mounts)

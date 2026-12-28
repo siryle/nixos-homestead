@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.2"
+const Version = "1.3.3"
 
 type Config struct {
 	Host             string
@@ -359,6 +359,10 @@ func (s *Server) initStackPier(absData, absStacks string) error {
 		TrustedAuth:            true, // unified auth enforced by HarborDesk
 		ValidateTrustedRequest: s.validUnifiedAdmin,
 		OnAlert:                s.handleEngineAlert,
+		MacvlanParents:         s.macvlanParents,
+		MacvlanStatus:          s.macvlanStatusMap,
+		MacvlanSync:            s.macvlanSync,
+		MacvlanRemove:          s.macvlanRemove,
 		StateStore:             document,
 	})
 	if err != nil {

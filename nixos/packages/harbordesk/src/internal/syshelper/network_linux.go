@@ -119,7 +119,7 @@ func (s *Service) netOverview(ctx context.Context) (NetOverview, error) {
 	entries, _ := os.ReadDir("/sys/class/net")
 	for _, e := range entries {
 		name := e.Name()
-		if name == "lo" || strings.HasPrefix(name, "veth") {
+		if name == "lo" || strings.HasPrefix(name, "veth") || IsManagedMacvlanShim(name) {
 			continue
 		}
 		if strings.HasPrefix(name, "br-") || name == "docker0" {
@@ -600,6 +600,7 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 				log.Printf("[syshelper] error: auto rollback failed for %s: %v", connName, err)
 				return
 			}
+			s.resyncMacvlanForParent(bgCtx, req.Interface)
 			s.rbMu.Lock()
 			if s.rollbackState.Pending && s.rollbackState.Connection == connName {
 				s.rollbackState = NetRollbackState{Pending: false}
@@ -612,6 +613,7 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 	})
 	st := s.rollbackState
 	s.rbMu.Unlock()
+	s.resyncMacvlanForParent(ctx, req.Interface)
 	return st, nil
 }
 
@@ -693,6 +695,9 @@ func (s *Service) netRollback(ctx context.Context) (NetRollbackState, error) {
 	if clearErr != nil {
 		log.Printf("[syshelper] error: clear pending rollback on rollback failed: %v", clearErr)
 		return st, clearErr
+	}
+	if prevState.Interface != "" {
+		s.resyncMacvlanForParent(ctx, prevState.Interface)
 	}
 	return st, nil
 }

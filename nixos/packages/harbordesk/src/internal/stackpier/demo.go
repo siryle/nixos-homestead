@@ -28,7 +28,7 @@ func createDemo() Snapshot {
 	s := emptySnapshot()
 	s.Info = Info{Name: "homelab-server", Version: "27.5.1", OS: "Ubuntu 24.04.2 LTS", Arch: "x86_64", CPUs: 8, TotalMemory: 16 * math.Pow(1024, 3),
 		CPU: ptr(12.4), UsedMemory: ptr(4.28 * math.Pow(1024, 3)), Uptime: "12 天 6 小时", Connected: true}
-	s.Networks = append(s.Networks, Network{"bridge", "bridge", "bridge", "local", "172.17.0.0/16", 0})
+	s.Networks = append(s.Networks, Network{ID: "bridge", Name: "bridge", Driver: "bridge", Scope: "local", Subnet: "172.17.0.0/16", Containers: 0})
 	for i, d := range defs {
 		status, running := "stopped", 0
 		if d.running {
@@ -53,7 +53,7 @@ func createDemo() Snapshot {
 			s.Containers = append(s.Containers, Container{ID: fmt.Sprintf("%s-%d", d.name, j+1), Name: d.name + "-" + service + "-1", Image: image, Stack: d.name, Service: service, State: state, Status: display,
 				CPU: ptr(cpu), Memory: ptr(math.Round(d.memory / float64(d.services))), Ports: port})
 		}
-		s.Networks = append(s.Networks, Network{d.name + "_default", d.name + "_default", "bridge", "local", fmt.Sprintf("172.%d.0.0/16", 18+i), d.services})
+		s.Networks = append(s.Networks, Network{ID: d.name + "_default", Name: d.name + "_default", Driver: "bridge", Scope: "local", Subnet: fmt.Sprintf("172.%d.0.0/16", 18+i), Containers: d.services})
 	}
 	tags := []string{}
 	for _, c := range s.Containers {
@@ -68,7 +68,7 @@ func createDemo() Snapshot {
 	for i, size := range []int{312, 185, 487} {
 		s.Images = append(s.Images, Image{fmt.Sprintf("sha256:unused%d", i), "<none>", "<none>", float64(size) * 1024 * 1024, timestamp(time.Now().Add(-16 * 24 * time.Hour)), false})
 	}
-	s.Networks = append(s.Networks, Network{"host", "host", "host", "local", "—", 0}, Network{"none", "none", "null", "local", "—", 0})
+	s.Networks = append(s.Networks, Network{ID: "host", Name: "host", Driver: "host", Scope: "local", Subnet: "—", Containers: 0}, Network{ID: "none", Name: "none", Driver: "null", Scope: "local", Subnet: "—", Containers: 0})
 	for _, name := range []string{"immich_library", "immich_postgres", "grafana_data", "paperless_data", "old_redis_data"} {
 		s.Volumes = append(s.Volumes, Volume{name, "local", "/var/lib/docker/volumes/" + name + "/_data", name != "old_redis_data"})
 	}

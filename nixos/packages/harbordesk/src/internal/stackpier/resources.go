@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ func (a *App) resourceRoutes() {
 	a.handle("POST /api/images/remove", a.removeImage)
 	a.handle("POST /api/resources/{kind}", a.createResource)
 	a.handle("POST /api/resources/{kind}/remove", a.removeResource)
+	a.handle("GET /api/networks/parents", a.networkParents)
 	a.handle("GET /api/volumes/prune", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		names, err := a.unusedVolumeNames(r.Context())
 		return map[string]any{"names": names}, err
@@ -514,13 +516,129 @@ func (a *App) removeImage(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}, true)
 	return result(202, t), err
 }
+func (a *App) networkParents(_ http.ResponseWriter, r *http.Request) (any, error) {
+	if a.opts.Demo {
+		return []MacvlanParentInfo{
+			{
+				Name:             "eno1",
+				Driver:           "igc",
+				MAC:              "84:47:09:86:b9:07",
+				SpeedMbps:        2500,
+				State:            "UP",
+				IPv4:             "10.10.10.10",
+				Subnet:           "10.10.10.0/24",
+				Gateway:          "10.10.10.254",
+				SuggestedIPRange: "10.10.10.192/27",
+				DefaultRoute:     true,
+				ShimName:         "shim-eno1",
+			},
+		}, nil
+	}
+	if a.opts.MacvlanParents == nil {
+		return []MacvlanParentInfo{}, nil
+	}
+	return a.opts.MacvlanParents(r.Context())
+}
+
+func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error {
+	parent := strings.TrimSpace(req.Parent)
+	if parent == "" || len(parent) > 15 || strings.ContainsAny(parent, " /\\:@\r\n\x00") {
+		return bad("请选择有效的父网卡")
+	}
+	if parent == "lo" || parent == "docker0" || strings.HasPrefix(parent, "br-") || strings.HasPrefix(parent, "veth") || strings.HasPrefix(parent, "shim-") || strings.HasPrefix(parent, "hdmv-") {
+		return bad("所选网卡不能用于创建 macvlan 网络")
+	}
+	sub, err := netip.ParsePrefix(strings.TrimSpace(req.Subnet))
+	if err != nil || !sub.Addr().Is4() || sub.Bits() < 8 || sub.Bits() > 30 {
+		return bad("请输入有效的 IPv4 子网 CIDR（例如 10.10.10.0/24）")
+	}
+	sub = sub.Masked()
+	req.Subnet = sub.String()
+	req.Parent = parent
+	var gwAddr netip.Addr
+	if rawGW := strings.TrimSpace(req.Gateway); rawGW != "" {
+		a, err := netip.ParseAddr(rawGW)
+		if err != nil || !a.Is4() {
+			return bad("请输入有效的 IPv4 网关地址")
+		}
+		if !sub.Contains(a) {
+			return bad("网关地址必须位于子网内")
+		}
+		gwAddr = a
+		req.Gateway = a.String()
+	}
+	rawRange := strings.TrimSpace(req.IPRange)
+	if req.HostAccess && rawRange == "" {
+		return bad("启用宿主机互通时必须指定容器 IP 范围（CIDR），且不能包含网关和宿主机 IP")
+	}
+	if rawRange != "" {
+		rng, err := netip.ParsePrefix(rawRange)
+		if err != nil || !rng.Addr().Is4() || rng.Bits() > 31 {
+			return bad("容器 IP 范围须为有效的 IPv4 CIDR（例如 10.10.10.192/27）")
+		}
+		rng = rng.Masked()
+		if !sub.Contains(rng.Addr()) || sub.Bits() > rng.Bits() {
+			return bad("容器 IP 范围必须完全位于子网内")
+		}
+		if req.HostAccess && rng == sub {
+			return bad("启用宿主机互通时，容器 IP 范围不能等于整个子网")
+		}
+		if gwAddr.IsValid() && rng.Contains(gwAddr) {
+			return bad("容器 IP 范围不能包含网关地址 " + gwAddr.String())
+		}
+		if hostIP != "" {
+			if ha, err := netip.ParseAddr(hostIP); err == nil && ha.Is4() && rng.Contains(ha) {
+				return bad("容器 IP 范围不能包含宿主机 IP " + ha.String())
+			}
+		}
+		req.IPRange = rng.String()
+	}
+	aux := map[string]string{}
+	// Docker IPAM already reserves req.Gateway; adding it to AuxAddress fails with "Address already in use".
+	if hostIP != "" {
+		if ha, err := netip.ParseAddr(hostIP); err == nil && ha.Is4() && sub.Contains(ha) && (!gwAddr.IsValid() || ha != gwAddr) {
+			aux["host"] = ha.String()
+		}
+	}
+	req.AuxAddress = aux
+	return nil
+}
+
+func macvlanCreateCLIArgs(req NetworkCreateRequest) []string {
+	args := []string{"network", "create", "--driver", "macvlan", "-o", "parent=" + req.Parent}
+	if req.Subnet != "" {
+		args = append(args, "--subnet", req.Subnet)
+	}
+	if req.Gateway != "" {
+		args = append(args, "--gateway", req.Gateway)
+	}
+	if req.IPRange != "" {
+		args = append(args, "--ip-range", req.IPRange)
+	}
+	keys := make([]string, 0, len(req.AuxAddress))
+	for k := range req.AuxAddress {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		args = append(args, "--aux-address", k+"="+req.AuxAddress[k])
+	}
+	return append(args, req.Name)
+}
+
 func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error) {
 	kind := r.PathValue("kind")
 	if kind != "network" && kind != "volume" {
 		return nil, bad("不支持的资源类型")
 	}
 	var input struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		Driver     string `json:"driver"`
+		Parent     string `json:"parent"`
+		Subnet     string `json:"subnet"`
+		Gateway    string `json:"gateway"`
+		IPRange    string `json:"ipRange"`
+		HostAccess bool   `json:"hostAccess"`
 	}
 	if err := decodeBody(r, &input); err != nil {
 		return nil, err
@@ -528,17 +646,108 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 	if err := assertName(input.Name); err != nil {
 		return nil, err
 	}
+	req := NetworkCreateRequest{
+		Name:       input.Name,
+		Driver:     strings.ToLower(strings.TrimSpace(input.Driver)),
+		Parent:     strings.TrimSpace(input.Parent),
+		Subnet:     strings.TrimSpace(input.Subnet),
+		Gateway:    strings.TrimSpace(input.Gateway),
+		IPRange:    strings.TrimSpace(input.IPRange),
+		HostAccess: input.HostAccess,
+	}
+	if kind == "network" {
+		if req.Driver == "" {
+			req.Driver = "bridge"
+		}
+		if req.Driver != "bridge" && req.Driver != "macvlan" {
+			return nil, bad("仅支持创建 bridge 或 macvlan 网络")
+		}
+		if req.Driver == "macvlan" {
+			if req.HostAccess && !a.opts.Demo && a.opts.MacvlanSync == nil {
+				return nil, fail("当前环境未连接宿主机助手，无法启用 macvlan 宿主机互通", 503)
+			}
+			hostIP := ""
+			if !a.opts.Demo && a.opts.MacvlanParents != nil {
+				if parents, err := a.opts.MacvlanParents(r.Context()); err == nil {
+					for _, p := range parents {
+						if p.Name == req.Parent {
+							hostIP = p.IPv4
+							break
+						}
+					}
+				}
+			} else if a.opts.Demo {
+				hostIP = "10.10.10.10"
+			}
+			if req.HostAccess && hostIP == "" {
+				return nil, bad("所选父网卡当前没有有效的 IPv4 地址，无法启用宿主机互通")
+			}
+			if err := validateMacvlanCreateInput(&req, hostIP); err != nil {
+				return nil, err
+			}
+		} else if req.Subnet != "" || req.Gateway != "" {
+			if req.Subnet != "" {
+				sub, err := netip.ParsePrefix(req.Subnet)
+				if err != nil || !sub.Addr().Is4() {
+					return nil, bad("子网须为有效的 IPv4 CIDR")
+				}
+				req.Subnet = sub.Masked().String()
+			}
+			if req.Gateway != "" {
+				gw, err := netip.ParseAddr(req.Gateway)
+				if err != nil || !gw.Is4() {
+					return nil, bad("网关须为有效的 IPv4 地址")
+				}
+				req.Gateway = gw.String()
+			}
+		}
+	}
 	label := "网络"
 	if kind == "volume" {
 		label = "数据卷"
 	}
 	t, err := a.submitKeyedTask("resource:"+kind+":"+input.Name, "创建"+label+" · "+input.Name, func(ctx context.Context, out func(string)) error {
 		if !a.opts.Demo {
-			if a.engine.api != nil {
-				return a.engine.api.createResource(ctx, kind, input.Name)
+			if kind == "network" && req.Driver == "macvlan" {
+				out(fmt.Sprintf("创建 macvlan 网络 %s（父网卡 %s，子网 %s，IP 范围 %s）…\n", req.Name, req.Parent, req.Subnet, req.IPRange))
 			}
-			_, err := a.engine.exec(ctx, []string{kind, "create", input.Name}, RunOptions{OnOutput: out})
-			return err
+			if a.engine.api != nil {
+				if err := a.engine.api.createNetwork(ctx, req, kind); err != nil {
+					return err
+				}
+			} else {
+				args := []string{kind, "create", input.Name}
+				if kind == "network" && req.Driver == "macvlan" {
+					args = macvlanCreateCLIArgs(req)
+				} else if kind == "network" && (req.Subnet != "" || req.Gateway != "") {
+					args = []string{"network", "create", "--driver", "bridge"}
+					if req.Subnet != "" {
+						args = append(args, "--subnet", req.Subnet)
+					}
+					if req.Gateway != "" {
+						args = append(args, "--gateway", req.Gateway)
+					}
+					args = append(args, req.Name)
+				}
+				if _, err := a.engine.exec(ctx, args, RunOptions{OnOutput: out}); err != nil {
+					return err
+				}
+			}
+			if kind == "network" && req.Driver == "macvlan" && req.HostAccess {
+				out("配置宿主机互通接口（Unraid 模式 shim + 精确路由 + ARP 防冲突）…\n")
+				info, err := a.opts.MacvlanSync(ctx, req)
+				if err != nil {
+					out("宿主机互通配置失败，正在回滚删除 Docker 网络…\n")
+					if a.engine.api != nil {
+						_ = a.engine.api.removeResource(ctx, "network", req.Name)
+					} else {
+						_, _ = a.engine.exec(ctx, []string{"network", "rm", req.Name}, RunOptions{OnOutput: out})
+					}
+					return err
+				}
+				out(fmt.Sprintf("已启用宿主机互通：%s（路由 %s，宿主 IP %s）。\n", info.ShimName, info.RouteCIDR, info.HostIP))
+			}
+			return nil
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -546,7 +755,21 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 			if slices.ContainsFunc(a.db.Demo.Networks, func(n Network) bool { return n.Name == input.Name }) {
 				return errors.New("资源名称已存在")
 			}
-			a.db.Demo.Networks = append(a.db.Demo.Networks, Network{input.Name, input.Name, "bridge", "local", "172.30.0.0/16", 0})
+			netItem := Network{ID: input.Name, Name: input.Name, Driver: req.Driver, Scope: "local", Subnet: "172.30.0.0/16", Containers: 0}
+			if req.Driver == "macvlan" {
+				netItem.Subnet = req.Subnet
+				netItem.Gateway = req.Gateway
+				netItem.IPRange = req.IPRange
+				netItem.Parent = req.Parent
+				netItem.HostAccess = req.HostAccess
+				if req.HostAccess {
+					netItem.ShimName = "shim-" + req.Parent
+				}
+			} else if req.Subnet != "" {
+				netItem.Subnet = req.Subnet
+				netItem.Gateway = req.Gateway
+			}
+			a.db.Demo.Networks = append(a.db.Demo.Networks, netItem)
 		} else {
 			if slices.ContainsFunc(a.db.Demo.Volumes, func(v Volume) bool { return v.Name == input.Name }) {
 				return errors.New("资源名称已存在")
@@ -582,10 +805,20 @@ func (a *App) removeResource(_ http.ResponseWriter, r *http.Request) (any, error
 	t, err := a.submitKeyedTask("resource:"+kind+":"+input.Name, "移除"+label+" · "+input.Name, func(ctx context.Context, out func(string)) error {
 		if !a.opts.Demo {
 			if a.engine.api != nil {
-				return a.engine.api.removeResource(ctx, kind, input.Name)
+				if err := a.engine.api.removeResource(ctx, kind, input.Name); err != nil {
+					return err
+				}
+			} else {
+				if _, err := a.engine.exec(ctx, []string{kind, "rm", input.Name}, RunOptions{OnOutput: out}); err != nil {
+					return err
+				}
 			}
-			_, err := a.engine.exec(ctx, []string{kind, "rm", input.Name}, RunOptions{OnOutput: out})
-			return err
+			if kind == "network" && a.opts.MacvlanRemove != nil {
+				if err := a.opts.MacvlanRemove(ctx, input.Name); err != nil {
+					out("提示：清理宿主机互通路由时出错：" + err.Error() + "\n")
+				}
+			}
+			return nil
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()

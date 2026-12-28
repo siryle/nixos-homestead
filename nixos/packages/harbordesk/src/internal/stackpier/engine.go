@@ -679,8 +679,15 @@ func (e *Engine) collectViaCLI(ctx context.Context) (Snapshot, error) {
 			return Snapshot{}, err
 		}
 		var details []struct {
-			ID         string `json:"Id"`
-			IPAM       struct{ Config []struct{ Subnet string } }
+			ID      string `json:"Id"`
+			Options map[string]string
+			IPAM    struct {
+				Config []struct {
+					Subnet  string
+					Gateway string
+					IPRange string
+				}
+			}
 			Containers map[string]json.RawMessage
 		}
 		if err = json.Unmarshal([]byte(text), &details); err != nil {
@@ -692,12 +699,27 @@ func (e *Engine) collectViaCLI(ctx context.Context) (Snapshot, error) {
 				if d.ID != n.ID {
 					continue
 				}
-				subnets := []string{}
+				item.Parent = d.Options["parent"]
+				subnets, gateways, ranges := []string{}, []string{}, []string{}
 				for _, c := range d.IPAM.Config {
-					subnets = append(subnets, c.Subnet)
+					if c.Subnet != "" {
+						subnets = append(subnets, c.Subnet)
+					}
+					if c.Gateway != "" {
+						gateways = append(gateways, c.Gateway)
+					}
+					if c.IPRange != "" {
+						ranges = append(ranges, c.IPRange)
+					}
 				}
 				if len(subnets) > 0 {
 					item.Subnet = strings.Join(subnets, ", ")
+				}
+				if len(gateways) > 0 {
+					item.Gateway = strings.Join(gateways, ", ")
+				}
+				if len(ranges) > 0 {
+					item.IPRange = strings.Join(ranges, ", ")
 				}
 				item.Containers = len(d.Containers)
 			}

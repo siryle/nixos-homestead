@@ -27,6 +27,7 @@ func main() {
 	flakeAttr := flag.String("flake-attr", envOr("HARBORDESK_FLAKE_ATTR", syshelper.DefaultFlakeAttr), "NixOS configuration attribute name inside flake-root/nixos")
 	systemAction := flag.String("system-action", envOr("HARBORDESK_SYSTEM_ACTION", ""), "Absolute path to fixed allowlisted harbordesk-nixos-action wrapper script")
 	mountAll := flag.Bool("mount-all", false, "Mount all UUID entries recorded in storage.json and exit")
+	macvlanSync := flag.Bool("macvlan-sync", false, "Restore all macvlan host-access shim interfaces and routes from macvlan.json and exit")
 	exportBackup := flag.String("export-backup", "", "Export root-owned syshelper state (storage.json, smb.conf) as JSON to path or '-' for stdout")
 	flag.Parse()
 
@@ -59,6 +60,13 @@ func main() {
 	if *mountAll {
 		if err := svc.MountAll(ctx); err != nil {
 			log.Fatalf("[syshelper] mount-all failed: %v", err)
+		}
+		return
+	}
+
+	if *macvlanSync {
+		if err := svc.SyncAllMacvlan(ctx); err != nil {
+			log.Fatalf("[syshelper] macvlan-sync failed: %v", err)
 		}
 		return
 	}

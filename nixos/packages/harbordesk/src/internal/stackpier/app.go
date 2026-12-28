@@ -31,6 +31,10 @@ type Options struct {
 	StaticFS                                    fs.FS
 	Runner                                      Runner
 	OnAlert                                     func(event, severity, dedupKey, title, body string)
+	MacvlanParents                              func(ctx context.Context) ([]MacvlanParentInfo, error)
+	MacvlanStatus                               func(ctx context.Context) (map[string]MacvlanHostInfo, error)
+	MacvlanSync                                 func(ctx context.Context, req NetworkCreateRequest) (MacvlanHostInfo, error)
+	MacvlanRemove                               func(ctx context.Context, networkName string) error
 	StateStore                                  interface {
 		Load() ([]byte, error)
 		Save([]byte) error
@@ -555,6 +559,19 @@ func (a *App) routes() {
 		a.mu.Unlock()
 		for i := range s.Containers {
 			s.Containers[i].PortMappings = portMappings(s.Containers[i].Ports)
+		}
+		if a.opts.MacvlanStatus != nil && slices.ContainsFunc(s.Networks, func(n Network) bool { return n.Driver == "macvlan" }) {
+			if mvMap, err := a.opts.MacvlanStatus(r.Context()); err == nil {
+				for i := range s.Networks {
+					if info, ok := mvMap[s.Networks[i].Name]; ok {
+						s.Networks[i].HostAccess = info.HostAccess
+						s.Networks[i].ShimName = info.ShimName
+						if s.Networks[i].Parent == "" {
+							s.Networks[i].Parent = info.Parent
+						}
+					}
+				}
+			}
 		}
 		timings := fmt.Sprintf("state;dur=%.1f", float64(time.Since(started).Microseconds())/1000)
 		if docker := a.engine.Timings(); docker != "" {

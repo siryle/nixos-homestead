@@ -254,6 +254,13 @@ type dockerAPIContainer struct {
 	}
 	Labels map[string]string
 	Mounts []Mount
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress   string
+			IPPrefixLen int
+			Gateway     string
+		}
+	}
 }
 
 func formatDockerAPIPorts(ports []struct {
@@ -315,11 +322,19 @@ func (c *dockerAPIClient) inspectImage(ctx context.Context, ref string) (localIm
 }
 
 type dockerAPINetwork struct {
-	ID         string `json:"Id"`
-	Name       string
-	Driver     string
-	Scope      string
-	IPAM       struct{ Config []struct{ Subnet string } }
+	ID      string `json:"Id"`
+	Name    string
+	Driver  string
+	Scope   string
+	Options map[string]string
+	IPAM    struct {
+		Config []struct {
+			Subnet     string
+			Gateway    string
+			IPRange    string
+			AuxAddress map[string]string
+		}
+	}
 	Containers map[string]json.RawMessage
 }
 
@@ -762,14 +777,52 @@ func (c *dockerAPIClient) pruneImages(ctx context.Context, all bool) (string, er
 }
 
 func (c *dockerAPIClient) createResource(ctx context.Context, kind, name string) error {
+	return c.createNetwork(ctx, NetworkCreateRequest{Name: name, Driver: "bridge"}, kind)
+}
+
+func (c *dockerAPIClient) createNetwork(ctx context.Context, req NetworkCreateRequest, kind string) error {
 	var path string
 	var body []byte
 	if kind == "network" {
 		path = "/networks/create"
-		body, _ = json.Marshal(map[string]string{"Name": name})
+		payload := map[string]any{"Name": req.Name}
+		driver := strings.TrimSpace(req.Driver)
+		if driver == "" {
+			driver = "bridge"
+		}
+		payload["Driver"] = driver
+		if driver == "macvlan" {
+			payload["Options"] = map[string]string{"parent": req.Parent}
+			cfg := map[string]any{}
+			if req.Subnet != "" {
+				cfg["Subnet"] = req.Subnet
+			}
+			if req.Gateway != "" {
+				cfg["Gateway"] = req.Gateway
+			}
+			if req.IPRange != "" {
+				cfg["IPRange"] = req.IPRange
+			}
+			if len(req.AuxAddress) > 0 {
+				cfg["AuxAddress"] = req.AuxAddress
+			}
+			if len(cfg) > 0 {
+				payload["IPAM"] = map[string]any{"Config": []map[string]any{cfg}}
+			}
+		} else if req.Subnet != "" || req.Gateway != "" {
+			cfg := map[string]any{}
+			if req.Subnet != "" {
+				cfg["Subnet"] = req.Subnet
+			}
+			if req.Gateway != "" {
+				cfg["Gateway"] = req.Gateway
+			}
+			payload["IPAM"] = map[string]any{"Config": []map[string]any{cfg}}
+		}
+		body, _ = json.Marshal(payload)
 	} else {
 		path = "/volumes/create"
-		body, _ = json.Marshal(map[string]string{"Name": name})
+		body, _ = json.Marshal(map[string]string{"Name": req.Name})
 	}
 	resp, err := c.do(ctx, http.MethodPost, path, bytebuf.NewReader(body))
 	if err != nil {
@@ -1007,13 +1060,30 @@ func (e *Engine) collectViaAPI(ctx context.Context) (Snapshot, error) {
 			image = original
 		}
 		ports := formatDockerAPIPorts(c.Ports)
+		var cNets []ContainerNetwork
+		if len(c.NetworkSettings.Networks) > 0 {
+			cNets = make([]ContainerNetwork, 0, len(c.NetworkSettings.Networks))
+			for netName, info := range c.NetworkSettings.Networks {
+				cNets = append(cNets, ContainerNetwork{
+					Name:      netName,
+					IPAddress: info.IPAddress,
+					PrefixLen: info.IPPrefixLen,
+					Gateway:   info.Gateway,
+				})
+			}
+			slices.SortFunc(cNets, func(a, b ContainerNetwork) int { return strings.Compare(a.Name, b.Name) })
+		}
 		data.Containers = append(data.Containers, Container{
 			ID: c.ID, Name: name, Image: image,
-			Stack:   c.Labels["com.docker.compose.project"],
-			Service: c.Labels["com.docker.compose.service"],
-			OneOff:  strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true"),
-			State:   c.State, Status: c.Status, Ports: ports,
-			ImageID: c.ImageID, Mounts: c.Mounts,
+			Stack:    c.Labels["com.docker.compose.project"],
+			Service:  c.Labels["com.docker.compose.service"],
+			OneOff:   strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true"),
+			State:    c.State,
+			Status:   c.Status,
+			Ports:    ports,
+			Networks: cNets,
+			ImageID:  c.ImageID,
+			Mounts:   c.Mounts,
 		})
 		created := ""
 		if c.Created > 0 {
@@ -1048,18 +1118,47 @@ func (e *Engine) collectViaAPI(ctx context.Context) (Snapshot, error) {
 	}
 
 	e.buildStacks(ctx, &data, projects, projectErr, inspected)
+	netDrivers := map[string]string{}
 	for _, n := range networks {
-		item := Network{ID: n.ID, Name: n.Name, Driver: n.Driver, Scope: n.Scope, Subnet: "—", Containers: len(n.Containers)}
+		item := Network{
+			ID:         n.ID,
+			Name:       n.Name,
+			Driver:     n.Driver,
+			Scope:      n.Scope,
+			Subnet:     "—",
+			Parent:     n.Options["parent"],
+			Containers: len(n.Containers),
+		}
+		netDrivers[n.Name] = n.Driver
+		var subnets, gateways, ranges []string
 		for _, config := range n.IPAM.Config {
 			if config.Subnet != "" {
-				if item.Subnet == "—" {
-					item.Subnet = config.Subnet
-				} else {
-					item.Subnet += ", " + config.Subnet
-				}
+				subnets = append(subnets, config.Subnet)
+			}
+			if config.Gateway != "" {
+				gateways = append(gateways, config.Gateway)
+			}
+			if config.IPRange != "" {
+				ranges = append(ranges, config.IPRange)
 			}
 		}
+		if len(subnets) > 0 {
+			item.Subnet = strings.Join(subnets, ", ")
+		}
+		if len(gateways) > 0 {
+			item.Gateway = strings.Join(gateways, ", ")
+		}
+		if len(ranges) > 0 {
+			item.IPRange = strings.Join(ranges, ", ")
+		}
 		data.Networks = append(data.Networks, item)
+	}
+	for i := range data.Containers {
+		for j := range data.Containers[i].Networks {
+			if drv, ok := netDrivers[data.Containers[i].Networks[j].Name]; ok {
+				data.Containers[i].Networks[j].Driver = drv
+			}
+		}
 	}
 	for _, v := range volumes {
 		inUse := slices.ContainsFunc(data.Containers, func(c Container) bool { return containerUses(c, v.Name) })

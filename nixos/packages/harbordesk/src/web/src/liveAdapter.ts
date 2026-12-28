@@ -309,6 +309,11 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         name: String(n.name ?? ''),
         driver: String(n.driver ?? 'bridge'),
         subnet: String(n.subnet ?? '—'),
+        gateway: n.gateway ? String(n.gateway) : undefined,
+        ipRange: n.ipRange ? String(n.ipRange) : undefined,
+        parent: n.parent ? String(n.parent) : undefined,
+        hostAccess: Boolean(n.hostAccess),
+        shimName: n.shimName ? String(n.shimName) : undefined,
         containers: Number(n.containers ?? 0),
       }));
 
@@ -698,7 +703,15 @@ export async function runLiveAction(
     case 'network.create':
       await apiReq('/api/docker/resources/network', {
         method: 'POST',
-        body: JSON.stringify({ name: String(payload.name ?? '') }),
+        body: JSON.stringify({
+          name: String(payload.name ?? ''),
+          driver: payload.driver ? String(payload.driver) : 'bridge',
+          parent: payload.parent ? String(payload.parent) : undefined,
+          subnet: payload.subnet ? String(payload.subnet) : undefined,
+          gateway: payload.gateway ? String(payload.gateway) : undefined,
+          ipRange: payload.ipRange ? String(payload.ipRange) : undefined,
+          hostAccess: Boolean(payload.hostAccess),
+        }),
       });
       return `已创建网络：${payload.name}`;
     case 'network.remove':

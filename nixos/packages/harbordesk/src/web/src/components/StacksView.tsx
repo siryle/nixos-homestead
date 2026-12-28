@@ -915,7 +915,7 @@ export function StacksView({
         )}
 
         {sub === 'networks' && (
-          <NetworksPanel networks={networks} onAction={onAction} />
+          <NetworksPanel live={live} networks={networks} onAction={onAction} onToast={onToast} />
         )}
 
         {sub === 'cli' && live && <DockerCliPanel />}

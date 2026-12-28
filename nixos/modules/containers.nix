@@ -10,7 +10,11 @@ let
 
   autoAllowHostNetwork = cfg.docker.autoAllowHostNetwork;
   trustedInterfaces = cfg.samba.trustedInterfaces;
+  macvlanFwEnabled = cfg.storage.enable && config.networking.firewall.enable;
   hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
+  fwServiceEnabled = hostFwEnabled || macvlanFwEnabled;
+  harbordeskFwPort = if (cfg.harbordesk.enable && cfg.harbordesk.openFirewall) then toString cfg.harbordesk.port else "";
+  sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
 
   dockerHostFwScript = pkgs.writeShellApplication {
     name = "homelab-docker-host-fw";
@@ -28,29 +32,36 @@ let
       set -euo pipefail
 
       CHAIN="homelab-docker-host"
+      MV_CHAIN="homelab-macvlan-host"
       ACTIVE_FALLBACK_FILE="/run/homelab/active-iface"
+      MV_ROUTES_FILE="/run/harbordesk-macvlan/routes"
+      MV_PORTS_FILE="/run/harbordesk-macvlan/ports"
+      AUTO_ALLOW_HOST_PORTS=${if autoAllowHostNetwork then "1" else "0"}
+      HD_FW_PORT=${lib.escapeShellArg harbordeskFwPort}
+      SAMBA_FW_ENABLED=${lib.escapeShellArg sambaFwEnabled}
       CONFIGURED_IFACES=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedInterfaces})
 
       ensure_chain() {
-        local cmd="$1"
+        local cmd="$1" chain="''${2:-$CHAIN}"
         if "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
-          "$cmd" -w -N "$CHAIN" 2>/dev/null || true
-          if ! "$cmd" -w -C nixos-fw -j "$CHAIN" 2>/dev/null; then
-            "$cmd" -w -I nixos-fw 1 -j "$CHAIN"
+          "$cmd" -w -N "$chain" 2>/dev/null || true
+          if ! "$cmd" -w -C nixos-fw -j "$chain" 2>/dev/null; then
+            "$cmd" -w -I nixos-fw 1 -j "$chain"
           fi
         fi
       }
 
       flush_chain() {
-        local cmd="$1"
-        if "$cmd" -w -nL "$CHAIN" >/dev/null 2>&1; then
-          "$cmd" -w -F "$CHAIN"
+        local cmd="$1" chain="''${2:-$CHAIN}"
+        if "$cmd" -w -nL "$chain" >/dev/null 2>&1; then
+          "$cmd" -w -F "$chain"
         fi
       }
 
       if [ "''${1:-}" = "--flush" ]; then
-        flush_chain iptables
-        flush_chain ip6tables
+        flush_chain iptables "$CHAIN"
+        flush_chain ip6tables "$CHAIN"
+        flush_chain iptables "$MV_CHAIN"
         exit 0
       fi
 
@@ -162,6 +173,61 @@ let
         fi
       }
 
+      read_macvlan_routes() {
+        [ -r "$MV_ROUTES_FILE" ] || return 0
+        local shim cidr
+        while read -r shim cidr _; do
+          [[ "$shim" =~ ^(shim-|hdmv-)[A-Za-z0-9_.:-]{1,10}$ ]] || continue
+          [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || continue
+          if [ -e "/sys/class/net/$shim" ]; then
+            printf '%s %s\n' "$shim" "$cidr"
+          fi
+        done < "$MV_ROUTES_FILE"
+      }
+
+      read_macvlan_tcp_ports() {
+        local p
+        if [ -n "$HD_FW_PORT" ]; then
+          printf '%s\n' "$HD_FW_PORT"
+        fi
+        if [ "$SAMBA_FW_ENABLED" = "1" ]; then
+          printf '445\n'
+        fi
+        if [ -r "$MV_PORTS_FILE" ]; then
+          while read -r p _; do
+            if [[ "$p" =~ ^[0-9]{1,5}$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; then
+              printf '%s\n' "$p"
+            fi
+          done < "$MV_PORTS_FILE"
+        fi
+      }
+
+      expected_macvlan_rules() {
+        local routes_text="$1" ports_text="$2" tcp_ports_text="$3"
+        [ -n "$routes_text" ] || return 0
+        local shim cidr p entry efam rest proto port
+        while read -r shim cidr; do
+          [ -n "$shim" ] && [ -n "$cidr" ] || continue
+          printf -- '-A %s -s %s -i %s -p icmp -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim"
+          while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            printf -- '-A %s -s %s -i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim" "$p"
+          done <<< "$tcp_ports_text"
+          if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] && [ -n "$ports_text" ]; then
+            while IFS= read -r entry; do
+              [ -n "$entry" ] || continue
+              efam="''${entry%%:*}"
+              rest="''${entry#*:}"
+              proto="''${rest%%:*}"
+              port="''${rest#*:}"
+              if [ "$efam" = "both" ] || [ "$efam" = "4" ]; then
+                printf -- '-A %s -s %s -i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim" "$proto" "$proto" "$port"
+              fi
+            done <<< "$ports_text"
+          fi
+        done <<< "$routes_text"
+      }
+
       chain_rules_match() {
         local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
         local actual expected
@@ -170,15 +236,14 @@ let
         [ "$actual" = "$expected" ]
       }
 
-      apply_family_rules() {
-        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
+      apply_chain_rules() {
+        local cmd="$1" chain="$2" rules="$3"
         if ! "$cmd" -w -nL nixos-fw >/dev/null 2>&1; then
           return 0
         fi
-        ensure_chain "$cmd"
-        local rules payload
-        rules="$(expected_family_rules "$fam" "$ifaces_text" "$ports_text")"
-        payload="*filter"$'\n'"-F $CHAIN"$'\n'
+        ensure_chain "$cmd" "$chain"
+        local payload
+        payload="*filter"$'\n'"-F $chain"$'\n'
         if [ -n "$rules" ]; then
           payload+="$rules"$'\n'
         fi
@@ -186,12 +251,25 @@ let
         printf '%s' "$payload" | "''${cmd}-restore" -w --noflush
       }
 
+      apply_family_rules() {
+        local cmd="$1" fam="$2" ifaces_text="$3" ports_text="$4"
+        local rules
+        rules="$(expected_family_rules "$fam" "$ifaces_text" "$ports_text")"
+        apply_chain_rules "$cmd" "$CHAIN" "$rules"
+      }
+
       last_sig="__INIT__"
       reconcile() {
-        local ifaces_text ports_text sig chain_ok=1 v4_ok=1 v6_ok=1 v6_present=0
-        ifaces_text="$(get_active_ifaces)"
-        ports_text="$(collect_host_ports)"
-        sig="ifaces=[$ifaces_text]|ports=[$ports_text]"
+        local ifaces_text="" ports_text="" mv_routes="" mv_tcp_ports="" mv_rules="" sig
+        local chain_ok=1 mv_ok=1 v4_ok=1 v6_ok=1 mv_apply_ok=1 v6_present=0
+        if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ]; then
+          ifaces_text="$(get_active_ifaces)"
+          ports_text="$(collect_host_ports)"
+        fi
+        mv_routes="$(read_macvlan_routes)"
+        mv_tcp_ports="$(read_macvlan_tcp_ports | sort -un || true)"
+        mv_rules="$(expected_macvlan_rules "$mv_routes" "$ports_text" "$mv_tcp_ports")"
+        sig="ifaces=[$ifaces_text]|ports=[$ports_text]|mv=[$mv_routes]|mvtcp=[$mv_tcp_ports]"
 
         if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
@@ -206,23 +284,39 @@ let
             chain_ok=0
           fi
         fi
-
-        if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ]; then
-          if ! apply_family_rules iptables 4 "$ifaces_text" "$ports_text"; then
-            v4_ok=0
-            printf '[homelab-docker-host-fw] WARNING: iptables update failed; will retry.\n' >&2
+        if ! iptables -w -C nixos-fw -j "$MV_CHAIN" >/dev/null 2>&1; then
+          mv_ok=0
+        else
+          local mv_actual
+          mv_actual="$(iptables -w -S "$MV_CHAIN" 2>/dev/null | grep -E '^-A ' || true)"
+          if [ "$mv_actual" != "$mv_rules" ]; then
+            mv_ok=0
           fi
-          if [ "$v6_present" -eq 1 ]; then
-            if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
-              v6_ok=0
-              printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact, will retry.\n' >&2
+        fi
+
+        if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ] || [ "$mv_ok" -eq 0 ]; then
+          if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ]; then
+            if ! apply_family_rules iptables 4 "$ifaces_text" "$ports_text"; then
+              v4_ok=0
+              printf '[homelab-docker-host-fw] WARNING: iptables update failed; will retry.\n' >&2
+            fi
+            if [ "$v6_present" -eq 1 ]; then
+              if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
+                v6_ok=0
+                printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact, will retry.\n' >&2
+              fi
             fi
           fi
-          if [ "$v4_ok" -eq 1 ] && [ "$v6_ok" -eq 1 ]; then
+          if ! apply_chain_rules iptables "$MV_CHAIN" "$mv_rules"; then
+            mv_apply_ok=0
+            printf '[homelab-docker-host-fw] WARNING: macvlan iptables update failed; will retry.\n' >&2
+          fi
+          if [ "$v4_ok" -eq 1 ] && [ "$v6_ok" -eq 1 ] && [ "$mv_apply_ok" -eq 1 ]; then
             if [ -n "$ports_text" ]; then
               printf '[homelab-docker-host-fw] Allowed on [%s]: %s\n' "$(printf '%s' "$ifaces_text" | tr '\n' ' ' | sed 's/ *$//')" "$(printf '%s' "$ports_text" | tr '\n' ' ' | sed 's/ *$//')"
-            else
-              printf '[homelab-docker-host-fw] No active non-loopback host-mode container ports.\n'
+            fi
+            if [ -n "$mv_routes" ]; then
+              printf '[homelab-docker-host-fw] Macvlan host-access active for: %s\n' "$(printf '%s' "$mv_routes" | tr '\n' ';' | sed 's/;$//')"
             fi
             last_sig="$sig"
           fi
@@ -240,6 +334,12 @@ in
   imports = [ ./docker-published-firewall.nix ];
 
   config = lib.mkIf cfg.storage.enable {
+  boot.kernelModules = [ "macvlan" ];
+  networking.networkmanager.unmanaged = [ "interface-name:shim-*" "interface-name:hdmv-*" ];
+  systemd.tmpfiles.rules = [
+    "d /run/harbordesk-macvlan 0755 root root -"
+  ];
+
   virtualisation.docker = {
     enable = true;
     daemon.settings = {
@@ -264,12 +364,14 @@ in
     '');
   };
 
-  networking.firewall = lib.mkIf hostFwEnabled {
+  networking.firewall = lib.mkIf fwServiceEnabled {
     extraCommands = ''
       iptables -w -N homelab-docker-host 2>/dev/null || true
       iptables -w -C nixos-fw -j homelab-docker-host 2>/dev/null || iptables -w -A nixos-fw -j homelab-docker-host
       ip6tables -w -N homelab-docker-host 2>/dev/null || true
       ip6tables -w -C nixos-fw -j homelab-docker-host 2>/dev/null || ip6tables -w -A nixos-fw -j homelab-docker-host
+      iptables -w -N homelab-macvlan-host 2>/dev/null || true
+      iptables -w -C nixos-fw -j homelab-macvlan-host 2>/dev/null || iptables -w -A nixos-fw -j homelab-macvlan-host
     '';
     extraStopCommands = ''
       iptables -w -D nixos-fw -j homelab-docker-host 2>/dev/null || true
@@ -278,12 +380,16 @@ in
       ip6tables -w -D nixos-fw -j homelab-docker-host 2>/dev/null || true
       ip6tables -w -F homelab-docker-host 2>/dev/null || true
       ip6tables -w -X homelab-docker-host 2>/dev/null || true
+      iptables -w -D nixos-fw -j homelab-macvlan-host 2>/dev/null || true
+      iptables -w -F homelab-macvlan-host 2>/dev/null || true
+      iptables -w -X homelab-macvlan-host 2>/dev/null || true
     '';
   };
 
   # Automatically open/close firewall ports for running Docker containers using network_mode: host
-  # on trusted LAN interfaces (or Plan A fallback interface), skipping loopback-only bindings.
-  systemd.services.homelab-docker-host-fw = lib.mkIf hostFwEnabled {
+  # on trusted LAN interfaces (or Plan A fallback interface), skipping loopback-only bindings,
+  # and keep macvlan host-access shim firewall rules synced with /run/harbordesk-macvlan/routes.
+  systemd.services.homelab-docker-host-fw = lib.mkIf fwServiceEnabled {
     description = "Auto-allow listening ports of Docker network_mode: host containers";
     wantedBy = [ "multi-user.target" "docker.service" ];
     requires = [ "docker.service" ];

@@ -8,6 +8,9 @@ const (
 	ManagedSMBConfRel  = "samba/smb.conf"
 	ManagedSMBBakRel   = "samba/smb.conf.bak"
 	StorageStateRel    = "storage.json"
+	MacvlanStateRel    = "macvlan.json"
+	MacvlanRoutesFile  = "/run/harbordesk-macvlan/routes"
+	MacvlanPortsFile   = "/run/harbordesk-macvlan/ports"
 	NetworkBackupRel   = "network-backup"
 	SystemJobStateRel  = "nixos-job.json"
 	SystemJobLogRel    = "nixos-job.log"
@@ -248,6 +251,61 @@ type NetDiagResult struct {
 	OK      bool   `json:"ok"`
 	Output  string `json:"output"`
 	Latency string `json:"latency,omitempty"`
+}
+
+// ---- Docker Macvlan Host-Access ----
+
+type MacvlanEntry struct {
+	NetworkName string `json:"networkName"`
+	Parent      string `json:"parent"`
+	ShimName    string `json:"shimName"`
+	Subnet      string `json:"subnet"`
+	Gateway     string `json:"gateway,omitempty"`
+	IPRange     string `json:"ipRange,omitempty"`
+	RouteCIDR   string `json:"routeCidr"`
+	HostIP      string `json:"hostIp"`
+	HostAccess  bool   `json:"hostAccess"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+type MacvlanState struct {
+	Version int            `json:"version"`
+	Entries []MacvlanEntry `json:"entries"`
+}
+
+type MacvlanParent struct {
+	Name             string `json:"name"`
+	Driver           string `json:"driver,omitempty"`
+	MAC              string `json:"mac,omitempty"`
+	SpeedMbps        int    `json:"speedMbps,omitempty"`
+	State            string `json:"state"`
+	IPv4             string `json:"ipv4,omitempty"`
+	Subnet           string `json:"subnet,omitempty"`
+	Gateway          string `json:"gateway,omitempty"`
+	SuggestedIPRange string `json:"suggestedIpRange,omitempty"`
+	DefaultRoute     bool   `json:"defaultRoute,omitempty"`
+	ShimName         string `json:"shimName"`
+}
+
+type MacvlanSyncRequest struct {
+	NetworkName string `json:"networkName"`
+	Parent      string `json:"parent"`
+	Subnet      string `json:"subnet"`
+	Gateway     string `json:"gateway,omitempty"`
+	IPRange     string `json:"ipRange,omitempty"`
+	HostAccess  bool   `json:"hostAccess"`
+}
+
+type MacvlanRemoveRequest struct {
+	NetworkName string `json:"networkName"`
+}
+
+type MacvlanStatus struct {
+	Entries        []MacvlanEntry  `json:"entries"`
+	Parents        []MacvlanParent `json:"parents"`
+	ArptablesReady bool            `json:"arptablesReady"`
+	ModuleReady    bool            `json:"moduleReady"`
+	Notice         string          `json:"notice,omitempty"`
 }
 
 // ---- Disks ----

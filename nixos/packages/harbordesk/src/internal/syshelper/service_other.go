@@ -32,6 +32,10 @@ func (s *Service) MountAll(ctx context.Context) error {
 	return fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
 }
 
+func (s *Service) SyncAllMacvlan(ctx context.Context) error {
+	return fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
+}
+
 func (s *Service) ExportBackup() (*BackupBundle, []byte, error) {
 	return nil, nil, fmt.Errorf("harbordesk-syshelper 仅支持 Linux")
 }

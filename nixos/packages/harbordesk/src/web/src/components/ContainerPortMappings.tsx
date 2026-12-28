@@ -22,7 +22,28 @@ function portLink(container: LiveContainer, port: LiveContainer['portMappings'][
 }
 
 export function ContainerPortMappings({ container, hostIp = '' }: { container: LiveContainer; hostIp?: string }) {
-  if (!container.portMappings?.length) return <>{container.ports || '—'}</>;
+  const macvlanNets = (container.networks ?? []).filter(
+    (n) => n.driver === 'macvlan' && n.ipAddress,
+  );
+  if (!container.portMappings?.length) {
+    if (macvlanNets.length > 0) {
+      return (
+        <div className="flex flex-col items-start gap-1">
+          {macvlanNets.map((n) => (
+            <span
+              key={n.name}
+              title={`macvlan 网络 ${n.name}${n.gateway ? ` · 网关 ${n.gateway}` : ''}`}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-mono-num"
+            >
+              {n.ipAddress}
+              <span className="text-[10px] opacity-75">· {n.name}</span>
+            </span>
+          ))}
+        </div>
+      );
+    }
+    return <>{container.ports || '—'}</>;
+  }
   return <div className="flex flex-col items-start gap-1">
     {container.portMappings.map((port, index) => {
       const label = `${port.hostPort} → ${port.containerPort}/${port.protocol}`;
@@ -33,5 +54,15 @@ export function ContainerPortMappings({ container, hostIp = '' }: { container: L
         {label}<ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
       </a> : <span key={index} title={reason}>{label}</span>;
     })}
+    {macvlanNets.map((n) => (
+      <span
+        key={n.name}
+        title={`macvlan 网络 ${n.name}${n.gateway ? ` · 网关 ${n.gateway}` : ''}`}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-mono-num"
+      >
+        {n.ipAddress}
+        <span className="text-[10px] opacity-75">· {n.name}</span>
+      </span>
+    ))}
   </div>;
 }
