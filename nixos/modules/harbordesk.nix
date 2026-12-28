@@ -239,13 +239,13 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       TimeoutStopSec = "45s";
       UMask = "0007";
       # Allow privileged HTTP ports without running the workbench as root.
+      # Do NOT set NoNewPrivileges=true, restrict CapabilityBoundingSet, or enable
+      # ProtectSystem/ProtectHome here: the built-in web terminal runs as a child
+      # process and must allow admins to run `sudo -i` / `su` with /etc and /root access.
       AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
-      CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
-      NoNewPrivileges = true;
+      NoNewPrivileges = false;
       PrivateTmp = true;
       # Do NOT enable PrivateDevices=true: local terminal PTY needs /dev/ptmx and /dev/pts/*.
-      ProtectSystem = "full";
-      ProtectHome = true;
       ProtectHostname = true;
       ProtectClock = true;
       ProtectKernelTunables = true;

@@ -8,6 +8,8 @@
     gid = 1000;
     # Password login over SSH is enabled as configured during installation.
     allowPasswordAuth = true;
+    # Allow SSH password login as root (PermitRootLogin = yes).
+    allowRootPasswordLogin = true;
     authorizedKeys = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILQjnstbM39OtWrSL1OfWI4nrv84xIqNHTODBHovF/DG nixos-homestead"
     ];
