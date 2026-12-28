@@ -9,11 +9,11 @@ let
     ++ lib.optional ssdEnabled "homelab-data-ssd-ready.service";
 
   autoAllowHostNetwork = cfg.docker.autoAllowHostNetwork;
-  trustedBridgeContainers = cfg.docker.trustedBridgeContainers;
+  allowBridgeHostAccess = cfg.docker.allowBridgeHostAccess;
   trustedInterfaces = cfg.samba.trustedInterfaces;
   macvlanFwEnabled = cfg.storage.enable && config.networking.firewall.enable;
   hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
-  trustedFwEnabled = cfg.storage.enable && config.networking.firewall.enable && trustedBridgeContainers != [ ];
+  trustedFwEnabled = cfg.storage.enable && config.networking.firewall.enable && allowBridgeHostAccess;
   fwServiceEnabled = hostFwEnabled || macvlanFwEnabled || trustedFwEnabled;
   manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall;
   sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
@@ -41,10 +41,10 @@ let
       MV_ROUTES_FILE="/run/harbordesk-macvlan/routes"
       MV_PORTS_FILE="/run/harbordesk-macvlan/ports"
       AUTO_ALLOW_HOST_PORTS=${if autoAllowHostNetwork then "1" else "0"}
+      ALLOW_BRIDGE_HOST_ACCESS=${if allowBridgeHostAccess then "1" else "0"}
       MANAGE_HD=${if manageHarborDesk then "1" else "0"}
       SAMBA_FW_ENABLED=${lib.escapeShellArg sambaFwEnabled}
       CONFIGURED_IFACES=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedInterfaces})
-      TRUSTED_CONTAINERS=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedBridgeContainers})
 
       ensure_chain() {
         local cmd="$1" chain="''${2:-$CHAIN}"
@@ -203,46 +203,43 @@ let
           }' | sort -un
       }
 
-      read_trusted_bridge_sources() {
-        [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ] || return 0
-        local cname running nid ip net_info driver nname full_id bridge_opt bridge
-        for cname in "''${TRUSTED_CONTAINERS[@]}"; do
-          running="$(docker inspect --type=container --format '{{.State.Running}}' "$cname" 2>/dev/null || true)"
-          [ "$running" = "true" ] || continue
-          while read -r nid ip; do
-            [ -n "$nid" ] && [ -n "$ip" ] || continue
-            [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
-            net_info="$(docker network inspect --format '{{.Driver}}|{{.Name}}|{{.Id}}|{{with index .Options "com.docker.network.bridge.name"}}{{.}}{{end}}' "$nid" 2>/dev/null || true)"
-            [ -n "$net_info" ] || continue
-            IFS='|' read -r driver nname full_id bridge_opt <<< "$net_info"
-            [ "$driver" = "bridge" ] || continue
-            if [ -n "$bridge_opt" ] && [ "$bridge_opt" != "<no value>" ]; then
-              bridge="$bridge_opt"
-            elif [ "$nname" = "bridge" ]; then
-              bridge="docker0"
-            else
-              bridge="br-''${full_id:0:12}"
-            fi
-            [[ "$bridge" =~ ^[A-Za-z0-9_.:-]{1,15}$ ]] || continue
-            if [ -e "/sys/class/net/$bridge" ]; then
-              printf '%s %s/32\n' "$bridge" "$ip"
-            fi
-          done < <(docker inspect --type=container --format '{{range .NetworkSettings.Networks}}{{.NetworkID}} {{.IPAddress}}{{"\n"}}{{end}}' "$cname" 2>/dev/null || true)
-        done | sort -u
+      read_docker_bridges() {
+        [ "$ALLOW_BRIDGE_HOST_ACCESS" = "1" ] || return 0
+        local ids=() nname full_id bridge_opt bridge
+        mapfile -t ids < <(docker network ls --filter driver=bridge -q 2>/dev/null || true)
+        [ "''${#ids[@]}" -gt 0 ] || return 0
+        while IFS='|' read -r nname full_id bridge_opt; do
+          [ -n "$full_id" ] || continue
+          if [ -n "$bridge_opt" ] && [ "$bridge_opt" != "<no value>" ]; then
+            bridge="$bridge_opt"
+          elif [ "$nname" = "bridge" ]; then
+            bridge="docker0"
+          else
+            bridge="br-''${full_id:0:12}"
+          fi
+          [[ "$bridge" =~ ^[A-Za-z0-9_.:-]{1,15}$ ]] || continue
+          if [ -e "/sys/class/net/$bridge" ]; then
+            printf '%s -\n' "$bridge"
+          fi
+        done < <(docker network inspect --format '{{.Name}}|{{.Id}}|{{with index .Options "com.docker.network.bridge.name"}}{{.}}{{end}}' "''${ids[@]}" 2>/dev/null || true) | sort -u
       }
 
       expected_source_rules() {
         local chain="$1" sources_text="$2" ports_text="$3" tcp_ports_text="$4" include_icmp="$5"
         [ -n "$sources_text" ] || return 0
-        local iface cidr p entry efam rest proto port
+        local iface cidr p entry efam rest proto port src_args
         while read -r iface cidr; do
           [ -n "$iface" ] && [ -n "$cidr" ] || continue
+          src_args=""
+          if [ "$cidr" != "-" ]; then
+            src_args="-s $cidr "
+          fi
           if [ "$include_icmp" = "1" ]; then
-            printf -- '-A %s -s %s -i %s -p icmp -j nixos-fw-accept\n' "$chain" "$cidr" "$iface"
+            printf -- '-A %s %s-i %s -p icmp -j nixos-fw-accept\n' "$chain" "$src_args" "$iface"
           fi
           while IFS= read -r p; do
             [ -n "$p" ] || continue
-            printf -- '-A %s -s %s -i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$cidr" "$iface" "$p"
+            printf -- '-A %s %s-i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
           done <<< "$tcp_ports_text"
           if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] && [ -n "$ports_text" ]; then
             while IFS= read -r entry; do
@@ -252,7 +249,7 @@ let
               proto="''${rest%%:*}"
               port="''${rest#*:}"
               if [ "$efam" = "both" ] || [ "$efam" = "4" ]; then
-                printf -- '-A %s -s %s -i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$chain" "$cidr" "$iface" "$proto" "$proto" "$port"
+                printf -- '-A %s %s-i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$proto" "$proto" "$port"
               fi
             done <<< "$ports_text"
           fi
@@ -308,7 +305,7 @@ let
           lan_ports+=$'\n'"both:tcp:$port"
         done <<< "$hd_ports"
         mv_routes="$(read_macvlan_routes)"
-        tr_sources="$(read_trusted_bridge_sources)"
+        tr_sources="$(read_docker_bridges)"
         mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; } | sed '/^$/d' | sort -un)"
         mv_rules="$(expected_source_rules "$MV_CHAIN" "$mv_routes" "$ports_text" "$mv_tcp_ports" 1)"
         tr_rules="$(expected_source_rules "$TR_CHAIN" "$tr_sources" "$ports_text" "$mv_tcp_ports" 0)"
@@ -336,7 +333,7 @@ let
             mv_ok=0
           fi
         fi
-        if [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ]; then
+        if [ "$ALLOW_BRIDGE_HOST_ACCESS" = "1" ]; then
           if ! iptables -w -C nixos-fw -j "$TR_CHAIN" >/dev/null 2>&1; then
             tr_ok=0
           else
@@ -365,7 +362,7 @@ let
             mv_apply_ok=0
             printf '[homelab-docker-host-fw] WARNING: macvlan iptables update failed; will retry.\n' >&2
           fi
-          if [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ]; then
+          if [ "$ALLOW_BRIDGE_HOST_ACCESS" = "1" ]; then
             if ! apply_chain_rules iptables "$TR_CHAIN" "$tr_rules"; then
               tr_apply_ok=0
               printf '[homelab-docker-host-fw] WARNING: trusted-bridge iptables update failed; will retry.\n' >&2
@@ -379,7 +376,7 @@ let
               printf '[homelab-docker-host-fw] Macvlan host-access active for: %s\n' "$(printf '%s' "$mv_routes" | tr '\n' ';' | sed 's/;$//')"
             fi
             if [ -n "$tr_sources" ]; then
-              printf '[homelab-docker-host-fw] Trusted bridge host-access active for: %s\n' "$(printf '%s' "$tr_sources" | tr '\n' ';' | sed 's/;$//')"
+              printf '[homelab-docker-host-fw] Docker bridge host-access active for: %s\n' "$(printf '%s' "$tr_sources" | awk '{print $1}' | tr '\n' ' ' | sed 's/ *$//')"
             fi
             last_sig="$sig"
           fi
