@@ -104,3 +104,54 @@ func TestActiveSMBConfPathFallback(t *testing.T) {
 		t.Fatalf("expected managed %q (managed=true), got %q (managed=%v)", managed, got, isManaged)
 	}
 }
+
+func TestSMBSessionAccounting(t *testing.T) {
+	for _, input := range []string{
+		`{"sessions":{"7":{"server_id":{"pid":"44"}}},"tcons":{"1":{"session_id":"7","service":"data"},"2":{"session_id":7,"service":"media"}}}`,
+		`{"sessions":{"7":{"server_id":{"pid":"44"},"tcons":{"1":{"service":"media"},"2":{"service":"data"}}}}}`,
+	} {
+		sessions, err := parseSMBSessions([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		shares := []SMBShare{{Name: "DATA"}, {Name: "media"}, {Name: "other"}}
+		countShareSessions(shares, sessions)
+		if shares[0].Sessions != 1 || shares[1].Sessions != 1 || shares[2].Sessions != 0 {
+			t.Fatal(shares)
+		}
+	}
+	for _, bad := range []string{"broken", "{}", `{"sessions":{},"tcons":{"1":{"service":"data"}}}`} {
+		if _, err := parseSMBSessions([]byte(bad)); err == nil {
+			t.Fatal("unknown session state accepted", bad)
+		}
+	}
+}
+
+func TestEjectRequiresKnownSMBState(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewService(Config{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(s.managedSMBPath(), []byte("[global]\ninterfaces = lo\n[data]\npath = /mnt/share/photos\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		state, response string
+		allow           bool
+	}{
+		{"active", "exit 1", false}, {"active", "echo invalid", false},
+		{"inactive", "exit 1", true}, {"active", `echo '{"sessions":{},"tcons":{}}'`, true},
+		{"active", `echo '{"sessions":{"1":{"server_id":{"pid":"33"},"tcons":{"x":{"service":"data"}}}}}'`, false},
+	} {
+		for name, body := range map[string]string{"systemctl": "echo " + tc.state, "smbstatus": tc.response} {
+			if err = os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = s.checkMediaSessions(t.Context(), []MediaVolume{{MountPoint: "/mnt/share"}}); (err == nil) != tc.allow {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

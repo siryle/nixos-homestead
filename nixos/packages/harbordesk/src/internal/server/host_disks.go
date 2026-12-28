@@ -160,6 +160,7 @@ func (s *Server) handleHostDisks(w http.ResponseWriter, r *http.Request) {
 			mp := path.Clean(strings.TrimSpace(req.MountPoint))
 			if req.DryRun {
 				writeJSON(w, http.StatusOK, syshelper.DiskInitPlan{
+					Instance:   "demo-" + req.Device,
 					Device:     req.Device,
 					Model:      "模拟新接入硬盘 (示例)",
 					Serial:     "DEMO-4TB-001",

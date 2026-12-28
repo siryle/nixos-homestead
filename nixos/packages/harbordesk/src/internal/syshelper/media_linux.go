@@ -146,8 +146,6 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 				v.Reason = "暂不支持该文件系统"
 			case p.UUID == "":
 				v.Reason = "卷缺少 UUID"
-			case counts[p.UUID] != 1:
-				v.Reason = "检测到重复 UUID，拒绝挂载"
 			case seq == "":
 				v.Reason = "无法确认设备连接状态"
 			}
@@ -161,6 +159,13 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 					}
 				} else if src == p.Path {
 					v.Reason = "已挂载至 " + m.Target
+				}
+			}
+			if counts[p.UUID] > 1 && v.Reason == "" {
+				if v.Mounted {
+					v.Warning = "检测到重复 UUID，请核对设备后卸载"
+				} else {
+					v.Reason = "检测到重复 UUID，拒绝挂载"
 				}
 			}
 			if v.Mounted && policies[id].Name == "" {
@@ -178,19 +183,32 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 	return out, nil
 }
 
-// Refuse an alias, a substituted device or a reused /dev/sdX name. Probe the
-// superblock directly because udev's cached fields can lag behind hotplug.
+var errMediaPending = errors.New("设备尚未就绪")
+
+// Probe the superblock directly because udev can lag behind hotplug.
 func verifyVolume(ctx context.Context, v MediaVolume) error {
 	dev, err := filepath.EvalSymlinks("/dev/disk/by-uuid/" + v.UUID)
+	if os.IsNotExist(err) {
+		return errMediaPending
+	}
 	if err != nil || dev != v.Device || filepath.Base(v.UUID) != v.UUID {
 		return errors.New("卷标识已变化，请重新扫描")
 	}
+	return verifyMediaDevice(ctx, v)
+}
+
+// A UUID symlink can point to a newly inserted clone. For removal verify the
+// already mounted device directly, never resolve the ambiguous link.
+func verifyMediaDevice(ctx context.Context, v MediaVolume) error {
 	seq := sysValue("/sys/class/block/" + filepath.Base(v.Disk) + "/diskseq")
 	if seq == "" || mediaID(v.Disk, seq, v.Device, v.ID) != v.Instance {
 		return errors.New("设备已重新接入，请刷新")
 	}
-	b, err := runTool(ctx, 5*time.Second, "blkid", "-p", "-o", "export", dev)
+	b, err := runTool(ctx, 5*time.Second, "blkid", "-p", "-o", "export", v.Device)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return errMediaPending
+		}
 		return err
 	}
 	fields := strings.Split(string(b), "\n")
@@ -303,8 +321,19 @@ func safeMountFlags(options, mode string) bool {
 	return true
 }
 
+func verifyMountedMedia(ctx context.Context, v MediaVolume) error {
+	if err := verifyMediaDevice(ctx, v); err != nil {
+		return err
+	}
+	out, err := runTool(ctx, 3*time.Second, "findmnt", "-rn", "--first-only", "-M", v.MountPoint, "-o", "SOURCE")
+	if err != nil || strings.SplitN(strings.TrimSpace(string(out)), "[", 2)[0] != v.Device {
+		return errors.New("挂载来源已变化，请刷新")
+	}
+	return nil
+}
+
 func mediaBusy(ctx context.Context, v MediaVolume) error {
-	if err := verifyVolume(ctx, v); err != nil {
+	if err := verifyMountedMedia(ctx, v); err != nil {
 		return err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -344,6 +373,33 @@ func hasActiveVolume(node lsblkNode) bool {
 	return false
 }
 
+func (s *Service) checkMediaSessions(ctx context.Context, targets []MediaVolume) error {
+	cfg, conf, _, err := s.loadEffectiveSMBConfig()
+	if err == nil && !slices.ContainsFunc(cfg.Shares, func(sh SMBShare) bool {
+		return slices.ContainsFunc(targets, func(m MediaVolume) bool { return isSameOrSubpath(sh.Path, m.MountPoint) })
+	}) {
+		return nil
+	}
+	state, _ := runTool(ctx, 4*time.Second, "systemctl", "is-active", "samba-smbd.service")
+	if strings.TrimSpace(string(state)) == "inactive" {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("无法确认 SMB 共享配置，请勿拔出: %w", err)
+	}
+	sessions, err := s.listSMBSessions(ctx, conf)
+	if err != nil {
+		return fmt.Errorf("无法确认 SMB 会话，请勿拔出: %w", err)
+	}
+	countShareSessions(cfg.Shares, sessions)
+	for _, sh := range cfg.Shares {
+		if sh.Sessions > 0 && slices.ContainsFunc(targets, func(m MediaVolume) bool { return isSameOrSubpath(sh.Path, m.MountPoint) }) {
+			return fmt.Errorf("共享 %s 正在使用，请先断开 SMB 连接", sh.Name)
+		}
+	}
+	return nil
+}
+
 func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaVolume, eject bool) error {
 	if eject && !v.External {
 		return errors.New("仅可安全弹出外接设备")
@@ -351,11 +407,6 @@ func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaV
 	st, err := s.loadStorageState()
 	if err != nil {
 		return err
-	}
-	cfg, confPath, _, managedErr := s.loadEffectiveSMBConfig()
-	var sessions []SMBSession
-	if managedErr == nil {
-		sessions, _ = s.listSMBSessions(ctx, confPath)
 	}
 	var targets []MediaVolume
 	for _, m := range all {
@@ -372,16 +423,6 @@ func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaV
 			for _, br := range pool.Branches {
 				if isSameOrSubpath(br, m.MountPoint) {
 					return errors.New("请先移除联合存储池引用")
-				}
-			}
-		}
-		for _, sh := range cfg.Shares {
-			if !isSameOrSubpath(sh.Path, m.MountPoint) {
-				continue
-			}
-			for _, session := range sessions {
-				if slices.Contains(strings.Split(session.Share, ", "), sh.Name) {
-					return fmt.Errorf("共享 %s 正在使用，请先断开 SMB 连接", sh.Name)
 				}
 			}
 		}
@@ -419,30 +460,71 @@ func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaV
 			}
 		}
 	}
+	if err := s.checkMediaSessions(ctx, targets); err != nil {
+		return err
+	}
 	for _, m := range targets {
 		if _, err := runTool(ctx, 10*time.Second, "sync", "-f", m.MountPoint); err != nil {
 			return err
 		}
 	}
 	for _, m := range targets {
-		if err := verifyVolume(ctx, m); err != nil {
+		if err := verifyMountedMedia(ctx, m); err != nil {
 			return err
 		}
 		if err := s.umountFS(ctx, m.MountPoint); err != nil {
 			return err
 		}
-		if out, err := runTool(ctx, 3*time.Second, "findmnt", "-rn", "-M", m.MountPoint); err == nil || len(out) > 0 {
+		var exit *exec.ExitError
+		if out, err := runTool(ctx, 3*time.Second, "findmnt", "-rn", "-M", m.MountPoint); !errors.As(err, &exit) || exit.ExitCode() != 1 || len(out) > 0 {
 			return errors.New("分区仍在挂载，请勿拔出")
 		}
 	}
 	return nil
 }
 
-// Serialized by diskMu. Automatic mounting is attempted once per connection,
-// so an explicit unmount never immediately mounts the same disk again.
+const maxMediaAttempts = 3
+
+// Scans run on hotplug and once a minute. Only readiness and timeout errors
+// can be retried. Keep manual unmounts suppressed until the disk reconnects.
+func (s *Service) autoMount(ctx context.Context, volumes []MediaVolume, boot bool, attach func(context.Context, MediaVolume) error) {
+	next := map[string]int{}
+	for i := range volumes {
+		v := &volumes[i]
+		if v.Offline || v.Instance == "" || boot && v.External {
+			continue
+		}
+		attempts := s.mediaAttempts[v.Instance]
+		next[v.Instance] = attempts
+		if !v.Auto || !v.CanTrust || v.Mounted || attempts >= maxMediaAttempts || v.Reason != "" {
+			continue
+		}
+		if err := attach(ctx, *v); err != nil {
+			v.Warning = err.Error()
+			if errors.Is(err, errMediaPending) || errors.Is(err, context.DeadlineExceeded) {
+				next[v.Instance] = attempts + 1
+				if attempts+1 < maxMediaAttempts {
+					v.Warning += "，下次扫描时重试"
+				}
+			} else {
+				next[v.Instance] = maxMediaAttempts
+			}
+		} else {
+			v.Mounted = true
+			next[v.Instance] = maxMediaAttempts
+		}
+	}
+	s.mediaAttempts = next
+}
+
+// Serialized by diskMu.
 func (s *Service) media(ctx context.Context, req MediaRequest) ([]MediaVolume, error) {
+	return s.mediaAt(ctx, req, mediaStatePath())
+}
+
+func (s *Service) mediaAt(ctx context.Context, req MediaRequest, policyPath string) ([]MediaVolume, error) {
 	prefs := map[string]mediaPolicy{}
-	b, err := os.ReadFile(mediaStatePath())
+	b, err := os.ReadFile(policyPath)
 	if err == nil {
 		if err = json.Unmarshal(b, &prefs); err != nil || prefs == nil {
 			return nil, errors.New("挂载策略文件无效")
@@ -458,25 +540,7 @@ func (s *Service) media(ctx context.Context, req MediaRequest) ([]MediaVolume, e
 		return volumes, nil
 	}
 	if req.Action == "scan" || req.Action == "boot" {
-		seen := map[string]string{}
-		for i := range volumes {
-			v := &volumes[i]
-			if v.Offline || (req.Action == "boot" && v.External) {
-				continue
-			}
-			if v.Reason == "" {
-				seen[v.ID] = v.Instance
-			}
-			if !v.Auto || !v.CanTrust || v.Mounted || s.mediaSeen[v.ID] == v.Instance || v.Reason != "" {
-				continue
-			}
-			if err := s.attachVolume(ctx, *v); err != nil {
-				v.Warning = err.Error()
-			} else {
-				v.Mounted = true
-			}
-		}
-		s.mediaSeen = seen
+		s.autoMount(ctx, volumes, req.Action == "boot", s.attachVolume)
 		s.invalidateDisksCache()
 		return volumes, nil
 	}
@@ -517,12 +581,12 @@ func (s *Service) media(ctx context.Context, req MediaRequest) ([]MediaVolume, e
 		if err := s.detachVolumes(ctx, volumes, v, req.Action == "eject"); err != nil {
 			return nil, err
 		}
-		if s.mediaSeen == nil {
-			s.mediaSeen = map[string]string{}
+		if s.mediaAttempts == nil {
+			s.mediaAttempts = map[string]int{}
 		}
 		for _, m := range volumes {
-			if m.Disk == v.Disk {
-				s.mediaSeen[m.ID] = m.Instance
+			if m.Instance == v.Instance || req.Action == "eject" && m.Disk == v.Disk {
+				s.mediaAttempts[m.Instance] = maxMediaAttempts
 			}
 		}
 		return s.scanMedia(ctx, prefs)
@@ -531,7 +595,7 @@ func (s *Service) media(ctx context.Context, req MediaRequest) ([]MediaVolume, e
 	}
 	b, err = json.MarshalIndent(prefs, "", "  ")
 	if err == nil {
-		err = atomicWriteFile(mediaStatePath(), b, 0600)
+		err = atomicWriteFile(policyPath, b, 0600)
 	}
 	if err != nil {
 		if req.Action == "mount" {

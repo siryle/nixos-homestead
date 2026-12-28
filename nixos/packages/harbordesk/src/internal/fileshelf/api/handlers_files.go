@@ -617,7 +617,10 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		if allLocal {
 			itemSizes = make([]int64, len(pairs))
 			for i, pr := range pairs {
-				sz := fsops.CalcSize(pr.srcFull)
+				sz, err := fsops.CalcSize(ctx, pr.srcFull)
+				if err != nil {
+					return err
+				}
 				itemSizes[i] = sz
 				grandTotal += sz
 			}
@@ -632,6 +635,10 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 
 			if isLocalBoth {
 				base := path.Base(pr.srcRel)
+				var itemTotal int64
+				if allLocal {
+					itemTotal = itemSizes[idx]
+				}
 				itemBase := completedBytes
 				itemUpdate := update
 				if allLocal && grandTotal > 0 {
@@ -653,9 +660,9 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 						return os.ErrPermission
 					}
 					if move {
-						return fsops.MovePath(ctx, pr.srcFull, candidate, itemUpdate)
+						return fsops.MovePath(ctx, pr.srcFull, candidate, itemTotal, itemUpdate)
 					}
-					return fsops.CopyPath(ctx, pr.srcFull, candidate, itemUpdate)
+					return fsops.CopyPath(ctx, pr.srcFull, candidate, itemTotal, itemUpdate)
 				})
 				if err != nil {
 					return err
@@ -773,8 +780,12 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 500, err.Error())
 				return
 			}
-			sz := fsops.CalcSize(full)
-			if err := fsops.MovePath(r.Context(), full, trashFull, nil); err != nil {
+			sz, err := fsops.CalcSize(r.Context(), full)
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			if err := fsops.MovePath(r.Context(), full, trashFull, 0, nil); err != nil {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
@@ -789,7 +800,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 			})
 			if err != nil {
 				message := "回收站登记失败，文件已还原"
-				if rollback := fsops.MovePath(context.Background(), trashFull, full, nil); rollback != nil {
+				if rollback := fsops.MovePath(context.Background(), trashFull, full, 0, nil); rollback != nil {
 					message = fmt.Sprintf("回收站登记失败，文件保留在 %s/%s", fsops.TrashDirName, trashRel)
 					log.Printf("回收站回滚失败: %v", rollback)
 				}

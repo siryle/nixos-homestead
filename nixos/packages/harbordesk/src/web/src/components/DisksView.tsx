@@ -129,6 +129,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
     try {
       const res = await initDiskExecute({
         device: initPlan.device,
+        instance: initPlan.instance,
         fsType: initPlan.fsType as 'ext4' | 'xfs',
         label: initPlan.label,
         mountPoint: initPlan.mountPoint,
@@ -853,9 +854,6 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                 <li key={i}>{s}</li>
               ))}
             </ol>
-            {initPlan.warnings?.map((w, i) => (
-              <div key={i} className="text-[var(--warning)] font-medium">{w}</div>
-            ))}
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/55 p-3 space-y-2">
               <div className="font-medium text-[var(--fg-2)]">完成后自动联动（可选）</div>
               <label className="flex items-center gap-2 cursor-pointer">

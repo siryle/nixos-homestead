@@ -189,6 +189,7 @@ let
     "nix-gc.service" = cfg.gc.enable;
     "nix-optimise.service" = cfg.optimise.enable;
     "fstrim.service" = cfg.fstrim.enable;
+    "harbordesk-storage-mount.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk.service" = homestead.storage.enable && homestead.harbordesk.enable;
   };
   activeWatchedUnits =

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -162,15 +163,9 @@ func (s *Service) smbStatus(ctx context.Context) (SMBStatus, error) {
 	}
 	if sessions, err := s.listSMBSessions(ctx, cfgPath); err == nil {
 		status.Sessions = sessions
-		counts := map[string]int{}
-		for _, sess := range sessions {
-			if sess.Share != "" {
-				counts[sess.Share]++
-			}
-		}
-		for i := range status.Config.Shares {
-			status.Config.Shares[i].Sessions = counts[status.Config.Shares[i].Name]
-		}
+		countShareSessions(status.Config.Shares, sessions)
+	} else {
+		status.Notice = strings.TrimSpace(status.Notice + " 无法检查 SMB 会话：" + err.Error())
 	}
 	return status, nil
 }
@@ -196,14 +191,32 @@ func (s *Service) listSMBUsers(ctx context.Context, cfgPath string) ([]SMBUser, 
 }
 
 func (s *Service) listSMBSessions(ctx context.Context, cfgPath string) ([]SMBSession, error) {
-	if findTool("smbstatus") == "" {
-		return []SMBSession{}, nil
-	}
 	out, err := runTool(ctx, 5*time.Second, "smbstatus", "-j", "-s", cfgPath)
 	if err != nil {
-		return []SMBSession{}, nil
+		return nil, err
+	}
+	return parseSMBSessions(out)
+}
+
+func countShareSessions(shares []SMBShare, sessions []SMBSession) {
+	counts := map[string]int{}
+	for _, session := range sessions {
+		for _, name := range strings.Split(session.Share, ", ") {
+			counts[strings.ToLower(name)]++
+		}
+	}
+	for i := range shares {
+		shares[i].Sessions = counts[strings.ToLower(shares[i].Name)]
+	}
+}
+
+func parseSMBSessions(out []byte) ([]SMBSession, error) {
+	type tree struct {
+		Service   string      `json:"service"`
+		SessionID json.Number `json:"session_id"`
 	}
 	var payload struct {
+		Tcons    map[string]tree `json:"tcons"`
 		Sessions map[string]struct {
 			ServerID struct {
 				PID string `json:"pid"`
@@ -215,9 +228,7 @@ func (s *Service) listSMBSessions(ctx context.Context, cfgPath string) ([]SMBSes
 			Encryption     struct {
 				Cipher string `json:"cipher"`
 			} `json:"encryption"`
-			Tcons map[string]struct {
-				Service string `json:"service"`
-			} `json:"tcons"`
+			Tcons map[string]tree `json:"tcons"`
 		} `json:"sessions"`
 		OpenFiles map[string]struct {
 			ServicePath string `json:"service_path"`
@@ -230,7 +241,21 @@ func (s *Service) listSMBSessions(ctx context.Context, cfgPath string) ([]SMBSes
 		} `json:"open_files"`
 	}
 	if err := json.Unmarshal(out, &payload); err != nil {
-		return []SMBSession{}, nil
+		return nil, err
+	}
+	if payload.Sessions == nil {
+		return nil, fmt.Errorf("SMB 会话数据不完整")
+	}
+	bySession := map[string][]string{}
+	for _, tc := range payload.Tcons {
+		if tc.Service == "IPC$" {
+			continue
+		}
+		key := tc.SessionID.String()
+		if _, ok := payload.Sessions[key]; !ok || tc.Service == "" {
+			return nil, fmt.Errorf("无法匹配 SMB 共享连接")
+		}
+		bySession[key] = append(bySession[key], tc.Service)
 	}
 	lockByPID := map[string]int{}
 	for _, f := range payload.OpenFiles {
@@ -241,17 +266,22 @@ func (s *Service) listSMBSessions(ctx context.Context, cfgPath string) ([]SMBSes
 		}
 	}
 	sessions := []SMBSession{}
-	for _, sess := range payload.Sessions {
+	for key, sess := range payload.Sessions {
 		pid := strings.TrimSpace(sess.ServerID.PID)
-		if pid == "" {
-			continue
+		if pid == "" || (sess.Tcons == nil && payload.Tcons == nil) {
+			return nil, fmt.Errorf("SMB 会话缺少连接信息")
 		}
-		var shares []string
+		shares := bySession[key]
 		for _, tc := range sess.Tcons {
-			if tc.Service != "" && tc.Service != "IPC$" {
+			if tc.Service == "" {
+				return nil, fmt.Errorf("SMB 共享名缺失")
+			}
+			if tc.Service != "IPC$" {
 				shares = append(shares, tc.Service)
 			}
 		}
+		slices.Sort(shares)
+		shares = slices.Compact(shares)
 		sessions = append(sessions, SMBSession{
 			PID:      pid,
 			Username: sess.Username,

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ import (
 )
 
 func main() {
+	release := flag.Bool("check-release", false, "verify all endpoints and running HarborDesk version")
 	healthcheck := flag.Bool("healthcheck", false, "probe local server health and exit")
 	staticDir := flag.String("static-dir", "", "serve frontend from directory instead of embedded dist")
 	rollback := flag.Bool("prepare-rollback", false, "restore pre-migration paths before rolling back a stopped service")
@@ -107,8 +109,8 @@ func main() {
 	if *staticDir != "" {
 		cfg.StaticDir = *staticDir
 	}
-	if *healthcheck {
-		os.Exit(runHealthcheck(cfg))
+	if *healthcheck || *release {
+		os.Exit(runHealthcheck(cfg, *release))
 	}
 
 	embedded, err := webui.FS()
@@ -122,7 +124,7 @@ func main() {
 	}
 }
 
-func runHealthcheck(cfg server.Config) int {
+func runHealthcheck(cfg server.Config, release bool) int {
 	port, err := strconv.Atoi(cfg.Port)
 	if err == nil && !cfg.HTTPPortOverride {
 		port, err = workspace.ReadManagementPort(cfg.DataDir, port)
@@ -137,20 +139,37 @@ func runHealthcheck(cfg server.Config) int {
 	} else if host == "::" {
 		host = "::1"
 	}
-	u := fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host, strconv.Itoa(port)))
-	client := &http.Client{
-		Timeout:   3 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	paths := []string{"/healthz"}
+	if release {
+		paths = append(paths, "/", "/readyz", "/api/harbordesk/status")
 	}
-	resp, err := client.Get(u)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
-		return 1
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "healthcheck status: %s\n", resp.Status)
-		return 1
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	for _, path := range paths {
+		resp, err := client.Get(base + path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			fmt.Fprintln(os.Stderr, path, resp.Status)
+			return 1
+		}
+		if path == "/api/harbordesk/status" {
+			var status struct{ App, Version string }
+			err = json.NewDecoder(resp.Body).Decode(&status)
+			if err != nil || status.App != "HarborDesk" || status.Version != server.Version {
+				resp.Body.Close()
+				fmt.Fprintf(os.Stderr, "expected HarborDesk %s, received %q %q\n", server.Version, status.App, status.Version)
+				return 1
+			}
+		}
+		resp.Body.Close()
+		if release {
+			fmt.Println("OK:", base+path)
+		}
 	}
 	return 0
 }

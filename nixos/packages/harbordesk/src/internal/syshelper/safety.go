@@ -303,6 +303,8 @@ func ValidateFSLabel(label string) error {
 	return nil
 }
 
+func MediaRoot(path string) string { return strings.TrimSuffix(mediaRootPattern.FindString(path), "/") }
+
 var mediaRootPattern = regexp.MustCompile(`^(/mnt|/srv/pools)/hd-[0-9a-f]{24}(/|$)`)
 
 func ValidateMountPoint(mp string) error {
@@ -826,8 +828,8 @@ func RenderSMBConf(cfg SMBConfig) (string, error) {
 			fmt.Fprintf(&b, "comment = %s\n", c)
 		}
 		fmt.Fprintf(&b, "path = %s\n", cleanPath)
-		if root := mediaRootPattern.FindString(cleanPath); root != "" {
-			fmt.Fprintf(&b, "preexec = /run/current-system/sw/bin/mountpoint -q %s\npreexec close = yes\n", strings.TrimSuffix(root, "/"))
+		if root := MediaRoot(cleanPath); root != "" {
+			fmt.Fprintf(&b, "preexec = /run/current-system/sw/bin/mountpoint -q %s\npreexec close = yes\n", root)
 		}
 		fmt.Fprintf(&b, "browseable = %s\n", yesNo(sh.Browseable))
 		fmt.Fprintf(&b, "read only = %s\n", yesNo(sh.ReadOnly))

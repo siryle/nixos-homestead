@@ -135,7 +135,7 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 	}
 	next := map[string]syshelper.MediaVolume{}
 	for _, v := range vols {
-		if !v.Offline {
+		if !v.Offline && !next[v.ID].Mounted {
 			next[v.ID] = v
 		}
 	}
@@ -165,7 +165,7 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 			s.mediaNotice(v, "外接设备已接入", v.Model+" · "+v.Disk, false)
 			inserted[v.Disk] = true
 		}
-		if v.Warning != "" {
+		if v.Warning != "" && !v.Mounted {
 			s.mediaNotice(v, "自动挂载失败", v.Name+" · "+v.Warning, true)
 		}
 		if v.Mounted && v.Reason == "" {

@@ -20,7 +20,7 @@
 
 配置跟踪 NixOS 26.11 稳定分支（`github:NixOS/nixpkgs/nixos-26.11`），精确已验证提交锁定在 `nixos/flake.lock`。
 更新 `nixos/flake.lock` 可拉取小版本与安全更新；跨大版本升级时再切换分支。
-HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（当前 `v1.2.4`，以 `src/VERSION` 为准）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。执行 `git config core.hooksPath .githooks` 后，`.githooks/pre-commit` 会在功能代码变更时自动递增 HarborDesk 版本号。
+HarborDesk 源码已纳入 `nixos/packages/harbordesk/src/`（版本见 [VERSION](nixos/packages/harbordesk/src/VERSION)）。Nix 按锁文件构建前端，再编译嵌入前端的主程序和 syshelper，不再依赖外部仓库的预编译二进制。来源和维护方法见 [源码说明](nixos/packages/harbordesk/SOURCE.md)。执行 `git config core.hooksPath .githooks` 后，`.githooks/pre-commit` 会在功能代码变更时自动递增 HarborDesk 版本号。
 
 ## NAS 管理与离线恢复
 
@@ -71,13 +71,13 @@ nixos/
 
 实机 `10.10.10.10` 可直接通过 Web UI 完成日常升级、回滚、旧世代清理与电源管理：
 
-1. 打开 `http://10.10.10.10` 并登录管理员账号，进入 **控制面板 → 系统更新与电源**。
+1. 打开 `http://10.10.10.10` 并登录管理员账号，进入 **控制面板 → 系统更新**。
 2. 确认顶部显示 **Git 工作区干净**、**nvd 已就绪** 及足够的根分区可用空间。
 3. **日常配置 / HarborDesk 升级**：建议先点 **「拉取并预构建」**（`git pull --ff-only` + `nix build` + 测试 + `nvd diff`，不切换系统），确认无误后再点 **「拉取更新并切换」** 并输入 `SWITCH` 确认。
    - 升级任务运行在独立瞬态单元 `harbordesk-nixos-job.service` 中，切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断。
    - `nixos/flake.nix` 跟踪 `nixos-26.11` 稳定分支并由 `nixos/flake.lock` 锁定提交，可通过 **「更新 `flake.lock` 并切换」** 拉取小版本与安全更新；跨大版本升级建议先在开发机切换分支、经 VMware 验证后推送再拉取切换。
 4. **对比、回滚与清理**：在世代列表中可点 **「对比差异」**（`nvd diff`）或 **「回滚至此世代」**（输入 `ROLLBACK`）；定期点 **「清理旧世代 (GC)」**（输入 `GC`）释放空间。回滚仅恢复系统与软件包，不影响数据库和容器数据。
-5. **电源操作**：支持延迟 5 秒、倒计时内可取消的 **重启服务器**（输入 `REBOOT`）与 **关闭服务器**（输入 `POWEROFF`）；升级、回滚或 GC 执行期间自动锁定。
+5. **桌面右上角 → 电源与重启**：支持延迟 5 秒、倒计时内可取消的 **重启服务器**（输入 `REBOOT`）与 **关闭服务器**（输入 `POWEROFF`）；升级、回滚或 GC 执行期间自动锁定。
 
 完整步骤（含离线 ISO 装机后接入 Git 与故障排查）见 [实机升级与维护手册](docs/NIXOS_UPGRADE.md)。
 

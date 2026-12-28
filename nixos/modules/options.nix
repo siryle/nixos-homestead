@@ -542,6 +542,7 @@ in
             "nix-gc.service"
             "nix-optimise.service"
             "fstrim.service"
+            "harbordesk-storage-mount.service"
             "harbordesk.service"
           ];
           description = "Systemd unit names to attach harbordesk-unit-alert@%n.service to via unitConfig.OnFailure (built-in conditional guards apply to the standard Homestead services so disabled units are never created as stubs).";

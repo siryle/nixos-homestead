@@ -251,6 +251,7 @@ export interface HostDiskOverview {
 }
 
 export interface HostDiskInitPlan {
+  instance: string;
   device: string;
   model?: string;
   serial?: string;
@@ -259,7 +260,6 @@ export interface HostDiskInitPlan {
   label?: string;
   mountPoint: string;
   steps: string[];
-  warnings?: string[];
 }
 
 export function fetchHostCapabilities(): Promise<HostCapabilities> {
@@ -428,6 +428,7 @@ export function initDiskDryRun(payload: {
 }
 
 export function initDiskExecute(payload: {
+  instance: string;
   device: string;
   fsType: 'ext4' | 'xfs';
   label?: string;

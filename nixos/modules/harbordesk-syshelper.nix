@@ -646,6 +646,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     ];
 
     environment = {
+      HD_STORAGE_UUID = homestead.storage.uuid;
       HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
       HD_DOCKER_ROOT = if ssd.enable then "${ssd.mountPoint}/docker" else "/var/lib/docker";
       HARBORDESK_ALLOWED_UIDS = "0,${toString homestead.admin.uid}";
@@ -703,6 +704,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   # Restore initialized disks and trusted fixed partitions before their consumers.
   systemd.services.harbordesk-storage-mount = {
     description = "Mount HarborDesk managed UUID data disks";
+    environment.HD_STORAGE_UUID = homestead.storage.uuid;
     wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
     requires = [ "homelab-storage-ready.service" ];
     after = [ "local-fs.target" "systemd-udev-settle.service" "homelab-storage-ready.service" ];

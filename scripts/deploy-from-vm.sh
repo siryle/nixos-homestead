@@ -505,24 +505,7 @@ EOF
   fi
 
   log_step "7. Running HarborDesk healthchecks on production"
-  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "bash -s" <<'EOF'
-set -euo pipefail
-for path in "/" "/healthz" "/readyz" "/api/harbordesk/status"; do
-  ok=0
-  for _ in 1 2 3 4 5 6; do
-    if curl -fsS --max-time 5 "http://127.0.0.1:80${path}" >/dev/null; then
-      echo "OK: ${path}"
-      ok=1
-      break
-    fi
-    sleep 2
-  done
-  if [ "$ok" -ne 1 ]; then
-    echo "ERROR: Healthcheck failed for ${path}" >&2
-    exit 1
-  fi
-done
-EOF
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release"
 fi
 
 printf '\nDeployment completed successfully (%s, builder=%s).\n' "$SHORT_COMMIT" "$BUILDER_MODE"

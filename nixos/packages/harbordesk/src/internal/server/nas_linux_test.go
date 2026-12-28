@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"harbordesk/internal/syshelper"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -141,5 +142,72 @@ func TestStorageVerificationAndResources(t *testing.T) {
 	}
 	if _, e = resourceSnapshot(httptest.NewRequest("GET", "/", nil)); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestRecycleExternal(t *testing.T) {
+	mp := os.Getenv("HD_TEST_MEDIA_DIR")
+	if mp == "" {
+		mp = t.TempDir()
+	}
+	dir, err := os.MkdirTemp(mp, "recycle-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	bin := ".smb_recycle"
+	if err = root.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "原文件.txt"
+	if err = root.WriteFile(bin+"/"+name, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = root.WriteFile(name, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Stat(bin + "/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mutateRecycle(root, bin, recycled(dir, name, info), "restore", ""); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := root.ReadFile(name)
+	b, _ := root.ReadFile(name + ".restored-1")
+	if string(a) != "new" || string(b) != "old" {
+		t.Fatal("restore collision")
+	}
+	if _, err = root.Stat(bin + "/" + name); !os.IsNotExist(err) {
+		t.Fatal("source left", err)
+	}
+}
+
+func TestOfflineShareDoesNotHideOtherTrash(t *testing.T) {
+	dir := t.TempDir()
+	bin := ".smb_recycle"
+	if err := os.Mkdir(filepath.Join(dir, bin), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, bin, "only"), []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	offline := "/mnt/hd-0123456789abcdef01234567/photos"
+	shares := []syshelper.SMBShare{{Path: offline}, {Path: dir}}
+	result, err := recycleShares(httptest.NewRequest("GET", "/", nil), bin, shares)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := result.([]recycleItem); len(items) != 1 || items[0].Path != "only" {
+		t.Fatal(items)
+	}
+	body := fmt.Sprintf(`{"action":"restore","item":{"root":%q}}`, offline)
+	if _, err = recycleShares(httptest.NewRequest("POST", "/", strings.NewReader(body)), bin, shares); err == nil || !strings.Contains(err.Error(), "离线") {
+		t.Fatal(err)
 	}
 }

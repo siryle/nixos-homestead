@@ -11,7 +11,7 @@
   - `nixos/hosts/homeserver-prod/settings.nix` 与 `nixos/hosts/homeserver-prod/hardware-configuration.nix` 直接纳入 Git 版本控制，无本地覆盖冲突，**无需 `skip-worktree`**。
   - `nixos/hosts/homeserver/` 保留为通用模板，继续供离线 ISO 安装器使用。
   - `harbordesk.flakeAttr = "homeserver-prod"` 让 HarborDesk UI 与 `harbordesk-syshelper` 自动针对 `#homeserver-prod` 执行构建与切换。
-- **HarborDesk Web 管理入口**：`http://10.10.10.10` → **控制面板 → 系统更新与电源**
+- **HarborDesk Web 管理入口**：`http://10.10.10.10` → **控制面板 → 系统更新**
 - **底层执行机制**：所有升级、回滚、GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元执行白名单包装脚本 `harbordesk-nixos-action`，任务状态与日志持久化在 `/srv/storage/system/harbordesk/syshelper/nixos-job.{json,log}`（若自定义了 `harbordesk.dataDir` 则位于对应目录下），切换期间重启 `harbordesk` 与 `harbordesk-syshelper` 不会中断任务。
 - **通道与锁文件**：[nixos/flake.nix](../nixos/flake.nix) 跟踪滚动稳定分支 `github:NixOS/nixpkgs/nixos-26.11`，精确已验证提交锁定在 `nixos/flake.lock`。在 UI 点「更新 `flake.lock` 并切换」会拉取 `nixos-26.11` 分支最新提交。通道切换预构建（`set_channel_build`）在临时副本目录中执行，不会改动实时仓库文件；执行正式切换（`set_channel`）时仅更新 `nixpkgs` 输入，成功后会在 Git 工作区保留未提交的 `flake.nix`/`flake.lock` 改动，请确认后提交。
 
@@ -21,7 +21,7 @@
 
 ### 方式一：通过 HarborDesk UI（推荐）
 
-1. 登录 `http://10.10.10.10`，进入 **控制面板 → 系统更新与电源**。
+1. 登录 `http://10.10.10.10`，进入 **控制面板 → 系统更新**。
 2. 确认顶部状态：
    - **Git 工作区干净**
    - **nvd 已就绪**
@@ -36,7 +36,7 @@
 本项目提供跨平台一键发布脚本 [scripts/deploy-from-vm.ps1](../scripts/deploy-from-vm.ps1)（Windows PowerShell 5.1）和 [scripts/deploy-from-vm.sh](../scripts/deploy-from-vm.sh)（Linux / macOS / WSL Bash）：
 
 - **构建机选择规则**：优先探测 VMware 构建机（默认 `192.168.80.129`）；若不可达，自动回退到本地 `nix` 或 WSL `nix`；**若均不可用则直接报错退出，绝不在生产机 `10.10.10.10` 上执行编译**。
-- **核心流程**：校验干净 `HEAD` → `git archive` 打包 `nixos/` → 在构建机构建 `nixosConfigurations.<FlakeAttr>.config.system.build.toplevel`（可选同时构建并 SHA-256 校验 `installerIso`）→ 按 LF 规范化闭包列表计算与实机 `/run/current-system` 的差集 → 仅上传缺失 store 路径（`nix-store --export | gzip -1`）与 `git bundle` → 检查旧数据库路径安全 → `nix-store --import` + `git merge --ff-only` + `switch-to-configuration switch` → 自动探活 `/`、`/healthz`、`/readyz`、`/api/harbordesk/status` → 清理全部临时文件。
+- **核心流程**：校验干净 `HEAD` → `git archive` 打包 `nixos/` → 在构建机构建 `nixosConfigurations.<FlakeAttr>.config.system.build.toplevel`（可选同时构建并 SHA-256 校验 `installerIso`）→ 按 LF 规范化闭包列表计算与实机 `/run/current-system` 的差集 → 仅上传缺失 store 路径（`nix-store --export | gzip -1`）与 `git bundle` → 检查旧数据库路径安全 → `nix-store --import` + `git merge --ff-only` + `switch-to-configuration switch` → 使用目标系统的 `harbordesk-check-release` 读取实际管理端口，核对应用名称、版本并探活 `/`、`/healthz`、`/readyz`、`/api/harbordesk/status` → 清理全部临时文件。
 
 Windows PowerShell 示例：
 
@@ -85,9 +85,8 @@ systemctl is-active homelab-storage-ready homelab-data-ssd-ready docker samba-sm
   harbordesk-syshelper harbordesk-storage-mount harbordesk \
   homelab-docker-host-fw homelab-docker-published-fw homelab-net-fallback
 
-# HarborDesk 健康检查
-curl -fsS http://127.0.0.1:80/healthz
-curl -fsS http://127.0.0.1:80/api/harbordesk/status
+# 按工作台实际运行端口检查服务与版本
+sudo /run/current-system/sw/bin/harbordesk-check-release
 ```
 
 ---
@@ -133,7 +132,7 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 1. 提交 `nixos/flake.nix`、`nixos/flake.lock`（及必要的 `default.nix` 调整）并推送到 `origin/main`。
 2. 在 `10.10.10.10` 的 HarborDesk UI 点击 **「拉取并预构建」**，检查 `nvd` 差异（特别是内核、systemd、Docker、Samba 版本变化）。
 3. 确认无误后点击 **「拉取更新并切换」**（输入 `SWITCH`）。
-   - 若涉及内核或跨大版本变更，建议切换后安排一次重启（UI「重启服务器」输入 `REBOOT`，5 秒倒计时内可取消）。
+   - 若涉及内核或跨大版本变更，建议切换后安排一次重启（桌面右上角「电源与重启 → 重启服务器」输入 `REBOOT`，5 秒倒计时内可取消）。
 
 ---
 
@@ -154,7 +153,7 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 
 ### 查看世代与 `nvd` 对比
 
-- 在 HarborDesk UI **控制面板 → 系统更新与电源 → 系统世代与一键回滚** 中，点击任意历史世代右侧的 **「对比差异」**，可查看与当前运行世代之间的软件包增删/版本差异。
+- 在 HarborDesk UI **控制面板 → 系统更新 → 系统世代与一键回滚** 中，点击任意历史世代右侧的 **「对比差异」**，可查看与当前运行世代之间的软件包增删/版本差异。
 - 命令行等价操作：
   ```bash
   nixos-rebuild list-generations
@@ -184,7 +183,7 @@ curl -fsS http://127.0.0.1:80/api/harbordesk/status
 
 ## 6. 电源操作与并发锁定
 
-- HarborDesk **系统更新与电源** 提供延迟 5 秒、倒计时内可随时取消的 **重启服务器**（需输入 `REBOOT`）与 **关闭服务器**（需输入 `POWEROFF`）。
+- HarborDesk **桌面右上角 → 电源与重启** 提供延迟 5 秒、倒计时内可随时取消的 **重启服务器**（需输入 `REBOOT`）与 **关闭服务器**（需输入 `POWEROFF`）。
 - 仅重启 HarborDesk 进程且不中断 Docker 容器时，使用 **「重启工作台」**。
 - **安全锁**：只要有升级、回滚或 GC 任务正在执行，后端会强制拦截重启和关机请求，直到任务结束。
 

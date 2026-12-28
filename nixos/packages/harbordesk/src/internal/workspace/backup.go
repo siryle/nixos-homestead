@@ -50,6 +50,51 @@ func (r contextReader) Read(data []byte) (int, error) {
 	return r.Reader.Read(data)
 }
 
+type archiveBudget struct {
+	seen  map[string]bool
+	total uint64
+}
+
+func (b *archiveBudget) add(name string, size uint64, mode os.FileMode) error {
+	if b.seen == nil {
+		b.seen = map[string]bool{}
+	}
+	if b.seen[name] || name != path.Clean(name) || strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || !mode.IsRegular() {
+		return fmt.Errorf("备份含有无效、重复或非普通文件路径：%s", name)
+	}
+	allowed := name == "manifest.json" || name == SyshelperBundleEntry || name == "data/harbordesk.db" || name == "data/secret.key"
+	for _, prefix := range []string{"data/certificates/", "data/docker/", "data/tasks/", "data/logs/"} {
+		if strings.HasPrefix(name, prefix) {
+			allowed = true
+		}
+	}
+	if strings.HasPrefix(name, "stacks/") {
+		parts := strings.Split(name, "/")
+		if len(parts) == 3 {
+			for _, file := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env", ".stackpier.json", ".stackpier-images.json"} {
+				if parts[2] == file {
+					allowed = true
+				}
+			}
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("未知备份条目：%s", name)
+	}
+	if name == "manifest.json" && size > 1<<20 {
+		return fmt.Errorf("备份清单超过 1 MiB")
+	}
+	if name == SyshelperBundleEntry && size > uint64(syshelper.MaxBackupBundleBytes) {
+		return fmt.Errorf("syshelper 备份包超过 %d 字节", syshelper.MaxBackupBundleBytes)
+	}
+	if len(b.seen) >= 10000 || size > uint64(archiveLimit)-b.total {
+		return fmt.Errorf("备份超过 2 GiB 或 10000 个文件")
+	}
+	b.total += size
+	b.seen[name] = true
+	return nil
+}
+
 // CreateBackup captures the shared SQLite database (including WAL commits),
 // its matching key, certificates, Docker contexts, task logs and managed YAML.
 // Historical archives, caches and business data are deliberately not recursive.
@@ -123,8 +168,7 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 	}
 	defer os.Remove(file.Name())
 	zw := zip.NewWriter(file)
-	var total int64
-	count := 0
+	var budget archiveBudget
 	add := func(name, filename string) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -138,13 +182,8 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("备份只接受普通文件：%s", filename)
-		}
-		total += info.Size()
-		count++
-		if total > archiveLimit || count > 10000 {
-			return fmt.Errorf("工作台配置备份超过 2 GiB 或 10000 个文件")
+		if err := budget.add(name, uint64(info.Size()), info.Mode()); err != nil {
+			return err
 		}
 		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
 		header.SetMode(0600)
@@ -166,9 +205,16 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 		StacksDir:         stacks,
 		Excluded:          []string{"缓存和上传分片", "搜索索引缓存", "历史备份", "迁移归档", "NAS 业务文件和 Docker 数据卷"},
 	}
-	data, _ := json.MarshalIndent(manifest, "", "  ")
-	if len(data) > 1<<20 {
-		return fmt.Errorf("备份清单超过 1 MiB")
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err == nil {
+		err = budget.add("manifest.json", uint64(len(data)), 0600)
+	}
+	if err == nil && len(opts.SyshelperBundle) > 0 {
+		err = budget.add(SyshelperBundleEntry, uint64(len(opts.SyshelperBundle)), 0600)
+	}
+	if err != nil {
+		file.Close()
+		return err
 	}
 	writer, err := zw.Create("manifest.json")
 	if err == nil {
@@ -329,44 +375,13 @@ func RestoreBackup(root, stacks, archive string) error {
 			_ = os.RemoveAll(stackStage)
 		}
 	}()
-	seen := map[string]bool{}
-	var total uint64
+	var budget archiveBudget
 	var manifest Manifest
 	for _, entry := range reader.File {
 		name := entry.Name
-		if len(seen) >= 10000 || seen[name] || name != path.Clean(name) || strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || entry.Mode()&os.ModeSymlink != 0 || entry.FileInfo().IsDir() {
-			return fmt.Errorf("备份含有无效、重复或非普通文件路径：%s", name)
+		if err := budget.add(name, entry.UncompressedSize64, entry.Mode()); err != nil {
+			return err
 		}
-		allowed := name == "manifest.json" || name == SyshelperBundleEntry || name == "data/harbordesk.db" || name == "data/secret.key"
-		for _, prefix := range []string{"data/certificates/", "data/docker/", "data/tasks/", "data/logs/"} {
-			if strings.HasPrefix(name, prefix) {
-				allowed = true
-			}
-		}
-		if strings.HasPrefix(name, "stacks/") {
-			parts := strings.Split(name, "/")
-			if len(parts) == 3 {
-				for _, file := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env", ".stackpier.json", ".stackpier-images.json"} {
-					if parts[2] == file {
-						allowed = true
-					}
-				}
-			}
-		}
-		if !allowed {
-			return fmt.Errorf("未知备份条目：%s", name)
-		}
-		if name == "manifest.json" && entry.UncompressedSize64 > 1<<20 {
-			return fmt.Errorf("备份清单超过 1 MiB")
-		}
-		if name == SyshelperBundleEntry && entry.UncompressedSize64 > uint64(syshelper.MaxBackupBundleBytes) {
-			return fmt.Errorf("syshelper 备份包超过 %d 字节", syshelper.MaxBackupBundleBytes)
-		}
-		if entry.UncompressedSize64 > uint64(archiveLimit) || total+entry.UncompressedSize64 > uint64(archiveLimit) {
-			return fmt.Errorf("备份解压后超过 2 GiB")
-		}
-		total += entry.UncompressedSize64
-		seen[name] = true
 		input, err := entry.Open()
 		if err != nil {
 			return err
@@ -407,7 +422,7 @@ func RestoreBackup(root, stacks, archive string) error {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return err
 	}
-	if manifest.Format != "harbordesk/workspace-v1" || !seen["data/harbordesk.db"] || !seen["data/secret.key"] {
+	if manifest.Format != "harbordesk/workspace-v1" || !budget.seen["data/harbordesk.db"] || !budget.seen["data/secret.key"] {
 		return fmt.Errorf("不是完整工作台配置备份")
 	}
 	key, err := os.ReadFile(filepath.Join(stage, "data", "secret.key"))

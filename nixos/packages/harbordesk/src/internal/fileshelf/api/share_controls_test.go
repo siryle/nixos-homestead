@@ -21,6 +21,14 @@ func TestSharePolicyAndUploadIsolation(t *testing.T) {
 		t.Fatal(e)
 	}
 	root := t.TempDir()
+	if mp := os.Getenv("HD_TEST_MEDIA_DIR"); mp != "" {
+		var err error
+		root, err = os.MkdirTemp(mp, "collection-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(root)
+	}
 	m, e := s.DB.CreateMount("test", "test", root, false)
 	if e != nil {
 		t.Fatal(e)

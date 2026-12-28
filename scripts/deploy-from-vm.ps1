@@ -609,25 +609,7 @@ nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL"
         }
 
         Write-Step "7. Running HarborDesk healthchecks on production"
-        $HealthScript = @"
-set -euo pipefail
-for path in "/" "/healthz" "/readyz" "/api/harbordesk/status"; do
-  ok=0
-  for i in 1 2 3 4 5 6; do
-    if curl -fsS --max-time 5 "http://127.0.0.1:80`${path}" >/dev/null; then
-      echo "OK: `${path}"
-      ok=1
-      break
-    fi
-    sleep 2
-  done
-  if [ "`$ok" -ne 1 ]; then
-    echo "ERROR: Healthcheck failed for `${path}" >&2
-    exit 1
-  fi
-done
-"@
-        Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "bash -s")) -StdinText (Normalize-LF $HealthScript) -ErrorMessage "Production healthchecks failed"
+        Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "$ToplevelPath/sw/bin/harbordesk-check-release")) -ErrorMessage "Production healthchecks failed"
     }
 
     Write-Host ""

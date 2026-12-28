@@ -30,6 +30,15 @@ let
     if cfg.defaultMounts != null then cfg.defaultMounts
     else "storage:${storageMount}:rw";
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
+  checkRelease = pkgs.writeShellScriptBin "harbordesk-check-release" ''
+    export HOST=${lib.escapeShellArg cfg.host} PORT=${toString cfg.port}
+    export HARBORDESK_DATA_DIR=${lib.escapeShellArg dataPath}
+    for attempt in {1..12}; do
+      if ${harbordeskPkg}/bin/harbordesk -check-release; then exit 0; fi
+      ${pkgs.coreutils}/bin/sleep 2
+    done
+    exit 1
+  '';
 
   validTrustedProxy = token:
     builtins.match "[A-Fa-f0-9:.]+(/[0-9]{1,3})?" token != null;
@@ -141,7 +150,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     }
   ];
 
-  environment.systemPackages = [ harbordeskPkg ];
+  environment.systemPackages = [ harbordeskPkg checkRelease ];
 
   networking.firewall.interfaces = lib.mkIf openFirewall (
     lib.genAttrs trustedInterfaces (_: {
@@ -163,7 +172,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       for unit in harbordesk harbordesk-syshelper docker samba-smbd homelab-storage-ready; do
         systemctl is-active --quiet "$unit.service"
       done
-      curl --noproxy '*' -fsS --retry 12 --retry-connrefused --retry-delay 3 http://${probeHost}:${toString cfg.port}/readyz
+      ${checkRelease}/bin/harbordesk-check-release
       echo
       docker ps -a --format '{{.Names}} {{.Status}}'
       echo 'Check persistent volumes and redeploy missing Compose stacks after reviewing their data paths.'

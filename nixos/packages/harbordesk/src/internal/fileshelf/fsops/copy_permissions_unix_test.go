@@ -29,7 +29,7 @@ func TestCopyReadOnlyDirectoryRestoresModeAfterPopulating(t *testing.T) {
 			_ = os.Chmod(name, 0755)
 		}
 	})
-	if err := CopyPath(context.Background(), src, dst, nil); err != nil {
+	if err := CopyPath(context.Background(), src, dst, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{dst, filepath.Join(dst, "nested")} {

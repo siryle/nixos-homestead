@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"harbordesk/internal/fileshelf/fsops"
+	"harbordesk/internal/fileshelf/store"
 	"harbordesk/internal/syshelper"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,19 +98,19 @@ func mutateRecycle(root *os.Root, bin string, it recycleItem, action, dir string
 	if name == "" || name == "." || name == ".." {
 		return errors.New("文件名无效")
 	}
-	// Create a hard link first so a concurrent writer can never be overwritten.
+	// Never overwrite a concurrent writer, including on FAT and exFAT.
 	for n := 0; n < 1000; n++ {
 		dest := filepath.Join(dir, name)
 		if n > 0 {
 			dest += fmt.Sprintf(".restored-%d", n)
 		}
-		if err := root.Link(src, dest); err != nil {
+		if err := fsops.PublishExclusive(root, src, dest); err != nil {
 			if os.IsExist(err) {
 				continue
 			}
 			return err
 		}
-		return root.Remove(src)
+		return nil
 	}
 	return errors.New("同名文件过多")
 }
@@ -124,6 +127,11 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 	if e := s.hostMgr().helper.Call(r.Context(), "smb.status", s.hostActor(r), nil, &status); e != nil {
 		return nil, e
 	}
+	return recycleShares(r, bin, status.Config.Shares)
+}
+
+func recycleShares(r *http.Request, bin string, shares []syshelper.SMBShare) (any, error) {
+	items := []recycleItem{}
 	var fixed []string
 	_ = json.Unmarshal([]byte(os.Getenv("HD_SHARE_PATHS")), &fixed)
 	days, _ := strconv.Atoi(os.Getenv("HD_RECYCLE_DAYS"))
@@ -139,8 +147,11 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 	}
 	if r.Method == "POST" && req.Action == "purge" && len(req.Items) > 0 {
 		allowed := map[string]bool{}
-		for _, sh := range status.Config.Shares {
-			allowed[filepath.Clean(sh.Path)] = true
+		for _, sh := range shares {
+			base := filepath.Clean(sh.Path)
+			if mp := syshelper.MediaRoot(base); mp == "" || store.MediaMounted(mp) {
+				allowed[base] = true
+			}
 		}
 		roots := map[string]*os.Root{}
 		for n, it := range req.Items {
@@ -170,12 +181,21 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 		return map[string]int{"completed": len(req.Items)}, nil
 	}
 	seen := map[string]bool{}
-	for _, sh := range status.Config.Shares {
+	for _, sh := range shares {
 		base := filepath.Clean(sh.Path)
 		if !filepath.IsAbs(base) || base == "/" || seen[base] {
 			continue
 		}
 		seen[base] = true
+		if mp := syshelper.MediaRoot(base); mp != "" && !store.MediaMounted(mp) {
+			if r.Method == "GET" {
+				log.Printf("共享所在磁盘已离线，跳过回收站 %s", base)
+			}
+			if r.Method == "POST" && req.Item.Root == base {
+				return nil, errors.New("共享所在磁盘已离线")
+			}
+			continue
+		}
 		if r.Method == "POST" && req.Item.Root != base {
 			continue
 		}
@@ -185,6 +205,10 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 		}
 		root, e := os.OpenRoot(base)
 		if e != nil {
+			if r.Method == "GET" {
+				log.Printf("无法打开共享回收站 %s: %v", base, e)
+				continue
+			}
 			return nil, e
 		}
 		defer root.Close()
@@ -196,7 +220,8 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 			continue
 		}
 		if e != nil {
-			return nil, e
+			log.Printf("无法读取共享回收站 %s: %v", base, e)
+			continue
 		}
 		if !info.IsDir() {
 			continue
@@ -230,7 +255,10 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 			return nil
 		})
 		if e != nil {
-			return nil, e
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
+			log.Printf("共享回收站扫描中断 %s: %v", base, e)
 		}
 	}
 	if r.Method == "POST" {

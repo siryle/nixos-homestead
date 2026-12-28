@@ -237,7 +237,7 @@ func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		if !a.AllowTree(m, path.Join(path.Dir(cleanRel), filepath.Base(candidate)), true) {
 			return os.ErrPermission
 		}
-		return fsops.MovePath(r.Context(), srcFull, candidate, nil)
+		return fsops.MovePath(r.Context(), srcFull, candidate, 0, nil)
 	})
 	if err != nil {
 		writeError(w, 500, err.Error())

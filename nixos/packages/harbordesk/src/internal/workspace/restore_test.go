@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -75,5 +76,32 @@ func TestRestoreFailureKeepsExistingStackFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "harbordesk.db")); !os.IsNotExist(err) {
 		t.Fatalf("failed restore published a database: %v", err)
+	}
+}
+
+func TestArchiveBudgetIncludesMetadata(t *testing.T) {
+	var b archiveBudget
+	for n := 0; n < 9998; n++ {
+		if err := b.add(fmt.Sprintf("data/logs/%d", n), 0, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.add("manifest.json", 100, 0600) != nil || b.add(SyshelperBundleEntry, 200, 0600) != nil {
+		t.Fatal("limit rejected")
+	}
+	if b.add("data/tasks/extra", 0, 0600) == nil {
+		t.Fatal("accepted 10001 entries")
+	}
+	b = archiveBudget{}
+	if b.add("data/harbordesk.db", uint64(archiveLimit)-300, 0600) != nil || b.add("manifest.json", 100, 0600) != nil || b.add(SyshelperBundleEntry, 200, 0600) != nil {
+		t.Fatal("2 GiB boundary rejected")
+	}
+	if b.add("data/secret.key", 1, 0600) == nil {
+		t.Fatal("accepted excess byte")
+	}
+	for _, name := range []string{"data/logs/../x", "data/logs/bad:name", "unknown"} {
+		if (&archiveBudget{}).add(name, 1, 0600) == nil {
+			t.Fatal(name)
+		}
 	}
 }

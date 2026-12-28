@@ -305,25 +305,22 @@ func (s *DirSnapshot) Page(ctx context.Context, mountID int64, mountName string,
 	return items, end, end < len(filtered), nil
 }
 
-func CalcSize(fullPath string) int64 {
-	info, err := os.Stat(fullPath)
-	if err != nil {
-		return 0
-	}
-	if !info.IsDir() {
-		return info.Size()
-	}
+func CalcSize(ctx context.Context, fullPath string) (int64, error) {
 	var total int64
-	_ = filepath.WalkDir(fullPath, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
+	err := filepath.WalkDir(fullPath, func(_ string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if fi, err := d.Info(); err == nil {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		fi, err := d.Info()
+		if err == nil {
 			total += fi.Size()
 		}
-		return nil
+		return err
 	})
-	return total
+	return total, err
 }
 
 type ProgressFn func(doneBytes, totalBytes int64)
@@ -359,11 +356,10 @@ func CheckCopyDestination(src, dst string) error {
 	}
 }
 
-func CopyPath(ctx context.Context, src, dst string, progress ProgressFn) error {
+func CopyPath(ctx context.Context, src, dst string, total int64, progress ProgressFn) error {
 	if err := CheckCopyDestination(src, dst); err != nil {
 		return err
 	}
-	total := CalcSize(src)
 	var copied int64
 	return copyRecursive(ctx, src, dst, &copied, total, progress, nil)
 }
@@ -534,7 +530,7 @@ func SameSource(before, after os.FileInfo) bool {
 }
 
 // Only a cross-device error allows a move to fall back to copy and delete.
-func MovePath(ctx context.Context, src, dst string, progress ProgressFn) error {
+func MovePath(ctx context.Context, src, dst string, total int64, progress ProgressFn) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -546,20 +542,19 @@ func MovePath(ctx context.Context, src, dst string, progress ProgressFn) error {
 	}
 	if err := RenameExclusive(src, dst); err == nil {
 		if progress != nil {
-			sz := CalcSize(dst)
-			progress(sz, sz)
+			progress(total, total)
 		}
 		return nil
 	} else if !errors.Is(err, crossDevice) {
 		return err
 	}
-	return moveAcrossDevices(ctx, src, dst, progress)
+	return moveAcrossDevices(ctx, src, dst, total, progress)
 }
 
-func moveAcrossDevices(ctx context.Context, src, dst string, progress ProgressFn) error {
+func moveAcrossDevices(ctx context.Context, src, dst string, total int64, progress ProgressFn) error {
 	var entries []copiedEntry
 	var copied int64
-	if err := copyRecursive(ctx, src, dst, &copied, CalcSize(src), progress, &entries); err != nil {
+	if err := copyRecursive(ctx, src, dst, &copied, total, progress, &entries); err != nil {
 		return err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {

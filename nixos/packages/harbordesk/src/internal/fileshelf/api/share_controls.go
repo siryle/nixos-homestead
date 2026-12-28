@@ -124,7 +124,7 @@ func (s *Server) collectUpload(w http.ResponseWriter, r *http.Request) {
 	defer dir.Remove(tmp)
 	copied, e := io.Copy(f, http.MaxBytesReader(w, r.Body, r.ContentLength))
 	ce := f.Close()
-	if e != nil || ce != nil || copied != r.ContentLength || dir.Link(tmp, name) != nil {
+	if e != nil || ce != nil || copied != r.ContentLength || fsops.PublishExclusive(dir, tmp, name) != nil {
 		writeError(w, 400, "上传未完成")
 		return
 	}

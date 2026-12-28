@@ -1,6 +1,6 @@
 # HarborDesk 源码
 
-`src/` 初始完整导入 HarborDesk，当前版本为 `v1.2.4`（以 `src/VERSION` 为准）；历史来源为 `D:\Gitea\HarborDesk`
+`src/` 初始完整导入 HarborDesk，当前版本见 [VERSION](src/VERSION)；历史来源为 `D:\Gitea\HarborDesk`
 的 main 分支提交 `f8df3dd`（经典侧栏版）。
 
 包含 Git 跟踪的后端、前端、锁文件、测试、部署参考、文档及历史验证日志（`docs/validation/`）。

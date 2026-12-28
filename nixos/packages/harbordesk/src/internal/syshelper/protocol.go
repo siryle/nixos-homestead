@@ -334,17 +334,18 @@ type ManagedMount struct {
 }
 
 type MergerFSPool struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Branches     []string `json:"branches"`
-	MountPoint   string   `json:"mountPoint"`
-	CreatePolicy string   `json:"createPolicy"` // epmfs | mfs | ff | lfs | lus | pfrd | rand
-	MinFreeSpace string   `json:"minFreeSpace"` // e.g. 4G
-	Options      string   `json:"options"`
-	Mounted      bool     `json:"mounted"`
-	TotalBytes   uint64   `json:"totalBytes,omitempty"`
-	UsedBytes    uint64   `json:"usedBytes,omitempty"`
-	CreatedAt    string   `json:"createdAt"`
+	BranchUUIDs  map[string]string `json:"branchUUIDs,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Branches     []string          `json:"branches"`
+	MountPoint   string            `json:"mountPoint"`
+	CreatePolicy string            `json:"createPolicy"` // epmfs | mfs | ff | lfs | lus | pfrd | rand
+	MinFreeSpace string            `json:"minFreeSpace"` // e.g. 4G
+	Options      string            `json:"options"`
+	Mounted      bool              `json:"mounted"`
+	TotalBytes   uint64            `json:"totalBytes,omitempty"`
+	UsedBytes    uint64            `json:"usedBytes,omitempty"`
+	CreatedAt    string            `json:"createdAt"`
 }
 
 type MergerFSSaveRequest struct {
@@ -380,6 +381,7 @@ type DiskOverview struct {
 }
 
 type DiskInitRequest struct {
+	Instance    string `json:"instance,omitempty"`
 	Device      string `json:"device"` // e.g. /dev/sda
 	FSType      string `json:"fsType"` // ext4 | xfs
 	Label       string `json:"label,omitempty"`
@@ -389,6 +391,7 @@ type DiskInitRequest struct {
 }
 
 type DiskInitPlan struct {
+	Instance   string   `json:"instance"`
 	Device     string   `json:"device"`
 	Model      string   `json:"model,omitempty"`
 	Serial     string   `json:"serial,omitempty"`
@@ -397,7 +400,6 @@ type DiskInitPlan struct {
 	Label      string   `json:"label,omitempty"`
 	MountPoint string   `json:"mountPoint"`
 	Steps      []string `json:"steps"`
-	Warnings   []string `json:"warnings,omitempty"`
 }
 
 type DiskInitResult struct {

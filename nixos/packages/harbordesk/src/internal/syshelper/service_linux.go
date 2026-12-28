@@ -48,7 +48,7 @@ type Service struct {
 	rbMu          sync.Mutex
 	rollbackTimer *time.Timer
 	rollbackState NetRollbackState
-	mediaSeen     map[string]string
+	mediaAttempts map[string]int // disk instance -> automatic attempts or manually stopped
 	disksCacheMu  sync.Mutex
 	disksCacheAt  time.Time
 	disksCacheVal DiskOverview
@@ -410,6 +410,11 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		if err := decodePayload(req.Payload, &p); err != nil {
 			return nil, err
 		}
+		// Match backup.export and backup.restore: always acquire SMB before disk.
+		if p.Action == "unmount" || p.Action == "eject" {
+			s.smbMu.Lock()
+			defer s.smbMu.Unlock()
+		}
 		s.diskMu.Lock()
 		defer s.diskMu.Unlock()
 		return s.media(ctx, p)
@@ -650,6 +655,9 @@ func runTool(ctx context.Context, timeout time.Duration, name string, args ...st
 	cmd := exec.CommandContext(subCtx, bin, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if subCtx.Err() != nil {
+			return out, fmt.Errorf("%s: %w", name, subCtx.Err())
+		}
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
 			return out, fmt.Errorf("%s 失败: %s", name, msg)

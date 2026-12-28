@@ -466,13 +466,17 @@ func (m Mount) mediaOnline() bool {
 	if !strings.HasPrefix(m.Slug, "media-") || !strings.HasPrefix(m.Path, "/mnt/hd-") && !strings.HasPrefix(m.Path, "/srv/pools/hd-") {
 		return true
 	}
+	return MediaMounted(m.Path)
+}
+
+func MediaMounted(path string) bool {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return false
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
-		if len(f) > 5 && f[4] == m.Path {
+		if len(f) > 5 && f[4] == path {
 			return true
 		}
 	}

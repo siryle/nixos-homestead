@@ -471,7 +471,7 @@ func (v *virtualFS) Rename(ctx context.Context, oldName, newName string) error {
 		return os.ErrPermission
 	}
 	if (m1.Kind == store.MountKindLocal || m1.Kind == "") && (m2.Kind == store.MountKindLocal || m2.Kind == "") {
-		if err := fsops.MovePath(ctx, full1, full2, nil); err != nil {
+		if err := fsops.MovePath(ctx, full1, full2, 0, nil); err != nil {
 			return err
 		}
 		if v.hooks.OnRename != nil {

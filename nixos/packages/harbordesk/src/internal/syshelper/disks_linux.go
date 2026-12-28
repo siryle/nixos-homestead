@@ -326,22 +326,29 @@ func (s *Service) diskSelfTest(ctx context.Context, req DiskSelfTestRequest) (ma
 	return map[string]any{"device": req.Device, "mode": mode, "output": strings.TrimSpace(string(out))}, nil
 }
 
-func validateBlockChildrenForInit(children []lsblkNode) error {
-	for _, ch := range children {
-		for _, m := range ch.MountPoints {
-			if m != "" {
-				return fmt.Errorf("分区 %s 当前挂载在 %s，请先安全卸载", ch.Path, m)
-			}
-		}
-		typ := strings.ToLower(strings.TrimSpace(ch.Type))
-		if typ == "lvm" || typ == "crypt" || typ == "raid" || strings.HasPrefix(typ, "raid") {
-			return fmt.Errorf("检测到子设备 %s 类型为 %s，禁止直接初始化", ch.Path, ch.Type)
-		}
-		if err := validateBlockChildrenForInit(ch.Children); err != nil {
-			return err
+func diskInstance(d lsblkNode, seq string) string {
+	if seq == "" {
+		return ""
+	}
+	return mediaID(d.Path, seq, d.Serial, d.WWN, d.Model, strconv.FormatUint(d.Size, 10))
+}
+func currentDiskInstance(d lsblkNode) string {
+	return diskInstance(d, sysValue("/sys/class/block/"+d.Name+"/diskseq"))
+}
+func requireInitDisk(d lsblkNode, instance, part string) error {
+	if instance == "" || currentDiskInstance(d) != instance {
+		return errors.New("磁盘已变化，请重新预览初始化方案")
+	}
+	if part == "" && blankDisk(d) {
+		return nil
+	}
+	if part != "" && !d.ReadOnly && d.PTType == "gpt" && len(d.Children) == 1 && primaryMountPoint(d.MountPoints) == "" {
+		p := d.Children[0]
+		if p.Path == part && p.Type == "part" && len(p.Children) == 0 && !p.ReadOnly && primaryMountPoint(p.MountPoints) == "" {
+			return nil
 		}
 	}
-	return nil
+	return errors.New("分区状态与初始化方案不符，已停止操作")
 }
 
 func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) (lsblkNode, error) {
@@ -378,9 +385,6 @@ func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) 
 	if !blankDisk(*target) {
 		return lsblkNode{}, errors.New("仅允许初始化无分区、无文件系统且未挂载的空盘。已有数据请使用挂载已有分区")
 	}
-	if err := validateBlockChildrenForInit(target.Children); err != nil {
-		return lsblkNode{}, err
-	}
 	return *target, nil
 }
 
@@ -405,6 +409,7 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 		partPath = target.Path + "p1"
 	}
 	plan := DiskInitPlan{
+		Instance:   currentDiskInstance(target),
 		Device:     target.Path,
 		Model:      strings.TrimSpace(target.Model),
 		Serial:     strings.TrimSpace(target.Serial),
@@ -419,8 +424,8 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 			fmt.Sprintf("挂载到 %s（nofail,noatime）", mp),
 		},
 	}
-	if len(target.Children) > 0 {
-		plan.Warnings = append(plan.Warnings, fmt.Sprintf("检测到 %d 个现有分区，初始化将永久擦除其全部数据！", len(target.Children)))
+	if plan.Instance == "" {
+		return nil, errors.New("无法确认磁盘连接身份")
 	}
 	if req.DryRun {
 		return plan, nil
@@ -452,6 +457,13 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 		}
 	}
 
+	target, err = s.validateTargetDiskForInit(ctx, req.Device)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireInitDisk(target, req.Instance, ""); err != nil {
+		return nil, err
+	}
 	var logBuf strings.Builder
 	// 1. Partition with GPT (prefer sgdisk, fallback to sfdisk).
 	if findTool("sgdisk") != "" {
@@ -471,8 +483,23 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 			return nil, fmt.Errorf("sfdisk 分区失败: %s", strings.TrimSpace(string(out)))
 		}
 	}
-	_, _ = runTool(ctx, 10*time.Second, "udevadm", "settle", "--timeout=5")
-	time.Sleep(800 * time.Millisecond)
+	if _, err := runTool(ctx, 10*time.Second, "udevadm", "settle", "--timeout=5"); err != nil {
+		return nil, err
+	}
+	nodes, err := s.listBlockDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var fresh lsblkNode
+	for _, d := range nodes {
+		if d.Path == target.Path && d.Type == "disk" {
+			fresh = d
+			break
+		}
+	}
+	if err := requireInitDisk(fresh, req.Instance, partPath); err != nil {
+		return nil, err
+	}
 
 	// 2. Format as ext4 or xfs.
 	var mkfsArgs []string
@@ -747,6 +774,55 @@ func (s *Service) isTargetMounted(mp string) bool {
 	return false
 }
 
+// The empty directory under an absent branch belongs to the system disk.
+// Check the filesystem actually covering each path, including nested mounts.
+func (s *Service) branchUUIDs(ctx context.Context, branches []string, recorded map[string]string) (map[string]string, error) {
+	st, err := s.loadStorageState()
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]string, len(branches))
+	for _, br := range branches {
+		if info, e := os.Stat(br); e != nil || !info.IsDir() {
+			return nil, fmt.Errorf("分支目录 %s 不可用", br)
+		}
+		b, e := runTool(ctx, 5*time.Second, "findmnt", "-J", "-T", br, "-o", "TARGET,UUID")
+		if e != nil {
+			return nil, fmt.Errorf("无法确认分支 %s 挂载状态: %w", br, e)
+		}
+		var result struct {
+			Filesystems []struct{ Target, UUID string }
+		}
+		if json.Unmarshal(b, &result) != nil || len(result.Filesystems) != 1 {
+			return nil, fmt.Errorf("分支 %s 挂载状态不明确", br)
+		}
+		fs := result.Filesystems[0]
+		if err := checkBranch(br, fs.Target, fs.UUID, recorded[br], st.Mounts, os.Getenv("HD_STORAGE_UUID")); err != nil {
+			return nil, err
+		}
+		ids[br] = fs.UUID
+	}
+	return ids, nil
+}
+
+func checkBranch(br, target, uuid, recorded string, mounts []ManagedMount, primary string) error {
+	expected, base := recorded, ""
+	if isSameOrSubpath(br, "/srv/storage") {
+		base, expected = "/srv/storage", strings.ToLower(primary)
+	}
+	for _, m := range mounts {
+		if isSameOrSubpath(br, m.MountPoint) && len(m.MountPoint) > len(base) {
+			base, expected = m.MountPoint, m.DeviceUUID
+		}
+	}
+	// Never accept a parent such as /, /srv, /mnt or /srv/pools as a data branch.
+	dataMount := strings.HasPrefix(target, "/srv/pools/") || strings.HasPrefix(target, "/mnt/") || target == "/srv/storage"
+	if !dataMount || !isSameOrSubpath(br, target) || uuid == "" || (base != "" && (target != base || expected == "")) || (expected != "" && uuid != expected) || (recorded != "" && uuid != recorded) {
+		return fmt.Errorf("分支 %s 未挂载在预期数据盘上或 UUID 不符，已阻止启动联合存储池", br)
+	}
+	return nil
+}
+
 func (s *Service) mountMergerFS(ctx context.Context, pool MergerFSPool) error {
 	bin := findTool("mergerfs")
 	if bin == "" {
@@ -756,14 +832,8 @@ func (s *Service) mountMergerFS(ctx context.Context, pool MergerFSPool) error {
 	if err != nil {
 		return err
 	}
-	for _, br := range branches {
-		info, err := os.Stat(br)
-		if err != nil {
-			return fmt.Errorf("分支目录 %s 不存在: %w", br, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("分支路径 %s 不是目录", br)
-		}
+	if _, err = s.branchUUIDs(ctx, branches, pool.BranchUUIDs); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(pool.MountPoint, 0o775); err != nil {
 		return fmt.Errorf("创建 mergerfs 挂载目录失败: %w", err)
@@ -848,16 +918,6 @@ func (s *Service) mergerfsSave(ctx context.Context, req MergerFSSaveRequest) (Me
 	if err != nil {
 		return MergerFSPool{}, err
 	}
-	for _, br := range branches {
-		info, err := os.Stat(br)
-		if err != nil {
-			return MergerFSPool{}, fmt.Errorf("分支目录 %s 不存在", br)
-		}
-		if !info.IsDir() {
-			return MergerFSPool{}, fmt.Errorf("分支路径 %s 不是目录", br)
-		}
-	}
-
 	st, err := s.loadStorageState()
 	if err != nil {
 		return MergerFSPool{}, err
@@ -879,12 +939,22 @@ func (s *Service) mergerfsSave(ctx context.Context, req MergerFSSaveRequest) (Me
 		}
 	}
 
+	var recorded map[string]string
+	if idx >= 0 {
+		recorded = st.MergerFSPools[idx].BranchUUIDs
+	}
+	ids, err := s.branchUUIDs(ctx, branches, recorded)
+	if err != nil {
+		return MergerFSPool{}, err
+	}
+
 	name := filepath.Base(mp)
 	policy := NormalizeMergerFSPolicy(req.CreatePolicy)
 	minFree := NormalizeMergerFSMinFree(req.MinFreeSpace)
 	opts := BuildMergerFSOptions(name, policy, minFree)
 
 	pool := MergerFSPool{
+		BranchUUIDs:  ids,
 		ID:           req.ID,
 		Name:         name,
 		Branches:     branches,

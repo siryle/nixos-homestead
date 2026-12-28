@@ -43,6 +43,18 @@
       checks.${system} = {
         inherit harbordesk;
         storage = import ./tests/storage.nix { inherit pkgs; };
+        media = import ./tests/media.nix { inherit pkgs; testBins = self.checks.${system}.mediaTestBins; };
+        mediaTestBins = harbordesk.overrideAttrs (_: {
+          doCheck = false;
+          buildPhase = ''
+            runHook preBuild
+            mkdir -p tests-bin
+            for pkg in syshelper fileshelf/api server; do
+              go test -c -o "tests-bin/$(basename "$pkg")" "./internal/$pkg"
+            done
+          '';
+          installPhase = "mkdir -p $out/bin; cp tests-bin/* $out/bin/";
+        });
         dockerPublishedFirewall = pkgs.runCommand "docker-published-firewall-tests" {
           nativeBuildInputs = [ pkgs.python3 ];
         } ''
