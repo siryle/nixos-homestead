@@ -1,0 +1,160 @@
+# 升级、回滚与维护
+
+本文档覆盖实机（以 `10.10.10.10` / `homeserver-prod` 为例）的日常升级、NixOS 系统升级、HarborDesk 源码升级、回滚、GC 清理、电源控制及离线装机后接入 Git 的完整流程。
+
+## 1. 生产环境现状
+
+- **配置仓库**：`/etc/nixos/nixos-homestead`（远端 `https://gitea.331213.xyz:7999/sean/nixos-homestead.git`，`main` 分支）
+- **配置拆分**：
+  - `nixos/hosts/homeserver-prod/`：实机配置直接纳入 Git，设置 `harbordesk.flakeAttr = "homeserver-prod"`，**无需 `skip-worktree`**。
+  - `nixos/hosts/homeserver/`：通用模板，供离线 ISO 使用。
+- **执行机制**：UI 发起的升级、回滚与 GC 均由 `harbordesk-syshelper` 通过 `systemd-run --unit=harbordesk-nixos-job --collect` 调起独立瞬态单元运行，状态与日志保存在 `/srv/storage/system/harbordesk/syshelper/nixos-job.{json,log}`，切换期间重启 `harbordesk` 不会中断任务。
+- **通道与锁文件**：`nixos/flake.nix` 跟踪 `nixos-26.11` 分支并由 `nixos/flake.lock` 锁定提交。通道切换预构建（`set_channel_build`）在临时副本中执行；正式切换（`set_channel`）只更新 `nixpkgs` 输入，成功后保留工作区改动待你确认提交。
+
+---
+
+## 2. 日常升级的三种方式
+
+### 方式一：HarborDesk Web UI（推荐）
+
+1. 登录 `http://10.10.10.10`，进入 **控制面板 → 系统更新**。
+2. 确认顶部显示 **Git 工作区干净**、**nvd 已就绪**、根分区可用空间充足（建议 ≥ 10 GB）。
+3. 选择操作：
+   - **稳妥模式**：先点 **「拉取并预构建」**（执行 `git pull --ff-only` + `nix build` + 测试 + `nvd diff`，不切换系统），确认无误后再点 **「拉取更新并切换」**。
+   - **一步到位**：直接点 **「拉取更新并切换」**，输入 `SWITCH` 确认。
+4. 观察 4 步流水线（拉取 → 预构建校验 → `nvd` 对比 → 切换生效）完成，刷新可见新世代号。
+
+### 方式二：一键发布脚本（严禁实机编译）
+
+提供 [deploy-from-vm.ps1](../scripts/deploy-from-vm.ps1)（Windows PowerShell 5.1）与 [deploy-from-vm.sh](../scripts/deploy-from-vm.sh)（Linux / macOS / WSL）。脚本按 **VMware（默认 `192.168.80.129`）→ 本地 `nix` → WSL `nix`** 顺序选择构建机，全部不可用时直接报错，**绝不在 `10.10.10.10` 上编译**。
+
+```powershell
+# 预览执行计划（不修改任何机器）
+.\scripts\deploy-from-vm.ps1 -DryRun
+
+# 构建并差量部署至 10.10.10.10
+.\scripts\deploy-from-vm.ps1
+.\scripts\deploy-from-vm.ps1 -SudoPasswordFile D:\secrets\prod-sudo.txt
+
+# 仅构建离线 ISO、校验 SHA-256 并导出（不部署生产机）
+.\scripts\deploy-from-vm.ps1 -BuildIso -SkipProd
+```
+
+```bash
+./scripts/deploy-from-vm.sh --dry-run
+./scripts/deploy-from-vm.sh
+./scripts/deploy-from-vm.sh --build-iso --skip-prod --export-iso-dir "$PWD"
+```
+
+> **旧数据库迁移保护**：若检测到 `/srv/storage/appdata/harbordesk/harbordesk.db` 存在而 `/srv/storage/system/harbordesk/harbordesk.db` 不存在，脚本会自动中止切换并打印迁移命令，防止以空库启动。迁移步骤：
+> ```bash
+> sudo systemctl stop harbordesk harbordesk-syshelper
+> sudo install -d -m 0770 -o sean -g sean /srv/storage/system
+> sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk
+> ```
+
+### 方式三：SSH 命令行
+
+```bash
+sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homestead pull --ff-only
+sudo nixos-rebuild switch --no-write-lock-file --flake path:/etc/nixos/nixos-homestead/nixos#homeserver-prod
+```
+
+### 升级后核实
+
+```bash
+systemctl is-system-running
+systemctl is-active homelab-storage-ready homelab-data-ssd-ready docker samba-smbd \
+  harbordesk-syshelper harbordesk-storage-mount harbordesk \
+  homelab-docker-host-fw homelab-docker-published-fw homelab-net-fallback
+sudo /run/current-system/sw/bin/harbordesk-check-release
+sudo iptables -S homelab-docker-trusted | head -n 10
+```
+
+---
+
+## 3. 升级 NixOS 系统与内核
+
+- **小版本 / 安全更新**：在 HarborDesk UI 点 **「更新 `flake.lock` 并切换」**，或在开发机执行 `nix flake update nixpkgs --flake path:./nixos` 后走预验证流程。
+- **跨大版本升级**（如 `26.11 → 27.05`）：
+  1. 修改 `nixos/flake.nix` 中的 `nixpkgs` 分支，**不要修改** `system.stateVersion = "26.11"`。
+  2. 执行 `nix --extra-experimental-features 'nix-command flakes' flake update nixpkgs --flake path:./nixos`。
+  3. 检查 [nixos/packages/harbordesk/default.nix](../nixos/packages/harbordesk/default.nix) 中的 Go `1.27.5` 源码覆盖：若新 `nixpkgs` 自带 Go 已 `>= 1.27.5`，可移除以加速构建。
+  4. 同步代码至 VMware 验证机（`192.168.80.129`，保留 VM 专属硬件与设置文件），验证构建、单测和 `lecoo-ec-hwmon.c` 内核模块编译：
+     ```bash
+     nix --extra-experimental-features 'nix-command flakes' flake check --no-write-lock-file path:./nixos
+     nix --extra-experimental-features 'nix-command flakes' build --no-link path:./nixos#nixosConfigurations.homeserver.config.system.build.toplevel
+     ```
+  5. 推送至 `origin/main` 后，在 `10.10.10.10` 先点「拉取并预构建」核对 `nvd` 差异，再切换并按需重启。
+
+---
+
+## 4. 升级 HarborDesk 应用
+
+1. 直接在 `nixos/packages/harbordesk/src/` 内修改代码（详见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。不要提交 `internal/webui/dist/`。
+2. 仅在改动依赖时同步更新 `default.nix` 的 `vendorHash` 或 `npmDepsHash`（`.gitattributes` 已固定 `package-lock.json`、`go.mod`、`go.sum` 为 `eol=lf`）。
+3. 启用 `.githooks/pre-commit` 后，提交时会自动递增版本号；推送后按第 2 节升级。
+
+> 单独升级 Docker 应用容器不走 `nixos-rebuild`，直接在 HarborDesk「容器与栈」中拉取新镜像即可。
+
+---
+
+## 5. 回滚、差异对比、GC 与电源
+
+| 操作 | HarborDesk UI | SSH 等价命令 |
+| --- | --- | --- |
+| 对比差异 | 世代列表点「对比差异」 | `nvd diff /nix/var/nix/profiles/system-<旧世代>-link /run/current-system` |
+| 回滚世代 | 目标行点「回滚至此世代」（输入 `ROLLBACK`） | `sudo nixos-rebuild switch --rollback` |
+| 清理旧世代 | 点「清理旧世代 (GC)」（保留 `1–365` 天，输入 `GC`） | `sudo nix-collect-garbage --delete-older-than 30d && sudo /run/current-system/bin/switch-to-configuration boot` |
+| 重启 / 关机 | 右上角「电源与重启」（延迟 5 秒可取消，输入 `REBOOT` / `POWEROFF`） | `sudo reboot` / `sudo poweroff` |
+
+- **回滚边界**：只恢复系统与软件包，不会回滚 SQLite 数据库或业务容器数据。
+- **并发安全锁**：升级、回滚或 GC 运行期间，后端会阻止重启与关机请求。
+- **无法启动时**：在 `systemd-boot` 菜单中选择上一个可用世代。
+
+---
+
+## 6. 离线 ISO 装机后接入 Git 与排障
+
+### 接入 Git 开启 UI `git pull`
+
+离线 ISO 打包的是无 `.git` 的源码快照。新装机联网后，建议为新主机建立独立目录 `nixos/hosts/<hostname>/` 并设置 `harbordesk.flakeAttr = "<hostname>"`，不要对模板 `homeserver/settings.nix` 设 `skip-worktree`：
+
+```bash
+sudo bash -c '
+set -euo pipefail
+HOST_ATTR="myserver"
+git clone https://gitea.331213.xyz:7999/sean/nixos-homestead.git /tmp/nixos-homestead-git
+mkdir -p "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}"
+cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/hardware-configuration.nix "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}/"
+cp /etc/nixos/nixos-homestead/nixos/hosts/homeserver/settings.nix "/tmp/nixos-homestead-git/nixos/hosts/${HOST_ATTR}/"
+# 参考 nixos/hosts/homeserver-prod/default.nix 创建 default.nix，并在 settings.nix 中设置 harbordesk.flakeAttr = "'"${HOST_ATTR}"'";
+mv /etc/nixos/nixos-homestead "/etc/nixos/nixos-homestead-backup-$(date +%Y%m%d-%H%M%S)"
+mv /tmp/nixos-homestead-git /etc/nixos/nixos-homestead
+chown -R root:root /etc/nixos/nixos-homestead
+'
+```
+
+### 常用排障命令
+
+```bash
+# 检查生产机是否存在误改的受跟踪文件
+sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homestead status -uno
+sudo git -c safe.directory=/etc/nixos/nixos-homestead -C /etc/nixos/nixos-homestead diff
+
+# 查看 HarborDesk 升级任务原始日志（旧目录迁移前位于 appdata/harbordesk/syshelper/）
+sudo tail -n 100 /srv/storage/system/harbordesk/syshelper/nixos-job.log
+sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
+```
+
+---
+
+## 7. 实机里程碑
+
+| 日期 | 提交 / 世代 | 关键变化 |
+| --- | --- | --- |
+| 2026-12-29 | `cd4929c` / `system-74-link` | 新增 `docker.allowBridgeHostAccess = true`（`homelab-docker-trusted`），放行所有 Docker 桥接容器访问 HarborDesk、Samba（`445`）与宿主机网络端口 |
+| 2026-12-28 | `da7b4a7` / `system-72-link` | 修复 12 项审计问题（安装器 `diskseq` 复核、同名上传冲突、备份完整性与回滚、管理端口防火墙联动、旧脚本迁移、macvlan 路由自愈等），HarborDesk `v1.3.6`，重打离线 ISO |
+| 2026-12-28 | `da824b6` / `system-71-link` | `homeserver-prod` 开启 `allowRootPasswordLogin = true`，`harbordesk.service` 允许内置 Web 终端执行 `sudo`/`su` |
+| 2026-12-26 | `fff3ae2` / `Gen #37` | 拆分独立生产配置 `nixos/hosts/homeserver-prod/`，移除 `skip-worktree` |
+| 2026-12-26 | `712c72b` → `5a4a5b8` | 切换源码构建 HarborDesk、上线 UI 系统更新与电源控制、将生产机 `/etc/nixos/nixos-homestead` 纳入 Git 并固定依赖锁文件为 `eol=lf` |

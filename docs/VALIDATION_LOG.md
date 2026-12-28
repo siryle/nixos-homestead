@@ -1,0 +1,73 @@
+# 验证记录
+
+按时间倒序归档 VMware 虚拟机、离线 ISO、外接存储、审计回归与生产部署的实测结果。
+
+> [!NOTE]
+> 早期记录中的 `/srv/storage/appdata/harbordesk` 为迁移前默认路径（现为 `/srv/storage/system/harbordesk`），`192.168.80.128` 为旧测试 VM IP（现为 `192.168.80.129`），`1fbe61b5b277` 为当时测试 ISO 的 Nixpkgs 提交（现跟踪 `nixos-26.11` 分支并由 `flake.lock` 锁定）。
+
+## 总览
+
+| 日期 | 提交 / 版本 | 环境 | 关键结果 |
+| --- | --- | --- | --- |
+| 2026-12-29 | `cd4929c` / `system-74-link` | 生产 `10.10.10.10` + VMware | `allowBridgeHostAccess = true` 覆盖全部 16 个 Docker 桥接网卡；`mirage` 访问 HTTP `80` 与 SMB2 `445` 实测通过 |
+| 2026-12-28 | `da7b4a7` / HarborDesk `v1.3.6` | 生产 `10.10.10.10` + VMware | 12 项审计修复上线（`system-72-link`），离线 ISO 重新导出并校验 SHA-256（未执行新版 ISO 重装实测） |
+| 2026-12-28 | 外接存储验收 | VMware（Linux `6.18.70`） | 模拟 USB/固定盘四分区、NTFS/exFAT/FAT/EXT/XFS/Btrfs、重复 UUID、SMB3 弹出拦截与异常断开全部通过 |
+| 2026-12-27 | `882da9c` | VMware（断网） | 新版离线 ISO 断网装机全流程成功，默认端口 `80` 以非 root `CAP_NET_BIND_SERVICE` 启动 |
+| 2026-12-22 | Dockge → HarborDesk | VMware | 完成双盘 XFS、多共享 Samba、`ssdData` 故障隔离与 HarborDesk 替换 Dockge 演练 |
+
+---
+
+## 2026-12-29：生产发布与 Docker 桥接访问验证（`da7b4a7`、`cd4929c`）
+
+- **`da7b4a7`（HarborDesk `v1.3.6`）**：通过 VMware（`192.168.80.129`）构建 `homeserver-prod`（`system-72-link`）并差量部署 26 个 store 路径至 `10.10.10.10`；导出并校验离线 ISO `nixos-homestead-installer-26.11-x86_64.iso`（`2020130816` 字节，SHA-256 `25d8099902a6f657ba8feef03d3b15ec14b1615a8635ef74145cbc43c0e465e7`）。
+- **`cd4929c`（`allowBridgeHostAccess = true`）**：部署 `system-74-link`（仅重启 `homelab-docker-host-fw`，零停机）。实测 `homelab-docker-trusted` 加载全部 16 个桥接网卡（64 条规则）；从 `mirage` 访问 `http://10.10.10.10/healthz` 返回 `HTTP/1.0 200 OK`，`80`/`445`/`6680`/`19798`/`10.10.10.254:80` 均为 `OPEN`，SMB2 Negotiate 返回与本机 `127.0.0.1:445` 一致的 `fe 53 4d 42`；其他桥接容器（`waymark`、`gitea`）同样可访问 `80`/`445`。
+
+## 2026-12-28：审计修复回归（基线 `da824b6`）
+
+在 VMware NixOS 26.11 虚拟机中离线构建 HarborDesk 与防火墙服务，前端 138 项测试与 21 个 Go 包测试通过，`homeserver`、`homeserver-prod`、`installer` 求值通过。
+
+| 场景 | 验证结果 |
+| --- | --- |
+| 安装器 | `bash nixos/tests/installer-target.sh`（临时文件与 loop 设备）：保护 UUID 命中、挂载中、探测失败及磁盘序列变化均被拒绝；通过 ShellCheck |
+| 文件与脚本 | 隔离 Samba 共享实测首次上传成功、冲突返回 HTTP 409、重命名或覆盖可用；单测覆盖按字节进度、批量选择、取消复制重试、只读权限与删旧脚本后重启 |
+| 工作台备份 | 助手离线时任务失败且不生成残缺备份；完整恢复拒绝缺项备份，同一目标目录可原地重试恢复 |
+| 管理端口 | 临时服务切换前后 Windows 宿主机均可访问就绪接口；模拟同步暂停时拒绝切换、端口冲突时回退；发布检查拒绝进程不匹配的确认记录 |
+| macvlan | 两种 `/32` 地址池均拒绝自动分配；手工 IP 可 ping 通；路由丢失且首次重建失败后下一轮恢复；删网后自动清理路由、虚拟网卡与配置 |
+
+> 未覆盖物理热拔插、断电恢复及新版 ISO 启动重装。
+
+## 2026-12-28：已有分区与 USB 外接存储验收
+
+在 NixOS 26.11、Linux `6.18.70` 上使用 `dummy_hcd` + `g_mass_storage` 模拟 USB 设备、`scsi_debug` 模拟固定盘：
+
+| 场景 | 验收结果 |
+| --- | --- |
+| 四分区 USB 盘 | NTFS、exFAT、FAT32、EXT4 只读保护与读写中文文件重挂均通过 |
+| 固定盘与自动挂载 | 单设备 Btrfs、EXT2、EXT3、FAT16 读写/只读重挂通过；`-mount-all` 恢复 4 个已信任分区 |
+| 整盘与只读格式 | 未分区 XFS 读写/只读通过；ISO9660 可读；HFS+、UDF 拒绝读写并支持只读 |
+| 标识与占用保护 | 盘符变化后卷 ID 不变，过期弹出被拒，重复 UUID 不挂载；打开文件、绑定挂载及同连接其他盘均阻止弹出 |
+| 共享与异常断开 | 离线返回 404，隔离 SMB3 连接期间阻止弹出、断开后放行；异常断开后退出列表并记录通知 |
+| 初始化与回收站 | 换盘后旧初始化预览失效，空目录不能启动联合存储池；FAT32/exFAT/NTFS 外链收集与同名还原通过 |
+
+> 未覆盖物理 USB 桥接芯片、真实 Windows 休眠盘及断网重装后重启全流程。
+
+## 2026-12-27：离线 ISO 断网装机与默认端口 80（`882da9c`）
+
+使用 `882da9c` 生成的 ISO（`2016165888` 字节，SHA-256 `46ffad8021684e560d2aec23246743b9a06a258deede0c91699c202240533999`），在 VMware 物理断开虚拟网卡完成断网装机：
+
+- **修复项**：补齐 `iso.nix` 的构建期依赖（离线闭包缺失数为 `0`）；安装器改为先在 Live ISO store 执行 `nix build --offline` 再调用 `nixos-install --system`；`tty1` 启动标记改至 `/tmp/homelab-install-started-$UID`；统一输出镜像名 `nixos-homestead-installer-26.11-x86_64.iso`。
+- **结果**：`sudo homelab-install --disk "$DISK" --iface ens160 --user admin --net-mode dhcp --confirm-wipe "$DISK"` 零在线回退成功，默认生成 `port = 80;`。重启后 `systemctl is-system-running` 为 `running`，`/srv/data-ssd` 自动挂载，缺目标主盘时依赖服务保持未启动；接入测试数据盘 UUID 后 `harbordesk` 以 UID `1000`、`CAP_NET_BIND_SERVICE`、`NoNewPrivs=1` 监听 `*:80`，Windows 宿主机访问返回 HTTP `200` 与健康状态 `ok`。
+
+> 注：后续 `da824b6` 为支持内置 Web 终端 `sudo`/`su`，已将 `harbordesk.service` 的 `NoNewPrivileges` 调整为 `false`。
+
+## 2026-12-22：基础安装、HarborDesk 替换 Dockge 与双盘 XFS 演练
+
+早期在 `192.168.80.128`（2 vCPU / 3 GB 内存 / 40 GB 系统盘 + 4 GB 数据盘 + 2 GB 模拟 `data-ssd`）完成的基线验证摘要：
+
+1. **基础安装与 NetworkManager 修复**：移除与 NetworkManager 冲突的 `networking.useDHCP` 显式设置，验证 UEFI 启动、按 UUID 挂载与缺盘停止服务（标记文件 SHA-256 `83b2577f...`、`4321:4321`、`0600` 全程不变）。
+2. **HarborDesk 替换 Dockge**：验证自动停止移除 `docker-dockge.service`、`harbordesk --healthcheck`、未认证 API `401`、`docker`/`compose`/`buildx` 调用及卸载 `/srv/storage` 停止依赖服务。
+3. **双盘 XFS + 多共享 Samba + `ssdData`（`HarborDesk v0.4.0`）**：
+   - `sda`/`sdb` 盘符互换后仍按 UUID 准确挂载 `/srv/storage` 与 `/srv/data-ssd`。
+   - `testparm -s` 确认仅导出 `[data]`、`[media]`、`[public]`（SMB3、`valid users = admin`）。
+   - **副盘故障隔离**：卸载 `/srv/data-ssd` 时 `docker`/`harbordesk` 停止，`samba-smbd` 保持 `active`。
+   - **主盘故障隔离**：卸载 `/srv/storage` 时全部依赖服务停止，重挂后自动恢复。
