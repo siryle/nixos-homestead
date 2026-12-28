@@ -36,6 +36,7 @@ func TestHostEndpointsRequireAdminWhenNotDemo(t *testing.T) {
 		"/api/host/smb/status",
 		"/api/host/network/overview",
 		"/api/host/disks/overview",
+		"/api/host/disks/media",
 	} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()

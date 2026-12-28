@@ -66,6 +66,33 @@ test('NAS windows combine both trash sources and use the chosen container for di
  }finally{await act(async()=>root.unmount());env.restore()}
 });
 
+test('existing USB partitions open read-only without enabling automatic mount or formatting', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const volume = { external:true, id:'stable', instance:'plug1', model:'USB Disk', device:'/dev/sdz1',
+      disk:'/dev/sdz', fs:'ntfs', label:'Windows', size:123456, name:'Movies', canTrust:true, mountPoint:'/mnt/hd-test' };
+    const calls = [];
+    globalThis.fetch = async (url, opts) => {
+      calls.push([url, opts?.body]);
+      return Response.json([volume]);
+    };
+    const {MediaVolumes} = await loadModule('../src/components/MediaVolumes.tsx');
+    await act(async () => { root.render(React.createElement(MediaVolumes,{external:true,onToast:()=>{}})); });
+    await act(async () => { await flush(); });
+    assert.match(document.body.textContent,/Windows/);
+    await act(async () => { document.querySelector('article button').click(); await flush(); });
+    assert.equal(document.querySelector('form select').value,'ro');
+    assert.equal(document.querySelector('form input[type=checkbox]').checked,false);
+    await act(async () => { document.querySelector('form button:not([type=button])').click(); await flush(); });
+    assert.deepEqual(JSON.parse(calls.find(([,body])=>body)[1]), {
+      action:'mount', id:'stable', instance:'plug1', name:'Movies', auto:false, writable:false,
+    });
+    assert.ok(calls.every(([url])=>url==='/api/host/disks/media'));
+  } finally { await act(async()=>root.unmount()); env.restore(); }
+});
+
 function setupDom(url = 'http://10.10.10.10') {
   const dom = new JSDOM('<div id="root"></div>', {
     url,
@@ -307,7 +334,9 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     const eventsGrid = eventsHeading.nextElementSibling;
     assert.ok(eventsGrid);
     assert.match(eventsGrid.className, /\blg:grid-cols-4\b/);
-    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 8);
+    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 9);
+    const media = Array.from(eventsGrid.querySelectorAll('label')).find(l => l.textContent.includes('磁盘接入'));
+    assert.equal(media.querySelector('input').checked, true);
     const expiry = Array.from(eventsGrid.querySelectorAll('label')).find(l => l.textContent.includes('外链分享即将到期'));
     assert.equal(expiry.querySelector('input').checked,false);
     await act(async()=>{expiry.querySelector('input').click();await flush()});

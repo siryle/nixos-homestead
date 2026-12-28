@@ -575,7 +575,15 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		}
 	}
 	detail := srcBlock + "\n目的路径：" + formatMountPath(dstMount, dstDirRel)
-	task := s.Tasks.Start(u.ID, typ, title, detail, func(ctx context.Context, update func(done, total int64)) error {
+	roots := []string{dstMount.Path}
+	seen := map[string]bool{dstMount.Path: true}
+	for _, pair := range pairs {
+		if !seen[pair.srcMount.Path] {
+			roots = append(roots, pair.srcMount.Path)
+			seen[pair.srcMount.Path] = true
+		}
+	}
+	task := s.Tasks.StartOnMounts(u.ID, typ, title, detail, roots, func(ctx context.Context, update func(done, total int64)) error {
 		a, err := s.taskAccess(u, pairs[0].srcMount, dstMount)
 		if err != nil {
 			return err

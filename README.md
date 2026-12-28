@@ -9,6 +9,7 @@
 ## 当前方案
 
 - NixOS 原生管理用户、SSH、网络、防火墙和 Samba。
+- HarborDesk 支持[挂载已有数据分区与 USB 外接设备](docs/EXTERNAL_STORAGE.md)，可按卷设置只读、读写和自动挂载。
 - Docker 运行容器，HarborDesk（Linux 原生主程序，内嵌 FileShelf + StackPier，配合 syshelper）作为自定义 NixOS 项目部署，并通过 StackPier 管理应用 Compose 栈。
 - 支持通过定制**离线版**安装 ISO（`nixos/installer/iso.nix`）直接安装：启动后 `tty1` 自动拉起 `homelab-install` 向导（保留 `YES` 清盘确认与交互设密码），内置项目模板、HarborDesk、预构建 `homeserver` 闭包与 `nixpkgs` 源码，支持 `--offline` 优先离线安装。
 - 管理员支持在安装期间交互设置 SSH 与 `sudo` 密码（`admin.allowPasswordAuth = true`）。`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时允许。

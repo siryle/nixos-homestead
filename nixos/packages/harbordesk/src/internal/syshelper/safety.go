@@ -303,6 +303,8 @@ func ValidateFSLabel(label string) error {
 	return nil
 }
 
+var mediaRootPattern = regexp.MustCompile(`^(/mnt|/srv/pools)/hd-[0-9a-f]{24}(/|$)`)
+
 func ValidateMountPoint(mp string) error {
 	mp = strings.TrimSpace(mp)
 	if mp == "" || !strings.HasPrefix(mp, "/") || strings.Contains(mp, "\x00") || strings.ContainsAny(mp, "\r\n") {
@@ -321,6 +323,9 @@ func ValidateMountPoint(mp string) error {
 	for _, target := range []string{cleaned, resolved} {
 		if target == "/srv/storage" || target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/storage/") || strings.HasPrefix(target, "/srv/data-ssd/") {
 			return fmt.Errorf("挂载点不能与现有系统托管数据盘路径冲突")
+		}
+		if mediaRootPattern.MatchString(target) {
+			return errors.New("该路径保留给已有分区挂载")
 		}
 		allowedPool := strings.HasPrefix(target, "/srv/pools/") && len(strings.Split(strings.TrimPrefix(target, "/srv/pools/"), "/")) == 1
 		allowedMnt := strings.HasPrefix(target, "/mnt/") && len(strings.Split(strings.TrimPrefix(target, "/mnt/"), "/")) == 1
@@ -403,6 +408,9 @@ func ValidateMergerFSBranches(branches []string, mountPoint string) ([]string, e
 			}
 			if target == "/srv/storage" || target == "/srv/storage/appdata" || strings.HasPrefix(target, "/srv/storage/appdata/") {
 				return nil, fmt.Errorf("禁止将 %s 加入 mergerfs 池（仅允许 /srv/pools/*、/mnt/* 或 /srv/storage/<子目录>）", target)
+			}
+			if mediaRootPattern.MatchString(target) {
+				return nil, fmt.Errorf("外接及导入卷不可加入联合存储池")
 			}
 			allowed := strings.HasPrefix(target, "/srv/pools/") || strings.HasPrefix(target, "/mnt/") || strings.HasPrefix(target, "/srv/storage/")
 			if !allowed {
@@ -818,6 +826,9 @@ func RenderSMBConf(cfg SMBConfig) (string, error) {
 			fmt.Fprintf(&b, "comment = %s\n", c)
 		}
 		fmt.Fprintf(&b, "path = %s\n", cleanPath)
+		if root := mediaRootPattern.FindString(cleanPath); root != "" {
+			fmt.Fprintf(&b, "preexec = /run/current-system/sw/bin/mountpoint -q %s\npreexec close = yes\n", strings.TrimSuffix(root, "/"))
+		}
 		fmt.Fprintf(&b, "browseable = %s\n", yesNo(sh.Browseable))
 		fmt.Fprintf(&b, "read only = %s\n", yesNo(sh.ReadOnly))
 		b.WriteString("guest ok = no\n")

@@ -25,10 +25,11 @@ import (
 	fsstore "harbordesk/internal/fileshelf/store"
 	"harbordesk/internal/httpx"
 	"harbordesk/internal/stackpier"
+	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.0"
+const Version = "1.3.1"
 
 type Config struct {
 	Host             string
@@ -150,6 +151,8 @@ type Server struct {
 	restarting      bool
 	restartRequests chan net.Listener
 	instanceID      string
+	mediaMu         sync.Mutex
+	mediaLast       map[string]syshelper.MediaVolume
 	hostMu          sync.Mutex
 	host            *hostRuntime
 	metricsCPU      cpuSampleState
@@ -413,7 +416,8 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(4)
+		s.backgroundWG.Add(5)
+		go func() { defer s.backgroundWG.Done(); s.watchMedia(ctx) }()
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runSmartPatrol(ctx)

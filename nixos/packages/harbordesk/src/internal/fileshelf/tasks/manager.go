@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,7 +36,8 @@ type Task struct {
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 
-	cancel context.CancelFunc
+	mountPaths []string
+	cancel     context.CancelFunc
 }
 
 const maxRunning = 4
@@ -70,18 +72,36 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) Start(userID int64, typ, title, detail string, fn func(ctx context.Context, update func(done, total int64)) error) *Task {
+	return m.StartOnMounts(userID, typ, title, detail, nil, fn)
+}
+
+// UsesMount includes queued work and gaps between files, when the kernel
+// may see no open descriptor even though a transfer is not finished.
+func (m *Manager) UsesMount(path string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, task := range m.tasks {
+		if (task.Status == StatusRunning || task.Status == StatusQueued) && slices.Contains(task.mountPaths, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) StartOnMounts(userID int64, typ, title, detail string, paths []string, fn func(ctx context.Context, update func(done, total int64)) error) *Task {
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
 	t := &Task{
-		ID:        uuid.NewString(),
-		UserID:    userID,
-		Type:      typ,
-		Title:     title,
-		Detail:    detail,
-		Status:    StatusQueued,
-		CreatedAt: now,
-		UpdatedAt: now,
-		cancel:    cancel,
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Type:       typ,
+		Title:      title,
+		Detail:     detail,
+		Status:     StatusQueued,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+		mountPaths: paths,
+		cancel:     cancel,
 	}
 
 	m.mu.Lock()

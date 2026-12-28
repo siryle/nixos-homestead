@@ -3,6 +3,7 @@ import {
   Activity,
   HardDrive,
   Layers,
+  Usb,
   Lock,
   Plus,
   RefreshCw,
@@ -33,7 +34,8 @@ import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './Managem
 import { Modal } from './Modal';
 
 import {DiskHealth} from './NasPanels';
-type DiskTab = 'health' | 'disks' | 'mounts' | 'init' | 'smart';
+import { MediaVolumes } from './MediaVolumes';
+type DiskTab = 'external' | 'health' | 'disks' | 'mounts' | 'init' | 'smart';
 
 export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   const [tab, setTab] = useState<DiskTab>('disks');
@@ -192,7 +194,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
       ...disks.flatMap((d) =>
         d.partitions
           .map((p) => p.mountPoint || '')
-          .filter((mp) => mp.startsWith('/srv/pools/') || mp.startsWith('/mnt/')),
+          .filter((mp) => (mp.startsWith('/srv/pools/') || mp.startsWith('/mnt/')) && !mp.includes('/hd-')),
       ),
     ]),
   ).sort();
@@ -305,6 +307,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   const sidebarItems = [
     { id: 'disks' as const, label: '物理磁盘', icon: HardDrive },
     { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert },
+    { id: 'external' as const, label: '外接设备', icon: Usb },
     { id: 'init' as const, label: '初始化新盘向导', icon: Plus },
     {id:'health' as const,label:'健康与休眠',icon:Activity},
     { id: 'smart' as const, label: 'SMART 自检', icon: Activity },
@@ -326,12 +329,9 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
             {protectedCount} 盘受保护
           </span>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]">
-            ext4 / xfs · mergerfs
-          </span>
         </div>
-        {tab!=='health'&&<button type="button" onClick={() => void load()} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
-          <RefreshCw className="w-3.5 h-3.5" /> 刷新 SMART
+        {tab!=='health'&&<button type="button" onClick={() => { void load(); window.dispatchEvent(new Event('harbordesk:media-refresh')); }} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
+          <RefreshCw className="w-3.5 h-3.5" /> 刷新
         </button>}
       </header>
 
@@ -347,7 +347,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           </div>
         )}
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {tab === 'external' ? <MediaVolumes external onToast={onToast}/> : <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-[14px] hd-card px-4 py-3">
             <div className="text-[11px] text-[var(--fg-3)]">在位物理磁盘</div>
             <div className="text-sm font-semibold font-mono-num mt-0.5">{disks.length} 块</div>
@@ -365,7 +365,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             <div className="text-[11px] text-[var(--fg-3)]">联合存储池</div>
             <div className="text-sm font-semibold font-mono-num mt-0.5">{mergerfsPools.length} 个</div>
           </div>
-        </div>
+        </div>}
 
         {tab === 'disks' && (
           <section className="rounded-[14px] hd-card overflow-hidden">
@@ -399,7 +399,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full bg-[var(--success-soft)] text-[var(--success)] text-[10.5px] font-medium">
-                            托管数据盘
+                            数据盘
                           </span>
                         )}
                       </div>
@@ -455,6 +455,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
 
         {tab === 'mounts' && (
           <div className="space-y-5">
+            <MediaVolumes external={false} onToast={onToast} />
             <section className="rounded-[14px] hd-card overflow-hidden">
               <div className="px-5 py-3.5 border-b border-[var(--border)]">
                 <h2 className="text-sm font-semibold m-0">托管数据盘挂载</h2>
@@ -677,7 +678,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
               <div className="p-5 space-y-4 text-xs">
                 {idleDisks.length === 0 ? (
                   <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 p-4 text-[var(--fg-2)]">
-                    当前没有可初始化的空闲盘。接入新磁盘后点击右上角刷新即可识别。
+                    没有可初始化的空盘。已有数据请前往「分区与挂载」或「外接设备」。
                   </div>
                 ) : (
                   <>

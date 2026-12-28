@@ -20,6 +20,7 @@ export type NotificationChannelId = 'webhook' | 'ntfy' | 'telegram' | 'smtp';
 export interface NotificationEvents {
   smart: boolean;
   temp: boolean;
+  media: boolean;
   diskSpace: boolean;
   container: boolean;
   backup: boolean;
@@ -142,6 +143,7 @@ const DEFAULT_SETTINGS: NotificationSettings = {
   events: {
     smart: true,
     temp: true,
+    media: true,
     diskSpace: true,
     container: true,
     backup: true,
@@ -168,6 +170,7 @@ const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string])[] = [
   ['smart', 'SMART 异常'],
   ['temp', '温度过高'],
   ['diskSpace', '磁盘空间不足'],
+  ['media', '磁盘接入、移除及挂载异常'],
   ['container', '容器崩溃/不健康'],
   ['backup', '备份失败'],
   ['imageUpdate', '镜像更新失败'],
@@ -182,6 +185,7 @@ const EVENT_SHORT_LABELS: Record<keyof NotificationEvents, string> = {
   smart: 'SMART 异常',
   temp: '温度过高',
   diskSpace: '空间不足',
+  media: '磁盘事件',
   container: '容器异常',
   backup: '备份失败',
   imageUpdate: '镜像更新',

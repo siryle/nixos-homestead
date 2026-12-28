@@ -46,6 +46,7 @@ const (
 type notificationEvents struct {
 	Smart        bool `json:"smart"`
 	Temp         bool `json:"temp"`
+	Media        bool `json:"media"`
 	DiskSpace    bool `json:"diskSpace"`
 	Container    bool `json:"container"`
 	Backup       bool `json:"backup"`
@@ -59,6 +60,7 @@ func defaultNotificationEvents() notificationEvents {
 		Smart:        true,
 		Temp:         true,
 		DiskSpace:    true,
+		Media:        true,
 		Container:    true,
 		Backup:       true,
 		ImageUpdate:  true,
@@ -1149,6 +1151,8 @@ func (nm *notificationManager) isEventEnabledLocked(event string) bool {
 		return nm.settings.Events.Smart
 	case "temp":
 		return nm.settings.Events.Temp
+	case "media":
+		return nm.settings.Events.Media
 	case "diskSpace":
 		return nm.settings.Events.DiskSpace
 	case "container":

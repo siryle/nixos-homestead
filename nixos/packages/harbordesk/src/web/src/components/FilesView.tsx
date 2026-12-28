@@ -13,6 +13,7 @@ import {
   FolderInput,
   Grid2x2,
   HardDrive,
+  Usb,
   List,
   MoreVertical,
   PanelRight,
@@ -27,6 +28,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { EjectMedia } from './MediaVolumes';
 import { copyText } from '../lib/clipboard';
 import type {
   DemoFile,
@@ -107,6 +109,13 @@ export function FilesView({
     setLocalPage(pageProp);
   }, [pageProp]);
   const page = localPage;
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [live]);
   const switchSection = (next: FilesSection) => {
     setLocalPage(next);
     setQuickLookId(null);
@@ -518,13 +527,16 @@ export function FilesView({
       {mounts.length > 0 && (
         <>
           <div className="hd-win-sidebar-sep" aria-hidden="true" />
-          <div className="hd-win-sidebar-lbl">挂载卷</div>
-          {mounts.map((m) => {
+          {[false, true].map(external => {
+            const group = mounts.filter(m => (m.path?.startsWith('/mnt/hd-') ?? false) === external);
+            return group.length > 0 && <div key={String(external)}>
+            <div className="hd-win-sidebar-lbl">{external ? '外接设备' : '挂载卷'}</div>
+            {group.map((m) => {
             const active = page === 'files' && mount === m.id;
-            const Icon = m.type === 'pan115' ? Cloud : m.type === 'smb' ? Server : HardDrive;
+            const Icon = external ? Usb : m.type === 'pan115' ? Cloud : m.type === 'smb' ? Server : HardDrive;
             return (
+              <div key={m.id} className="flex items-center min-w-0">
               <button
-                key={m.id}
                 type="button"
                 onClick={() => {
                   setLocalPage('files');
@@ -532,14 +544,18 @@ export function FilesView({
                   navigateLocation(m.id, '');
                 }}
                 aria-current={active ? 'page' : undefined}
-                className={`hd-win-nav-item ${active ? 'is-active' : ''}`}
+                className={`hd-win-nav-item min-w-0 flex-1 ${active ? 'is-active' : ''}`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{m.name}</span>
                 </span>
               </button>
+              {external && live && <EjectMedia path={m.path} onToast={onToast}/>}
+              </div>
             );
+          })}
+          </div>;
           })}
         </>
       )}

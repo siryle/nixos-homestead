@@ -6,6 +6,9 @@ let
     runtimeInputs = with pkgs; [
       bash
       coreutils
+      ntfs3g
+      exfatprogs
+      btrfs-progs
       dosfstools
       e2fsprogs
       gawk

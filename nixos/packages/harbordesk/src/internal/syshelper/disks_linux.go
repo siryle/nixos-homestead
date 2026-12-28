@@ -86,6 +86,12 @@ type lsblkOutput struct {
 }
 
 type lsblkNode struct {
+	PTType      string      `json:"pttype"`
+	Transport   string      `json:"tran"`
+	Removable   bool        `json:"rm"`
+	ReadOnly    bool        `json:"ro"`
+	PartUUID    string      `json:"partuuid"`
+	WWN         string      `json:"wwn"`
 	Name        string      `json:"name"`
 	Path        string      `json:"path"`
 	Type        string      `json:"type"`
@@ -101,7 +107,7 @@ type lsblkNode struct {
 }
 
 func (s *Service) listBlockDevices(ctx context.Context) ([]lsblkNode, error) {
-	out, err := runTool(ctx, 8*time.Second, "lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,FSTYPE,LABEL,UUID,MOUNTPOINTS")
+	out, err := runTool(ctx, 8*time.Second, "lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,FSTYPE,LABEL,UUID,MOUNTPOINTS,TRAN,RM,RO,PARTUUID,WWN,PTTYPE")
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +249,7 @@ func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
 			}
 			dev.Partitions = append(dev.Partitions, part)
 		}
-		if !dev.Protected && !anyMounted && len(dev.ManagedMountIDs) == 0 {
+		if !dev.Protected && !anyMounted && len(dev.ManagedMountIDs) == 0 && blankDisk(n) {
 			dev.Idle = true
 		}
 		ov.Disks = append(ov.Disks, dev)
@@ -368,6 +374,9 @@ func (s *Service) validateTargetDiskForInit(ctx context.Context, device string) 
 		if m != "" {
 			return lsblkNode{}, fmt.Errorf("磁盘 %s 存在活跃挂载 %s，禁止初始化", device, m)
 		}
+	}
+	if !blankDisk(*target) {
+		return lsblkNode{}, errors.New("仅允许初始化无分区、无文件系统且未挂载的空盘。已有数据请使用挂载已有分区")
 	}
 	if err := validateBlockChildrenForInit(target.Children); err != nil {
 		return lsblkNode{}, err
@@ -560,7 +569,12 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 func (s *Service) mountFS(ctx context.Context, fsType, uuid, fallbackPart, mp string, useSystemd bool) error {
 	if useSystemd && findTool("systemd-mount") != "" {
 		src := "/dev/disk/by-uuid/" + uuid
-		if _, err := os.Stat(src); err != nil && fallbackPart != "" {
+		if _, err := os.Stat(src); err != nil {
+			// Device names may be reused after hot removal.
+			actual, probeErr := runTool(ctx, 5*time.Second, "blkid", "-p", "-s", "UUID", "-o", "value", fallbackPart)
+			if fallbackPart == "" || probeErr != nil || strings.TrimSpace(string(actual)) != uuid {
+				return errors.New("设备 UUID 不匹配，已拒绝挂载")
+			}
 			src = fallbackPart
 		}
 		_, err := runTool(ctx, 20*time.Second, "systemd-mount", "--no-ask-password", "--options=noatime,nofail", "--type="+fsType, src, mp)
@@ -695,6 +709,19 @@ func (s *Service) MountAll(ctx context.Context) error {
 		}
 		if err := s.mountMergerFS(ctx, pool); err != nil {
 			errs = append(errs, pool.Name+": "+err.Error())
+		}
+	}
+	// Restore trusted fixed volumes before Samba and Docker start. Missing
+	// volumes are optional. Hotplug reconciliation retries after startup.
+	if _, err := os.Stat(mediaStatePath()); err == nil {
+		media, e := s.media(ctx, MediaRequest{Action: "boot"})
+		if e != nil {
+			log.Printf("读取已有分区策略失败: %v", e)
+		}
+		for _, v := range media {
+			if v.Warning != "" {
+				log.Printf("自动挂载 %s: %s", v.Device, v.Warning)
+			}
 		}
 	}
 	if len(errs) > 0 {

@@ -460,6 +460,25 @@ func (db *DB) DeleteMount(id int64) error {
 	return err
 }
 
+// Media roots are kept as inaccessible, empty directories when unplugged.
+// Do not return a stale file/share handle to the underlying system disk.
+func (m Mount) mediaOnline() bool {
+	if !strings.HasPrefix(m.Slug, "media-") || !strings.HasPrefix(m.Path, "/mnt/hd-") && !strings.HasPrefix(m.Path, "/srv/pools/hd-") {
+		return true
+	}
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) > 5 && f[4] == m.Path {
+			return true
+		}
+	}
+	return false
+}
+
 func (db *DB) GetMountByID(id int64) (*Mount, error) {
 	m := &Mount{}
 	var ro int
@@ -470,6 +489,9 @@ func (db *DB) GetMountByID(id int64) (*Mount, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !m.mediaOnline() {
+		return nil, nil
 	}
 	m.ReadOnly = ro == 1
 	m.ConfigJSON, err = unprotectWithKey(m.ConfigJSON, db.effectiveConfigKey())
@@ -489,6 +511,9 @@ func (db *DB) GetMountBySlug(slug string) (*Mount, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !m.mediaOnline() {
+		return nil, nil
 	}
 	m.ReadOnly = ro == 1
 	m.ConfigJSON, err = unprotectWithKey(m.ConfigJSON, db.effectiveConfigKey())
@@ -517,7 +542,9 @@ func (db *DB) ListMounts() ([]Mount, error) {
 		if err != nil {
 			return nil, err
 		}
-		list = append(list, m)
+		if m.mediaOnline() {
+			list = append(list, m)
+		}
 	}
 	return list, rows.Err()
 }

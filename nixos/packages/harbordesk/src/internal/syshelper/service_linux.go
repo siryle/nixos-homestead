@@ -48,6 +48,7 @@ type Service struct {
 	rbMu          sync.Mutex
 	rollbackTimer *time.Timer
 	rollbackState NetRollbackState
+	mediaSeen     map[string]string
 	disksCacheMu  sync.Mutex
 	disksCacheAt  time.Time
 	disksCacheVal DiskOverview
@@ -404,6 +405,14 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		defer s.diskMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s disks.sleep dev=%q min=%d", req.Actor, p.Device, p.Minutes)
 		return true, s.changeSleep(ctx, p.Device, p.Serial, p.Minutes)
+	case "disks.media":
+		var p MediaRequest
+		if err := decodePayload(req.Payload, &p); err != nil {
+			return nil, err
+		}
+		s.diskMu.Lock()
+		defer s.diskMu.Unlock()
+		return s.media(ctx, p)
 	case "disks.overview":
 		return s.disksOverviewCached(ctx)
 	case "disks.smart":

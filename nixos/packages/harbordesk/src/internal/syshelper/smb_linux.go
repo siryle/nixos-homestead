@@ -299,6 +299,9 @@ func (s *Service) writeAndApplySMBConfig(ctx context.Context, cfg SMBConfig) (SM
 	// Ensure share directories exist without recursively modifying existing trees.
 	for _, sh := range cfg.Shares {
 		cleanPath := filepath.Clean(sh.Path)
+		if mediaRootPattern.MatchString(cleanPath) {
+			continue
+		}
 		if _, err := os.Stat(cleanPath); os.IsNotExist(err) {
 			if err := os.MkdirAll(cleanPath, 0o770); err != nil {
 				return SMBStatus{}, fmt.Errorf("准备共享目录 %s 失败: %w", cleanPath, err)

@@ -622,6 +622,11 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       config.services.samba.package
       networkmanager
       smartmontools
+      ntfs3g
+      exfatprogs
+      dosfstools
+      btrfs-progs
+      psmisc
       hdparm
       iptables
       gptfdisk
@@ -650,6 +655,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       Type = "simple";
       User = "root";
       Group = "root";
+      StateDirectory = "harbordesk-media";
+      StateDirectoryMode = "0700";
       RuntimeDirectory = "harbordesk-syshelper";
       RuntimeDirectoryMode = "0750";
       ExecStart = lib.escapeShellArgs [
@@ -693,7 +700,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     };
   };
 
-  # Re-mount managed UUID ext4/xfs data disks recorded in storage.json (nofail).
+  # Restore initialized disks and trusted fixed partitions before their consumers.
   systemd.services.harbordesk-storage-mount = {
     description = "Mount HarborDesk managed UUID data disks";
     wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
@@ -704,6 +711,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
 
     path = with pkgs; [
       util-linux
+      ntfs3g
+      btrfs-progs
       e2fsprogs
       xfsprogs
       mergerfs
@@ -718,6 +727,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       ExecStart = lib.escapeShellArgs [
         "${harbordeskPkg}/bin/harbordesk-syshelper"
         "-state-dir" stateDir
+        "-group" adminName
         "-mount-all"
       ];
       # Baseline hardening; mount/mergerfs requires root and CAP_SYS_ADMIN so

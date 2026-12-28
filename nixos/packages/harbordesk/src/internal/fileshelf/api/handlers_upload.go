@@ -100,7 +100,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 
-	task := s.Tasks.Start(u.ID, "extract", "解压 "+archiveName, cleanRel, func(ctx context.Context, update func(done, total int64)) error {
+	task := s.Tasks.StartOnMounts(u.ID, "extract", "解压 "+archiveName, cleanRel, []string{m.Path}, func(ctx context.Context, update func(done, total int64)) error {
 		a, err := s.taskAccess(u, m)
 		if err != nil || !auth.CanRead(a.Level(m, cleanRel)) || !a.AllowTree(m, dstRel, true) {
 			return os.ErrPermission

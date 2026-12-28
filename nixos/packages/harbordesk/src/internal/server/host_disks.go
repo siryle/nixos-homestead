@@ -19,6 +19,8 @@ func (s *Server) handleHostDisks(w http.ResponseWriter, r *http.Request) {
 	actor := s.hostActor(r)
 
 	switch sub {
+	case "media":
+		s.handleMedia(w, r)
 	case "", "overview":
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
