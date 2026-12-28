@@ -56,6 +56,7 @@ let
     };
     docker = [
       "autoAllowHostNetwork"
+      "trustedBridgeContainers"
     ];
     harbordesk = [
       "enable"
@@ -344,6 +345,12 @@ in
         type = types.bool;
         default = true;
         description = "Automatically allow listening ports of Docker network_mode: host containers on trusted interfaces.";
+      };
+
+      trustedBridgeContainers = mkOption {
+        type = types.listOf (types.strMatching "^[A-Za-z0-9][A-Za-z0-9_.-]*$");
+        default = [ ];
+        description = "Docker container names on bridge networks allowed to reach HarborDesk, Samba (when enabled), and host-network services via their container IPv4 and bridge interface (for example, a VPN gateway container such as mirage).";
       };
     };
 
@@ -642,6 +649,7 @@ in
 
       docker = {
         autoAllowHostNetwork = mapHost [ "docker" "autoAllowHostNetwork" ];
+        trustedBridgeContainers = mapHost [ "docker" "trustedBridgeContainers" ];
       };
 
       harbordesk = {

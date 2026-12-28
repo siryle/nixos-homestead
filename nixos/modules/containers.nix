@@ -9,10 +9,12 @@ let
     ++ lib.optional ssdEnabled "homelab-data-ssd-ready.service";
 
   autoAllowHostNetwork = cfg.docker.autoAllowHostNetwork;
+  trustedBridgeContainers = cfg.docker.trustedBridgeContainers;
   trustedInterfaces = cfg.samba.trustedInterfaces;
   macvlanFwEnabled = cfg.storage.enable && config.networking.firewall.enable;
   hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
-  fwServiceEnabled = hostFwEnabled || macvlanFwEnabled;
+  trustedFwEnabled = cfg.storage.enable && config.networking.firewall.enable && trustedBridgeContainers != [ ];
+  fwServiceEnabled = hostFwEnabled || macvlanFwEnabled || trustedFwEnabled;
   manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall;
   sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
 
@@ -34,6 +36,7 @@ let
 
       CHAIN="homelab-docker-host"
       MV_CHAIN="homelab-macvlan-host"
+      TR_CHAIN="homelab-docker-trusted"
       ACTIVE_FALLBACK_FILE="/run/homelab/active-iface"
       MV_ROUTES_FILE="/run/harbordesk-macvlan/routes"
       MV_PORTS_FILE="/run/harbordesk-macvlan/ports"
@@ -41,6 +44,7 @@ let
       MANAGE_HD=${if manageHarborDesk then "1" else "0"}
       SAMBA_FW_ENABLED=${lib.escapeShellArg sambaFwEnabled}
       CONFIGURED_IFACES=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedInterfaces})
+      TRUSTED_CONTAINERS=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedBridgeContainers})
 
       ensure_chain() {
         local cmd="$1" chain="''${2:-$CHAIN}"
@@ -63,6 +67,7 @@ let
         flush_chain iptables "$CHAIN"
         flush_chain ip6tables "$CHAIN"
         flush_chain iptables "$MV_CHAIN"
+        flush_chain iptables "$TR_CHAIN"
         rm -f "$MV_PORTS_FILE"
         exit 0
       fi
@@ -198,16 +203,46 @@ let
           }' | sort -un
       }
 
-      expected_macvlan_rules() {
-        local routes_text="$1" ports_text="$2" tcp_ports_text="$3"
-        [ -n "$routes_text" ] || return 0
-        local shim cidr p entry efam rest proto port
-        while read -r shim cidr; do
-          [ -n "$shim" ] && [ -n "$cidr" ] || continue
-          printf -- '-A %s -s %s -i %s -p icmp -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim"
+      read_trusted_bridge_sources() {
+        [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ] || return 0
+        local cname running nid ip net_info driver nname full_id bridge_opt bridge
+        for cname in "''${TRUSTED_CONTAINERS[@]}"; do
+          running="$(docker inspect --type=container --format '{{.State.Running}}' "$cname" 2>/dev/null || true)"
+          [ "$running" = "true" ] || continue
+          while read -r nid ip; do
+            [ -n "$nid" ] && [ -n "$ip" ] || continue
+            [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
+            net_info="$(docker network inspect --format '{{.Driver}}|{{.Name}}|{{.Id}}|{{with index .Options "com.docker.network.bridge.name"}}{{.}}{{end}}' "$nid" 2>/dev/null || true)"
+            [ -n "$net_info" ] || continue
+            IFS='|' read -r driver nname full_id bridge_opt <<< "$net_info"
+            [ "$driver" = "bridge" ] || continue
+            if [ -n "$bridge_opt" ] && [ "$bridge_opt" != "<no value>" ]; then
+              bridge="$bridge_opt"
+            elif [ "$nname" = "bridge" ]; then
+              bridge="docker0"
+            else
+              bridge="br-''${full_id:0:12}"
+            fi
+            [[ "$bridge" =~ ^[A-Za-z0-9_.:-]{1,15}$ ]] || continue
+            if [ -e "/sys/class/net/$bridge" ]; then
+              printf '%s %s/32\n' "$bridge" "$ip"
+            fi
+          done < <(docker inspect --type=container --format '{{range .NetworkSettings.Networks}}{{.NetworkID}} {{.IPAddress}}{{"\n"}}{{end}}' "$cname" 2>/dev/null || true)
+        done | sort -u
+      }
+
+      expected_source_rules() {
+        local chain="$1" sources_text="$2" ports_text="$3" tcp_ports_text="$4" include_icmp="$5"
+        [ -n "$sources_text" ] || return 0
+        local iface cidr p entry efam rest proto port
+        while read -r iface cidr; do
+          [ -n "$iface" ] && [ -n "$cidr" ] || continue
+          if [ "$include_icmp" = "1" ]; then
+            printf -- '-A %s -s %s -i %s -p icmp -j nixos-fw-accept\n' "$chain" "$cidr" "$iface"
+          fi
           while IFS= read -r p; do
             [ -n "$p" ] || continue
-            printf -- '-A %s -s %s -i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim" "$p"
+            printf -- '-A %s -s %s -i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$cidr" "$iface" "$p"
           done <<< "$tcp_ports_text"
           if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] && [ -n "$ports_text" ]; then
             while IFS= read -r entry; do
@@ -217,11 +252,11 @@ let
               proto="''${rest%%:*}"
               port="''${rest#*:}"
               if [ "$efam" = "both" ] || [ "$efam" = "4" ]; then
-                printf -- '-A %s -s %s -i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$MV_CHAIN" "$cidr" "$shim" "$proto" "$proto" "$port"
+                printf -- '-A %s -s %s -i %s -p %s -m %s --dport %s -j nixos-fw-accept\n' "$chain" "$cidr" "$iface" "$proto" "$proto" "$port"
               fi
             done <<< "$ports_text"
           fi
-        done <<< "$routes_text"
+        done <<< "$sources_text"
       }
 
       chain_rules_match() {
@@ -256,8 +291,8 @@ let
 
       last_sig="__INIT__"
       reconcile() {
-        local ifaces_text="" ports_text="" mv_routes="" mv_tcp_ports="" mv_rules="" sig
-        local chain_ok=1 mv_ok=1 v4_ok=1 v6_ok=1 mv_apply_ok=1 v6_present=0
+        local ifaces_text="" ports_text="" mv_routes="" tr_sources="" mv_tcp_ports="" mv_rules="" tr_rules="" sig
+        local chain_ok=1 mv_ok=1 tr_ok=1 v4_ok=1 v6_ok=1 mv_apply_ok=1 tr_apply_ok=1 v6_present=0
         local hd_pid="" hd_ports="" lan_ports="" port
         ifaces_text="$(get_active_ifaces)"
         if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ]; then
@@ -273,9 +308,11 @@ let
           lan_ports+=$'\n'"both:tcp:$port"
         done <<< "$hd_ports"
         mv_routes="$(read_macvlan_routes)"
+        tr_sources="$(read_trusted_bridge_sources)"
         mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; } | sed '/^$/d' | sort -un)"
-        mv_rules="$(expected_macvlan_rules "$mv_routes" "$ports_text" "$mv_tcp_ports")"
-        sig="pid=[$hd_pid]|ifaces=[$ifaces_text]|ports=[$lan_ports]|mv=[$mv_routes]|mvtcp=[$mv_tcp_ports]"
+        mv_rules="$(expected_source_rules "$MV_CHAIN" "$mv_routes" "$ports_text" "$mv_tcp_ports" 1)"
+        tr_rules="$(expected_source_rules "$TR_CHAIN" "$tr_sources" "$ports_text" "$mv_tcp_ports" 0)"
+        sig="pid=[$hd_pid]|ifaces=[$ifaces_text]|ports=[$lan_ports]|mv=[$mv_routes]|tr=[$tr_sources]|mvtcp=[$mv_tcp_ports]"
 
         if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
@@ -299,8 +336,19 @@ let
             mv_ok=0
           fi
         fi
+        if [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ]; then
+          if ! iptables -w -C nixos-fw -j "$TR_CHAIN" >/dev/null 2>&1; then
+            tr_ok=0
+          else
+            local tr_actual
+            tr_actual="$(iptables -w -S "$TR_CHAIN" 2>/dev/null | grep -E '^-A ' || true)"
+            if [ "$tr_actual" != "$tr_rules" ]; then
+              tr_ok=0
+            fi
+          fi
+        fi
 
-        if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ] || [ "$mv_ok" -eq 0 ]; then
+        if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ] || [ "$mv_ok" -eq 0 ] || [ "$tr_ok" -eq 0 ]; then
           if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] || [ "$MANAGE_HD" = "1" ]; then
             if ! apply_family_rules iptables 4 "$ifaces_text" "$lan_ports"; then
               v4_ok=0
@@ -317,17 +365,26 @@ let
             mv_apply_ok=0
             printf '[homelab-docker-host-fw] WARNING: macvlan iptables update failed; will retry.\n' >&2
           fi
-          if [ "$v4_ok" -eq 1 ] && [ "$v6_ok" -eq 1 ] && [ "$mv_apply_ok" -eq 1 ]; then
+          if [ "''${#TRUSTED_CONTAINERS[@]}" -gt 0 ]; then
+            if ! apply_chain_rules iptables "$TR_CHAIN" "$tr_rules"; then
+              tr_apply_ok=0
+              printf '[homelab-docker-host-fw] WARNING: trusted-bridge iptables update failed; will retry.\n' >&2
+            fi
+          fi
+          if [ "$v4_ok" -eq 1 ] && [ "$v6_ok" -eq 1 ] && [ "$mv_apply_ok" -eq 1 ] && [ "$tr_apply_ok" -eq 1 ]; then
             if [ -n "$ports_text" ]; then
               printf '[homelab-docker-host-fw] Allowed on [%s]: %s\n' "$(printf '%s' "$ifaces_text" | tr '\n' ' ' | sed 's/ *$//')" "$(printf '%s' "$ports_text" | tr '\n' ' ' | sed 's/ *$//')"
             fi
             if [ -n "$mv_routes" ]; then
               printf '[homelab-docker-host-fw] Macvlan host-access active for: %s\n' "$(printf '%s' "$mv_routes" | tr '\n' ';' | sed 's/;$//')"
             fi
+            if [ -n "$tr_sources" ]; then
+              printf '[homelab-docker-host-fw] Trusted bridge host-access active for: %s\n' "$(printf '%s' "$tr_sources" | tr '\n' ';' | sed 's/;$//')"
+            fi
             last_sig="$sig"
           fi
         fi
-        if [ "$last_sig" = "$sig" ] && [ "$v4_ok$v6_ok$mv_apply_ok" = 111 ] &&
+        if [ "$last_sig" = "$sig" ] && [ "$v4_ok$v6_ok$mv_apply_ok$tr_apply_ok" = 1111 ] &&
            [ -n "$hd_ports" ] && [ -n "$ifaces_text" ] &&
            iptables -w -C nixos-fw -j "$CHAIN" 2>/dev/null &&
            chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
@@ -388,6 +445,9 @@ in
       ip6tables -w -C nixos-fw -j homelab-docker-host 2>/dev/null || ip6tables -w -A nixos-fw -j homelab-docker-host
       iptables -w -N homelab-macvlan-host 2>/dev/null || true
       iptables -w -C nixos-fw -j homelab-macvlan-host 2>/dev/null || iptables -w -A nixos-fw -j homelab-macvlan-host
+    '' + lib.optionalString trustedFwEnabled ''
+      iptables -w -N homelab-docker-trusted 2>/dev/null || true
+      iptables -w -C nixos-fw -j homelab-docker-trusted 2>/dev/null || iptables -w -A nixos-fw -j homelab-docker-trusted
     '';
     extraStopCommands = ''
       iptables -w -D nixos-fw -j homelab-docker-host 2>/dev/null || true
@@ -399,6 +459,9 @@ in
       iptables -w -D nixos-fw -j homelab-macvlan-host 2>/dev/null || true
       iptables -w -F homelab-macvlan-host 2>/dev/null || true
       iptables -w -X homelab-macvlan-host 2>/dev/null || true
+      iptables -w -D nixos-fw -j homelab-docker-trusted 2>/dev/null || true
+      iptables -w -F homelab-docker-trusted 2>/dev/null || true
+      iptables -w -X homelab-docker-trusted 2>/dev/null || true
     '';
   };
 

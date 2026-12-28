@@ -50,6 +50,11 @@
     };
   };
 
+  docker = {
+    # Allow VPN gateway container mirage (bridge mode) to reach HarborDesk, Samba, and host-mode ports.
+    trustedBridgeContainers = [ "mirage" ];
+  };
+
   harbordesk = {
     enable = true;
     host = "0.0.0.0";
