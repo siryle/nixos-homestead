@@ -3,11 +3,16 @@
 package syshelper
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,19 +22,37 @@ import (
 )
 
 const (
-	macvlanARPChain = "hd-mv-arp"
-	macvlanFWChain  = "homelab-macvlan-host"
+	macvlanARPChain  = "hd-mv-arp"
+	macvlanFWChain   = "homelab-macvlan-host"
+	dockerSocketPath = "/var/run/docker.sock"
 )
 
 type ipAddrInfo struct {
-	IfName   string `json:"ifname"`
+	IfName    string `json:"ifname"`
 	OperState string `json:"operstate"`
-	Address  string `json:"address"`
-	AddrInfo []struct {
+	Address   string `json:"address"`
+	AddrInfo  []struct {
 		Family    string `json:"family"`
 		Local     string `json:"local"`
 		PrefixLen int    `json:"prefixlen"`
 	} `json:"addr_info"`
+}
+
+func newDockerUnixClient(timeout time.Duration) *http.Client {
+	sock := strings.TrimPrefix(strings.TrimSpace(os.Getenv("DOCKER_HOST")), "unix://")
+	if sock == "" || !strings.HasPrefix(sock, "/") {
+		sock = dockerSocketPath
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+			DisableKeepAlives: timeout > 0,
+		},
+	}
 }
 
 func pickHostIPForSubnet(cidrs []string, subnet string) string {
@@ -70,6 +93,157 @@ func (s *Service) interfaceIPv4CIDRs(ctx context.Context, iface string) ([]strin
 		}
 	}
 	return cidrs, nil
+}
+
+func (s *Service) readParentNeighbors(ctx context.Context, parent string) []NeighborEntry {
+	out, err := runTool(ctx, 4*time.Second, "ip", "-j", "-4", "neigh", "show", "dev", parent)
+	if err != nil {
+		return nil
+	}
+	var raw []struct {
+		Dst    string   `json:"dst"`
+		LLAddr string   `json:"lladdr"`
+		State  []string `json:"state"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil
+	}
+	res := make([]NeighborEntry, 0, len(raw))
+	for _, item := range raw {
+		state := ""
+		if len(item.State) > 0 {
+			state = item.State[0]
+		}
+		res = append(res, NeighborEntry{
+			IP:    strings.TrimSpace(item.Dst),
+			MAC:   strings.TrimSpace(item.LLAddr),
+			State: state,
+		})
+	}
+	return res
+}
+
+type dockerNetworkContainers struct {
+	Name       string `json:"Name"`
+	Driver     string `json:"Driver"`
+	Containers map[string]struct {
+		Name        string `json:"Name"`
+		MacAddress  string `json:"MacAddress"`
+		IPv4Address string `json:"IPv4Address"`
+	} `json:"Containers"`
+}
+
+func (s *Service) fetchDynamicMacvlanCIDRs(ctx context.Context, entry MacvlanEntry, hostIPs []string, rangeEntries []MacvlanEntry) ([]string, bool) {
+	client := newDockerUnixClient(5 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/networks/"+url.PathEscape(entry.NetworkName), nil)
+	if err != nil {
+		log.Printf("[syshelper] macvlan dynamic net=%s request error: %v", entry.NetworkName, err)
+		return nil, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[syshelper] macvlan dynamic net=%s docker api error: %v", entry.NetworkName, err)
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		log.Printf("[syshelper] macvlan dynamic net=%s docker api status=%d body=%s", entry.NetworkName, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, false
+	}
+	var info dockerNetworkContainers
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&info); err != nil {
+		log.Printf("[syshelper] macvlan dynamic net=%s decode error: %v", entry.NetworkName, err)
+		return nil, false
+	}
+	if info.Driver != "macvlan" {
+		return nil, true
+	}
+	if len(info.Containers) == 0 {
+		return []string{}, true
+	}
+	neighs := s.readParentNeighbors(ctx, entry.Parent)
+	out := make([]string, 0, len(info.Containers))
+	for _, ct := range info.Containers {
+		if strings.TrimSpace(ct.IPv4Address) == "" {
+			continue
+		}
+		cidr, err := ValidateDynamicContainerIP(ct.IPv4Address, ct.MacAddress, entry.Subnet, entry.Gateway, hostIPs, neighs)
+		if err != nil {
+			log.Printf("[syshelper] macvlan dynamic skip net=%s container=%s: %v", entry.NetworkName, ct.Name, err)
+			continue
+		}
+		candPfx, err := ParseIPv4PrefixStrict(cidr)
+		if err != nil {
+			continue
+		}
+		conflictRange := false
+		for _, re := range rangeEntries {
+			if !re.HostAccess || re.RouteCIDR == "" || re.Parent == entry.Parent {
+				continue
+			}
+			if otherPfx, err := ParseIPv4PrefixStrict(re.RouteCIDR); err == nil && PrefixesOverlap(candPfx, otherPfx) {
+				log.Printf("[syshelper] macvlan dynamic skip net=%s container=%s ip=%s: overlaps range network %s (%s)", entry.NetworkName, ct.Name, cidr, re.NetworkName, re.RouteCIDR)
+				conflictRange = true
+				break
+			}
+		}
+		if conflictRange {
+			continue
+		}
+		if !slices.Contains(out, cidr) {
+			out = append(out, cidr)
+		}
+	}
+	sort.Strings(out)
+	return out, true
+}
+
+func (s *Service) computeDynamicRoutes(ctx context.Context, entries []MacvlanEntry) map[string][]string {
+	hasDynamic := false
+	for _, e := range entries {
+		if e.HostAccess && NormalizeMacvlanMode(e.Mode, e.RouteCIDR) == MacvlanModeDynamic {
+			hasDynamic = true
+			break
+		}
+	}
+	if !hasDynamic {
+		return map[string][]string{}
+	}
+	if s.mvDynamicRoutes == nil {
+		s.mvDynamicRoutes = map[string][]string{}
+	}
+	next := map[string][]string{}
+	rangeEntries := []MacvlanEntry{}
+	for _, e := range entries {
+		if e.HostAccess && NormalizeMacvlanMode(e.Mode, e.RouteCIDR) == MacvlanModeRange {
+			rangeEntries = append(rangeEntries, e)
+		}
+	}
+	hostIPsByParent := map[string][]string{}
+	for _, e := range entries {
+		if !e.HostAccess || NormalizeMacvlanMode(e.Mode, e.RouteCIDR) != MacvlanModeDynamic {
+			continue
+		}
+		hostIPs, cached := hostIPsByParent[e.Parent]
+		if !cached {
+			if cidrs, err := s.interfaceIPv4CIDRs(ctx, e.Parent); err == nil {
+				for _, c := range cidrs {
+					if ip := ParseIPv4AddressHost(c); ip != "" {
+						hostIPs = append(hostIPs, ip)
+					}
+				}
+			}
+			hostIPsByParent[e.Parent] = hostIPs
+		}
+		if cidrs, ok := s.fetchDynamicMacvlanCIDRs(ctx, e, hostIPs, rangeEntries); ok {
+			next[e.NetworkName] = cidrs
+		} else {
+			// Preserve previously verified routes if Docker socket is transiently unavailable.
+			next[e.NetworkName] = append([]string(nil), s.mvDynamicRoutes[e.NetworkName]...)
+		}
+	}
+	return next
 }
 
 func (s *Service) defaultGatewayByIface(ctx context.Context) map[string]string {
@@ -122,7 +296,7 @@ func (s *Service) macvlanParents(ctx context.Context) ([]MacvlanParent, error) {
 	st, _ := loadMacvlanState(s.cfg.StateDir)
 	usedCIDRs := []string{}
 	for _, e := range st.Entries {
-		if e.HostAccess && e.RouteCIDR != "" {
+		if e.HostAccess && NormalizeMacvlanMode(e.Mode, e.RouteCIDR) == MacvlanModeRange && e.RouteCIDR != "" {
 			usedCIDRs = append(usedCIDRs, e.RouteCIDR)
 		}
 	}
@@ -190,6 +364,15 @@ func (s *Service) macvlanStatus(ctx context.Context) (MacvlanStatus, error) {
 	if err != nil {
 		return MacvlanStatus{}, err
 	}
+	s.netMu.Lock()
+	for i := range st.Entries {
+		e := &st.Entries[i]
+		e.Mode = NormalizeMacvlanMode(e.Mode, e.RouteCIDR)
+		if e.Mode == MacvlanModeDynamic && s.mvDynamicRoutes != nil {
+			e.DynamicCIDRs = append([]string(nil), s.mvDynamicRoutes[e.NetworkName]...)
+		}
+	}
+	s.netMu.Unlock()
 	parents, _ := s.macvlanParents(ctx)
 	status := MacvlanStatus{
 		Entries:        st.Entries,
@@ -230,22 +413,9 @@ func (s *Service) verifyMacvlanLink(ctx context.Context, shim, parent string) er
 	return nil
 }
 
-func (s *Service) applyMacvlanARPFilters(ctx context.Context, entries []MacvlanEntry) error {
+func (s *Service) applyMacvlanARPFiltersMap(ctx context.Context, byShim map[string][]string) error {
 	if findTool("arptables") == "" {
 		return fmt.Errorf("缺少系统工具: arptables（防止 macvlan shim 对局域网其他主机产生 ARP 冲突）")
-	}
-	// Group active route CIDRs by shim interface.
-	byShim := map[string][]string{}
-	for _, e := range entries {
-		if !e.HostAccess || !IsManagedMacvlanShim(e.ShimName) {
-			continue
-		}
-		if _, err := ParseIPv4PrefixStrict(e.RouteCIDR); err != nil {
-			continue
-		}
-		if !slices.Contains(byShim[e.ShimName], e.RouteCIDR) {
-			byShim[e.ShimName] = append(byShim[e.ShimName], e.RouteCIDR)
-		}
 	}
 	_, _ = runTool(ctx, 5*time.Second, "arptables", "-N", macvlanARPChain)
 	if _, err := runTool(ctx, 5*time.Second, "arptables", "-C", "OUTPUT", "-j", macvlanARPChain); err != nil {
@@ -258,18 +428,20 @@ func (s *Service) applyMacvlanARPFilters(ctx context.Context, entries []MacvlanE
 	}
 	shims := make([]string, 0, len(byShim))
 	for shim := range byShim {
-		shims = append(shims, shim)
+		if IsManagedMacvlanShim(shim) {
+			shims = append(shims, shim)
+		}
 	}
 	sort.Strings(shims)
 	for _, shim := range shims {
-		cidrs := byShim[shim]
+		cidrs := append([]string(nil), byShim[shim]...)
 		sort.Strings(cidrs)
 		for _, cidr := range cidrs {
 			if _, err := runTool(ctx, 5*time.Second, "arptables", "-A", macvlanARPChain, "-o", shim, "--opcode", "2", "-d", cidr, "-j", "ACCEPT"); err != nil {
 				return err
 			}
 		}
-		// Never let the shim answer ARP requests from external LAN hosts.
+		// Never let the shim answer ARP requests from external LAN hosts (or unassigned IPs).
 		if _, err := runTool(ctx, 5*time.Second, "arptables", "-A", macvlanARPChain, "-o", shim, "--opcode", "2", "-j", "DROP"); err != nil {
 			return err
 		}
@@ -277,8 +449,8 @@ func (s *Service) applyMacvlanARPFilters(ctx context.Context, entries []MacvlanE
 	return nil
 }
 
-func (s *Service) writeMacvlanRoutesFile(entries []MacvlanEntry) error {
-	content := FormatMacvlanRoutesFile(entries)
+func (s *Service) writeMacvlanRoutesMapFile(routesByShim map[string][]string) error {
+	content := FormatMacvlanRoutesMap(routesByShim)
 	dir := filepath.Dir(MacvlanRoutesFile)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -307,7 +479,7 @@ func (s *Service) writeMacvlanRoutesFile(entries []MacvlanEntry) error {
 	return os.Rename(tmpName, MacvlanRoutesFile)
 }
 
-func (s *Service) applyMacvlanFirewallImmediate(ctx context.Context, entries []MacvlanEntry) {
+func (s *Service) applyMacvlanFirewallImmediateMap(ctx context.Context, prevRoutes, nextRoutes map[string][]string) {
 	if _, err := runTool(ctx, 5*time.Second, "iptables", "-w", "-nL", "nixos-fw"); err != nil {
 		return
 	}
@@ -322,36 +494,75 @@ func (s *Service) applyMacvlanFirewallImmediate(ctx context.Context, entries []M
 	if strings.TrimSpace(os.Getenv("HD_SAMBA_ENABLE")) == "1" {
 		ports = append(ports, "445")
 	}
-	for _, e := range entries {
-		if !e.HostAccess || !IsManagedMacvlanShim(e.ShimName) {
+	// Delete stale rules immediately for removed CIDRs (homelab-docker-host-fw also reconciles host-mode ports).
+	for shim, oldCIDRs := range prevRoutes {
+		curSet := map[string]bool{}
+		for _, c := range nextRoutes[shim] {
+			curSet[c] = true
+		}
+		for _, c := range oldCIDRs {
+			if curSet[c] {
+				continue
+			}
+			_, _ = runTool(ctx, 3*time.Second, "iptables", "-w", "-D", macvlanFWChain, "-s", c, "-i", shim, "-p", "icmp", "-j", "nixos-fw-accept")
+			for _, p := range ports {
+				_, _ = runTool(ctx, 3*time.Second, "iptables", "-w", "-D", macvlanFWChain, "-s", c, "-i", shim, "-p", "tcp", "-m", "tcp", "--dport", p, "-j", "nixos-fw-accept")
+			}
+		}
+	}
+	for shim, cidrs := range nextRoutes {
+		if !IsManagedMacvlanShim(shim) {
 			continue
 		}
-		if _, err := ParseIPv4PrefixStrict(e.RouteCIDR); err != nil {
+		if _, err := os.Stat(filepath.Join("/sys/class/net", shim)); err != nil {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join("/sys/class/net", e.ShimName)); err != nil {
-			continue
-		}
-		icmpSpec := []string{"-s", e.RouteCIDR, "-i", e.ShimName, "-p", "icmp", "-j", "nixos-fw-accept"}
-		if _, err := runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-C", macvlanFWChain}, icmpSpec...)...); err != nil {
-			_, _ = runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-A", macvlanFWChain}, icmpSpec...)...)
-		}
-		for _, p := range ports {
-			spec := []string{"-s", e.RouteCIDR, "-i", e.ShimName, "-p", "tcp", "-m", "tcp", "--dport", p, "-j", "nixos-fw-accept"}
-			if _, err := runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-C", macvlanFWChain}, spec...)...); err != nil {
-				_, _ = runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-A", macvlanFWChain}, spec...)...)
+		for _, c := range cidrs {
+			if _, err := ParseIPv4PrefixStrict(c); err != nil {
+				continue
+			}
+			icmpSpec := []string{"-s", c, "-i", shim, "-p", "icmp", "-j", "nixos-fw-accept"}
+			if _, err := runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-C", macvlanFWChain}, icmpSpec...)...); err != nil {
+				_, _ = runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-A", macvlanFWChain}, icmpSpec...)...)
+			}
+			for _, p := range ports {
+				spec := []string{"-s", c, "-i", shim, "-p", "tcp", "-m", "tcp", "--dport", p, "-j", "nixos-fw-accept"}
+				if _, err := runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-C", macvlanFWChain}, spec...)...); err != nil {
+					_, _ = runTool(ctx, 5*time.Second, "iptables", append([]string{"-w", "-A", macvlanFWChain}, spec...)...)
+				}
 			}
 		}
 	}
 }
 
-func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanState) error {
+func routesMapsEqual(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !slices.Equal(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanState, nextDynamic map[string][]string) error {
+	if nextDynamic == nil {
+		nextDynamic = s.computeDynamicRoutes(ctx, next.Entries)
+	}
+	prevEffective := s.mvAppliedRoutes
+	if prevEffective == nil {
+		prevEffective = ResolveEffectiveMacvlanRoutes(prev.Entries, s.mvDynamicRoutes)
+	}
+	nextEffective := ResolveEffectiveMacvlanRoutes(next.Entries, nextDynamic)
+
 	// 1. Update ARP filters before bringing any new shim address UP so LAN never sees stray replies.
-	if err := s.applyMacvlanARPFilters(ctx, next.Entries); err != nil {
+	if err := s.applyMacvlanARPFiltersMap(ctx, nextEffective); err != nil {
 		return err
 	}
 
-	// Group desired entries by shim.
 	desiredByShim := map[string][]MacvlanEntry{}
 	for _, e := range next.Entries {
 		if e.HostAccess {
@@ -359,7 +570,6 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 		}
 	}
 
-	// Track all shims from previous state as well so removed ones are torn down.
 	allShims := map[string]bool{}
 	for _, e := range prev.Entries {
 		if e.HostAccess && IsManagedMacvlanShim(e.ShimName) {
@@ -445,18 +655,18 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 			continue
 		}
 
-		// Remove stale routes that belonged to previous state on this shim.
-		desiredCIDRs := map[string]bool{}
-		for _, e := range entries {
-			desiredCIDRs[e.RouteCIDR] = true
+		desiredCIDRs := nextEffective[shim]
+		desiredSet := map[string]bool{}
+		for _, c := range desiredCIDRs {
+			desiredSet[c] = true
 		}
-		for _, pe := range prev.Entries {
-			if pe.ShimName == shim && pe.RouteCIDR != "" && !desiredCIDRs[pe.RouteCIDR] {
-				_, _ = runTool(ctx, 5*time.Second, "ip", "route", "del", pe.RouteCIDR, "dev", shim)
+		for _, oldC := range prevEffective[shim] {
+			if !desiredSet[oldC] {
+				_, _ = runTool(ctx, 5*time.Second, "ip", "route", "del", oldC, "dev", shim)
 			}
 		}
-		for _, e := range entries {
-			if _, err := runTool(ctx, 5*time.Second, "ip", "route", "replace", e.RouteCIDR, "dev", shim); err != nil {
+		for _, c := range desiredCIDRs {
+			if _, err := runTool(ctx, 5*time.Second, "ip", "route", "replace", c, "dev", shim); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -464,10 +674,12 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 		}
 	}
 
-	if err := s.writeMacvlanRoutesFile(next.Entries); err != nil {
+	s.mvDynamicRoutes = nextDynamic
+	s.mvAppliedRoutes = nextEffective
+	if err := s.writeMacvlanRoutesMapFile(nextEffective); err != nil {
 		log.Printf("[syshelper] warning: write %s failed: %v", MacvlanRoutesFile, err)
 	}
-	s.applyMacvlanFirewallImmediate(ctx, next.Entries)
+	s.applyMacvlanFirewallImmediateMap(ctx, prevEffective, nextEffective)
 	return firstErr
 }
 
@@ -499,7 +711,7 @@ func (s *Service) macvlanSync(ctx context.Context, req MacvlanSyncRequest) (Macv
 	if len(hostIPs) == 0 {
 		return MacvlanEntry{}, fmt.Errorf("父网卡 %s 未获取到 IPv4 主机地址", parent)
 	}
-	routeCIDR, err := ValidateMacvlanParams(parent, req.Subnet, req.Gateway, req.IPRange, hostIPs)
+	normMode, routeCIDR, err := ValidateMacvlanParamsWithMode(req.Mode, parent, req.Subnet, req.Gateway, req.IPRange, hostIPs)
 	if err != nil {
 		return MacvlanEntry{}, err
 	}
@@ -516,13 +728,17 @@ func (s *Service) macvlanSync(ctx context.Context, req MacvlanSyncRequest) (Macv
 		NetworkName: name,
 		Parent:      parent,
 		ShimName:    MacvlanShimName(parent),
+		Mode:        normMode,
 		Subnet:      strings.TrimSpace(req.Subnet),
 		Gateway:     strings.TrimSpace(req.Gateway),
-		IPRange:     routeCIDR,
+		IPRange:     strings.TrimSpace(req.IPRange),
 		RouteCIDR:   routeCIDR,
 		HostIP:      hostIP,
 		HostAccess:  true,
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	if normMode == MacvlanModeRange {
+		entry.IPRange = routeCIDR
 	}
 	if err := ValidateMacvlanNoOverlap(entry, prev.Entries); err != nil {
 		return MacvlanEntry{}, err
@@ -539,11 +755,14 @@ func (s *Service) macvlanSync(ctx context.Context, req MacvlanSyncRequest) (Macv
 	if err := saveMacvlanState(s.cfg.StateDir, next); err != nil {
 		return MacvlanEntry{}, err
 	}
-	if err := s.reconcileMacvlanState(ctx, prev, next); err != nil {
-		// Roll back state and kernel changes on failure.
+	nextDynamic := s.computeDynamicRoutes(ctx, next.Entries)
+	if err := s.reconcileMacvlanState(ctx, prev, next, nextDynamic); err != nil {
 		_ = saveMacvlanState(s.cfg.StateDir, prev)
-		_ = s.reconcileMacvlanState(ctx, next, prev)
+		_ = s.reconcileMacvlanState(ctx, next, prev, nil)
 		return MacvlanEntry{}, fmt.Errorf("配置 macvlan 宿主机互通失败: %w", err)
+	}
+	if entry.Mode == MacvlanModeDynamic {
+		entry.DynamicCIDRs = append([]string(nil), s.mvDynamicRoutes[entry.NetworkName]...)
 	}
 	return entry, nil
 }
@@ -571,7 +790,8 @@ func (s *Service) macvlanRemoveEntry(ctx context.Context, name string) (MacvlanE
 	if err := saveMacvlanState(s.cfg.StateDir, next); err != nil {
 		return MacvlanEntry{}, err
 	}
-	if err := s.reconcileMacvlanState(ctx, prev, next); err != nil {
+	nextDynamic := s.computeDynamicRoutes(ctx, next.Entries)
+	if err := s.reconcileMacvlanState(ctx, prev, next, nextDynamic); err != nil {
 		return removed, fmt.Errorf("清理 macvlan 宿主机互通路由时出错: %w", err)
 	}
 	return removed, nil
@@ -586,13 +806,16 @@ func (s *Service) SyncAllMacvlan(ctx context.Context) error {
 		return err
 	}
 	if len(st.Entries) == 0 {
-		_ = s.writeMacvlanRoutesFile(nil)
+		s.mvDynamicRoutes = map[string][]string{}
+		s.mvAppliedRoutes = map[string][]string{}
+		_ = s.writeMacvlanRoutesMapFile(nil)
 		return nil
 	}
 	next := MacvlanState{Version: 1, Entries: append([]MacvlanEntry(nil), st.Entries...)}
 	updated := false
 	for i := range next.Entries {
 		e := &next.Entries[i]
+		e.Mode = NormalizeMacvlanMode(e.Mode, e.RouteCIDR)
 		if !e.HostAccess {
 			continue
 		}
@@ -608,7 +831,35 @@ func (s *Service) SyncAllMacvlan(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.reconcileMacvlanState(ctx, st, next)
+	return s.reconcileMacvlanState(ctx, st, next, nil)
+}
+
+func (s *Service) syncDynamicMacvlanIfChanged(ctx context.Context) {
+	s.netMu.Lock()
+	defer s.netMu.Unlock()
+	st, err := loadMacvlanState(s.cfg.StateDir)
+	if err != nil || len(st.Entries) == 0 {
+		return
+	}
+	hasDynamic := false
+	for _, e := range st.Entries {
+		if e.HostAccess && NormalizeMacvlanMode(e.Mode, e.RouteCIDR) == MacvlanModeDynamic {
+			hasDynamic = true
+			break
+		}
+	}
+	if !hasDynamic {
+		return
+	}
+	nextDynamic := s.computeDynamicRoutes(ctx, st.Entries)
+	nextEffective := ResolveEffectiveMacvlanRoutes(st.Entries, nextDynamic)
+	if routesMapsEqual(s.mvAppliedRoutes, nextEffective) {
+		s.mvDynamicRoutes = nextDynamic
+		return
+	}
+	if err := s.reconcileMacvlanState(ctx, st, st, nextDynamic); err != nil {
+		log.Printf("[syshelper] warning: dynamic macvlan reconcile failed: %v", err)
+	}
 }
 
 func (s *Service) resyncMacvlanForParent(ctx context.Context, parent string) {
@@ -647,13 +898,12 @@ func (s *Service) resyncMacvlanForParent(ctx context.Context, parent string) {
 			return
 		}
 	}
-	if err := s.reconcileMacvlanState(ctx, st, next); err != nil {
+	if err := s.reconcileMacvlanState(ctx, st, next, nil); err != nil {
 		log.Printf("[syshelper] warning: resync macvlan for %s failed: %v", parent, err)
 	}
 }
 
 func (s *Service) syncMacvlanOnStart(ctx context.Context) {
-	// Wait briefly at boot for NetworkManager to finish assigning parent IPv4 addresses.
 	for attempt := 0; attempt < 12; attempt++ {
 		if ctx.Err() != nil {
 			return
@@ -671,4 +921,105 @@ func (s *Service) syncMacvlanOnStart(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+func (s *Service) watchDockerMacvlanEvents(ctx context.Context) {
+	// Periodic safety reconciliation in case Docker events stream drops or neighbor changes.
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.syncDynamicMacvlanIfChanged(ctx)
+			}
+		}
+	}()
+
+	filter := url.QueryEscape(`{"type":["network","container"],"event":["connect","disconnect","start","die","stop","destroy"]}`)
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		s.syncDynamicMacvlanIfChanged(ctx)
+		err := s.streamDockerMacvlanEventsOnce(ctx, filter)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("[syshelper] warning: docker macvlan events stream ended: %v (retry in %s)", err, backoff)
+			backoff = min(backoff*2, 15*time.Second)
+		} else {
+			backoff = time.Second
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Service) streamDockerMacvlanEventsOnce(ctx context.Context, filter string) error {
+	evCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	client := newDockerUnixClient(0)
+	req, err := http.NewRequestWithContext(evCtx, http.MethodGet, "http://docker/events?filters="+filter, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("docker events status %d", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	debounce := make(chan struct{}, 1)
+	go func() {
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
+		for {
+			select {
+			case <-evCtx.Done():
+				return
+			case <-debounce:
+				if timer == nil {
+					timer = time.NewTimer(150 * time.Millisecond)
+				} else {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(150 * time.Millisecond)
+				}
+				timerC = timer.C
+			case <-timerC:
+				timerC = nil
+				s.syncDynamicMacvlanIfChanged(ctx)
+			}
+		}
+	}()
+	for scanner.Scan() {
+		select {
+		case debounce <- struct{}{}:
+		default:
+		}
+	}
+	return scanner.Err()
 }

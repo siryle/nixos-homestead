@@ -57,6 +57,22 @@ func TestValidateMacvlanCreateInputAndCLIArgs(t *testing.T) {
 	if err := validateMacvlanCreateInput(&badHost, "10.10.10.10"); err == nil {
 		t.Fatal("expected error when ipRange includes host IP")
 	}
+
+	dyn := NetworkCreateRequest{
+		Name:       "lan-dyn",
+		Driver:     "macvlan",
+		Mode:       "dynamic",
+		Parent:     "eno1",
+		Subnet:     "10.10.10.0/24",
+		Gateway:    "10.10.10.254",
+		HostAccess: true,
+	}
+	if err := validateMacvlanCreateInput(&dyn, "10.10.10.10"); err != nil {
+		t.Fatalf("expected valid dynamic macvlan input, got %v", err)
+	}
+	if dyn.IPRange != "10.10.10.10/32" || dyn.AuxAddress["host"] != "10.10.10.10" {
+		t.Fatalf("expected reserved host /32 pool blocker, got ipRange=%q aux=%+v", dyn.IPRange, dyn.AuxAddress)
+	}
 }
 
 func TestDockerAPICreateMacvlanPayload(t *testing.T) {

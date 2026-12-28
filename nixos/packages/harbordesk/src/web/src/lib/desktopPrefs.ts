@@ -3,7 +3,6 @@ import type { PageId, ThemeMode } from '../types';
 export const THEME_KEY = 'harbordesk-theme';
 export const WALLPAPER_KEY = 'harbordesk-wallpaper';
 export const DESKTOP_PINS_KEY = 'harbordesk-desktop-pins';
-export const WIDGET_KEY = 'harbordesk-widget-open';
 export const LAYOUT_MODE_KEY = 'harbordesk-ui-layout';
 
 export type LayoutMode = 'desktop' | 'sidebar';

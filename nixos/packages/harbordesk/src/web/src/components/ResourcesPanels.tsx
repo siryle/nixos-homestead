@@ -308,14 +308,22 @@ const DEMO_PARENTS: MacvlanParentOption[] = [
 ];
 
 function buildMacvlanComposeSnippet(n: DemoNetwork): string {
-  const sampleIp = n.ipRange ? n.ipRange.split('/')[0] : '10.10.10.192';
+  const isDynamic = n.mode === 'dynamic' || !n.ipRange;
+  const sampleIp = isDynamic
+    ? '10.10.10.65'
+    : n.ipRange
+      ? n.ipRange.split('/')[0]
+      : '10.10.10.65';
+  const note = isDynamic
+    ? '必填，请指定局域网内未被占用的空闲 IP（已禁止自动分配）'
+    : `可选，须位于 ${n.ipRange || n.subnet} 内`;
   return `services:
   app:
     image: nginx:alpine
     restart: unless-stopped
     networks:
       ${n.name}:
-        ipv4_address: ${sampleIp} # 可选，须位于 ${n.ipRange || n.subnet} 内
+        ipv4_address: ${sampleIp} # ${note}
 
 networks:
   ${n.name}:
@@ -328,6 +336,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [driver, setDriver] = useState<'bridge' | 'macvlan'>('bridge');
+  const [ipMode, setIpMode] = useState<'dynamic' | 'range'>('dynamic');
   const [parents, setParents] = useState<MacvlanParentOption[]>([]);
   const [parentsLoading, setParentsLoading] = useState(false);
   const [parent, setParent] = useState('');
@@ -388,6 +397,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
   function openCreateModal() {
     setName('');
     setDriver('bridge');
+    setIpMode('dynamic');
     setParent('');
     setSubnet('');
     setGateway('');
@@ -412,13 +422,15 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
         setError('请输入有效的 IPv4 子网 CIDR，例如 10.10.10.0/24');
         return;
       }
-      if (hostAccess && !ipRange.trim()) {
-        setError('启用宿主机互通时必须填写不与 DHCP、网关和宿主机冲突的容器 IP 范围（CIDR）');
-        return;
-      }
-      if (ipRange.trim() && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(ipRange.trim())) {
-        setError('容器 IP 范围须为有效的 IPv4 CIDR，例如 10.10.10.192/27');
-        return;
+      if (ipMode === 'range') {
+        if (hostAccess && !ipRange.trim()) {
+          setError('固定范围模式下，启用宿主机互通必须填写容器 IP 范围（CIDR）');
+          return;
+        }
+        if (ipRange.trim() && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(ipRange.trim())) {
+          setError('容器 IP 范围须为有效的 IPv4 CIDR，例如 10.10.10.64/27');
+          return;
+        }
       }
     }
     setError('');
@@ -427,10 +439,14 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
       await onAction('network.create', {
         name: trimmed,
         driver,
+        mode: driver === 'macvlan' ? ipMode : undefined,
         parent: driver === 'macvlan' ? parent.trim() : undefined,
         subnet: subnet.trim() || undefined,
         gateway: gateway.trim() || undefined,
-        ipRange: driver === 'macvlan' ? ipRange.trim() || undefined : undefined,
+        ipRange:
+          driver === 'macvlan' && ipMode === 'range'
+            ? ipRange.trim() || undefined
+            : undefined,
         hostAccess: driver === 'macvlan' ? hostAccess : false,
       });
       setName('');
@@ -518,10 +534,27 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                           {n.parent || '—'}
                         </div>
                         {n.hostAccess ? (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
-                            互通已启用{n.shimName ? ` · ${n.shimName}` : ''}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+                              互通已启用{n.shimName ? ` · ${n.shimName}` : ''}
+                            </span>
+                            {n.mode === 'dynamic' && (
+                              <span
+                                title={
+                                  n.dynamicCidrs?.length
+                                    ? `活跃 /32 路由：${n.dynamicCidrs.join(', ')}`
+                                    : '动态 /32 模式：容器启动后自动添加 /32 互通路由'
+                                }
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)]"
+                              >
+                                动态 /32
+                                {n.dynamicCidrs?.length
+                                  ? ` · ${n.dynamicCidrs.length}`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
                             未启用宿主机互通
@@ -529,17 +562,33 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                         )}
                       </div>
                     ) : (
-                      <span className="text-[var(--fg-3)]">—</span>
+                      <span
+                        className="text-[var(--fg-3)]"
+                        title="仅 macvlan 网络显示父网卡与宿主机互通状态"
+                      >
+                        {n.driver === 'host'
+                          ? '宿主机网络'
+                          : n.driver === 'bridge'
+                            ? '仅 macvlan'
+                            : '—'}
+                      </span>
                     )}
                   </td>
                   <td className="py-3 px-3 font-mono-num text-xs text-[var(--fg-2)] whitespace-nowrap">
                     <div>{n.subnet || '—'}</div>
-                    {(n.ipRange || n.gateway) && (
+                    {isMacvlan && n.mode === 'dynamic' ? (
                       <div className="text-[11px] text-[var(--fg-3)]">
-                        {n.ipRange ? `池 ${n.ipRange}` : ''}
-                        {n.ipRange && n.gateway ? ' · ' : ''}
-                        {n.gateway ? `网关 ${n.gateway}` : ''}
+                        手动指定 IP（动态 /32）
+                        {n.gateway ? ` · 网关 ${n.gateway}` : ''}
                       </div>
+                    ) : (
+                      (n.ipRange || n.gateway) && (
+                        <div className="text-[11px] text-[var(--fg-3)]">
+                          {n.ipRange ? `池 ${n.ipRange}` : ''}
+                          {n.ipRange && n.gateway ? ' · ' : ''}
+                          {n.gateway ? `网关 ${n.gateway}` : ''}
+                        </div>
+                      )
                     )}
                   </td>
                   <td className="py-3 px-3 font-mono-num text-xs whitespace-nowrap">
@@ -704,20 +753,48 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                 </div>
 
                 <label className="block space-y-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">
-                    容器 IP 范围 CIDR{hostAccess ? '（必填）' : '（建议填写）'}
-                  </span>
-                  <input
-                    value={ipRange}
-                    onChange={(e) => setIpRange(e.target.value)}
-                    placeholder="10.10.10.192/27"
-                    className={`${fieldClass} h-9 font-mono-num`}
-                  />
-                  <span className="block text-[11px] text-[var(--fg-3)] leading-relaxed">
-                    请确保此范围与路由器 DHCP 地址池错开，且不包含网关和宿主机 IP
-                    {selectedParent?.ipv4 ? `（${selectedParent.ipv4}）` : ''}。
-                  </span>
+                  <span className="font-medium text-[var(--fg-2)]">IP 分配方式</span>
+                  <select
+                    aria-label="IP 分配方式"
+                    value={ipMode}
+                    onChange={(e) => {
+                      setError('');
+                      setIpMode(e.target.value as 'dynamic' | 'range');
+                    }}
+                    className={`${fieldClass} h-9`}
+                  >
+                    <option value="dynamic">逐容器手动指定 IP（动态 /32，推荐）</option>
+                    <option value="range">固定 IP 范围池（CIDR 自动分配）</option>
+                  </select>
                 </label>
+
+                {ipMode === 'dynamic' ? (
+                  <div className="p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 text-[11px] text-[var(--fg-2)] leading-relaxed">
+                    无需划分连续 IP 段。Docker 会锁定自动分配池（仅保留宿主机{' '}
+                    <code className="font-mono-num">
+                      {selectedParent?.ipv4 ? `${selectedParent.ipv4}/32` : '/32'}
+                    </code>
+                    ），防止忘记写 IP 时误撞局域网设备；每个容器手动指定{' '}
+                    <code className="font-mono-num">ipv4_address</code> 后，系统会实时为该容器维护精确的{' '}
+                    <code className="font-mono-num">/32</code> 路由、ARP 与防火墙规则，并在容器停止后自动回收。
+                  </div>
+                ) : (
+                  <label className="block space-y-1.5">
+                    <span className="font-medium text-[var(--fg-2)]">
+                      容器 IP 范围 CIDR{hostAccess ? '（必填）' : '（建议填写）'}
+                    </span>
+                    <input
+                      value={ipRange}
+                      onChange={(e) => setIpRange(e.target.value)}
+                      placeholder="10.10.10.64/27"
+                      className={`${fieldClass} h-9 font-mono-num`}
+                    />
+                    <span className="block text-[11px] text-[var(--fg-3)] leading-relaxed">
+                      请确保此范围与路由器 DHCP 地址池错开，且不包含网关和宿主机 IP
+                      {selectedParent?.ipv4 ? `（${selectedParent.ipv4}）` : ''}。
+                    </span>
+                  </label>
+                )}
 
                 <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 cursor-pointer">
                   <input
@@ -733,7 +810,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                     <span className="block text-[11px] text-[var(--fg-2)] leading-relaxed">
                       自动在宿主机创建{' '}
                       <code className="font-mono-num">{selectedParent?.shimName || 'shim-<iface>'}</code>{' '}
-                      并配置精确容器段路由、ARP 防冲突规则与防火墙放行（支持容器访问宿主机 HarborDesk / SMB / host 模式服务）。重启后自动恢复。
+                      并配置{ipMode === 'dynamic' ? '按容器动态 /32 ' : '精确容器段'}路由、ARP 防冲突规则与防火墙放行（支持容器访问宿主机 HarborDesk / SMB / host 模式服务）。重启后自动恢复。
                     </span>
                   </span>
                 </label>

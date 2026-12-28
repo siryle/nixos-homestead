@@ -48,15 +48,17 @@ func (s *Server) macvlanStatusMap(ctx context.Context) (map[string]stackpier.Mac
 	out := make(map[string]stackpier.MacvlanHostInfo, len(st.Entries))
 	for _, e := range st.Entries {
 		out[e.NetworkName] = stackpier.MacvlanHostInfo{
-			NetworkName: e.NetworkName,
-			Parent:      e.Parent,
-			ShimName:    e.ShimName,
-			Subnet:      e.Subnet,
-			Gateway:     e.Gateway,
-			IPRange:     e.IPRange,
-			RouteCIDR:   e.RouteCIDR,
-			HostIP:      e.HostIP,
-			HostAccess:  e.HostAccess,
+			NetworkName:  e.NetworkName,
+			Parent:       e.Parent,
+			ShimName:     e.ShimName,
+			Mode:         e.Mode,
+			Subnet:       e.Subnet,
+			Gateway:      e.Gateway,
+			IPRange:      e.IPRange,
+			RouteCIDR:    e.RouteCIDR,
+			DynamicCIDRs: e.DynamicCIDRs,
+			HostIP:       e.HostIP,
+			HostAccess:   e.HostAccess,
 		}
 	}
 	return out, nil
@@ -71,6 +73,7 @@ func (s *Server) macvlanSync(ctx context.Context, req stackpier.NetworkCreateReq
 	err := hm.helper.Call(ctx, "macvlan.sync", "harbordesk", syshelper.MacvlanSyncRequest{
 		NetworkName: req.Name,
 		Parent:      req.Parent,
+		Mode:        req.Mode,
 		Subnet:      req.Subnet,
 		Gateway:     req.Gateway,
 		IPRange:     req.IPRange,
@@ -80,15 +83,17 @@ func (s *Server) macvlanSync(ctx context.Context, req stackpier.NetworkCreateReq
 		return stackpier.MacvlanHostInfo{}, err
 	}
 	return stackpier.MacvlanHostInfo{
-		NetworkName: entry.NetworkName,
-		Parent:      entry.Parent,
-		ShimName:    entry.ShimName,
-		Subnet:      entry.Subnet,
-		Gateway:     entry.Gateway,
-		IPRange:     entry.IPRange,
-		RouteCIDR:   entry.RouteCIDR,
-		HostIP:      entry.HostIP,
-		HostAccess:  entry.HostAccess,
+		NetworkName:  entry.NetworkName,
+		Parent:       entry.Parent,
+		ShimName:     entry.ShimName,
+		Mode:         entry.Mode,
+		Subnet:       entry.Subnet,
+		Gateway:      entry.Gateway,
+		IPRange:      entry.IPRange,
+		RouteCIDR:    entry.RouteCIDR,
+		DynamicCIDRs: entry.DynamicCIDRs,
+		HostIP:       entry.HostIP,
+		HostAccess:   entry.HostAccess,
 	}, nil
 }
 

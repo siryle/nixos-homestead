@@ -566,6 +566,11 @@ func (a *App) routes() {
 					if info, ok := mvMap[s.Networks[i].Name]; ok {
 						s.Networks[i].HostAccess = info.HostAccess
 						s.Networks[i].ShimName = info.ShimName
+						s.Networks[i].Mode = info.Mode
+						s.Networks[i].DynamicCIDRs = info.DynamicCIDRs
+						if info.Mode == "dynamic" {
+							s.Networks[i].IPRange = ""
+						}
 						if s.Networks[i].Parent == "" {
 							s.Networks[i].Parent = info.Parent
 						}

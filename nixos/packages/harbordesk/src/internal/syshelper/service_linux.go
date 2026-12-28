@@ -48,8 +48,10 @@ type Service struct {
 	rbMu          sync.Mutex
 	rollbackTimer *time.Timer
 	rollbackState NetRollbackState
-	mediaAttempts map[string]int // disk instance -> automatic attempts or manually stopped
-	disksCacheMu  sync.Mutex
+	mediaAttempts   map[string]int // disk instance -> automatic attempts or manually stopped
+	mvDynamicRoutes map[string][]string
+	mvAppliedRoutes map[string][]string
+	disksCacheMu    sync.Mutex
 	disksCacheAt  time.Time
 	disksCacheVal DiskOverview
 }
@@ -138,6 +140,7 @@ func (s *Service) Serve(ctx context.Context) error {
 
 	go s.recoverPendingRollback(ctx)
 	go s.syncMacvlanOnStart(ctx)
+	go s.watchDockerMacvlanEvents(ctx)
 	go s.restoreSleep(ctx)
 	sem := make(chan struct{}, maxConcurrentConns)
 	log.Printf("[syshelper] listening on %s (state=%s)", s.cfg.SocketPath, s.cfg.StateDir)

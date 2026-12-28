@@ -83,40 +83,45 @@ type Image struct {
 }
 
 type Network struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Driver     string `json:"driver"`
-	Scope      string `json:"scope"`
-	Subnet     string `json:"subnet"`
-	Gateway    string `json:"gateway,omitempty"`
-	IPRange    string `json:"ipRange,omitempty"`
-	Parent     string `json:"parent,omitempty"`
-	HostAccess bool   `json:"hostAccess,omitempty"`
-	ShimName   string `json:"shimName,omitempty"`
-	Containers int    `json:"containers"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Driver       string   `json:"driver"`
+	Scope        string   `json:"scope"`
+	Subnet       string   `json:"subnet"`
+	Gateway      string   `json:"gateway,omitempty"`
+	IPRange      string   `json:"ipRange,omitempty"`
+	Mode         string   `json:"mode,omitempty"` // "range" | "dynamic"
+	DynamicCIDRs []string `json:"dynamicCidrs,omitempty"`
+	Parent       string   `json:"parent,omitempty"`
+	HostAccess   bool     `json:"hostAccess,omitempty"`
+	ShimName     string   `json:"shimName,omitempty"`
+	Containers   int      `json:"containers"`
 }
 
 type NetworkCreateRequest struct {
-	Name       string `json:"name"`
-	Driver     string `json:"driver,omitempty"` // "" | "bridge" | "macvlan"
-	Parent     string `json:"parent,omitempty"`
-	Subnet     string `json:"subnet,omitempty"`
-	Gateway    string `json:"gateway,omitempty"`
-	IPRange    string `json:"ipRange,omitempty"`
-	HostAccess bool   `json:"hostAccess,omitempty"`
+	Name       string            `json:"name"`
+	Driver     string            `json:"driver,omitempty"` // "" | "bridge" | "macvlan"
+	Mode       string            `json:"mode,omitempty"`   // "range" | "dynamic"
+	Parent     string            `json:"parent,omitempty"`
+	Subnet     string            `json:"subnet,omitempty"`
+	Gateway    string            `json:"gateway,omitempty"`
+	IPRange    string            `json:"ipRange,omitempty"`
+	HostAccess bool              `json:"hostAccess,omitempty"`
 	AuxAddress map[string]string `json:"-"`
 }
 
 type MacvlanHostInfo struct {
-	NetworkName string `json:"networkName"`
-	Parent      string `json:"parent"`
-	ShimName    string `json:"shimName"`
-	Subnet      string `json:"subnet"`
-	Gateway     string `json:"gateway,omitempty"`
-	IPRange     string `json:"ipRange,omitempty"`
-	RouteCIDR   string `json:"routeCidr"`
-	HostIP      string `json:"hostIp"`
-	HostAccess  bool   `json:"hostAccess"`
+	NetworkName  string   `json:"networkName"`
+	Parent       string   `json:"parent"`
+	ShimName     string   `json:"shimName"`
+	Mode         string   `json:"mode,omitempty"`
+	Subnet       string   `json:"subnet"`
+	Gateway      string   `json:"gateway,omitempty"`
+	IPRange      string   `json:"ipRange,omitempty"`
+	RouteCIDR    string   `json:"routeCidr,omitempty"`
+	DynamicCIDRs []string `json:"dynamicCidrs,omitempty"`
+	HostIP       string   `json:"hostIp"`
+	HostAccess   bool     `json:"hostAccess"`
 }
 
 type MacvlanParentInfo struct {

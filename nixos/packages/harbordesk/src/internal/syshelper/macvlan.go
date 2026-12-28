@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -63,52 +65,83 @@ func lastAddrInPrefix(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(val >> 24), byte(val >> 16), byte(val >> 8), byte(val)})
 }
 
-// ValidateMacvlanParams verifies macvlan subnet, gateway, ip-range, and host IPs,
-// returning the exact IPv4 CIDR to route via the host-access shim interface.
+type NeighborEntry struct {
+	IP    string
+	MAC   string
+	State string
+}
+
+// NormalizeMacvlanMode resolves the effective macvlan host-access mode.
+// Empty mode defaults to "range" when ipRange is non-empty and "dynamic" otherwise.
+func NormalizeMacvlanMode(mode, ipRange string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case MacvlanModeDynamic:
+		return MacvlanModeDynamic
+	case MacvlanModeRange:
+		return MacvlanModeRange
+	}
+	if strings.TrimSpace(ipRange) == "" {
+		return MacvlanModeDynamic
+	}
+	return MacvlanModeRange
+}
+
+// ValidateMacvlanParams verifies range-mode macvlan subnet, gateway, ip-range, and host IPs.
 func ValidateMacvlanParams(parent, subnet, gateway, ipRange string, hostIPs []string) (string, error) {
+	_, routeCIDR, err := ValidateMacvlanParamsWithMode(MacvlanModeRange, parent, subnet, gateway, ipRange, hostIPs)
+	return routeCIDR, err
+}
+
+// ValidateMacvlanParamsWithMode validates both "range" and "dynamic" macvlan host-access configs.
+// In "dynamic" mode, routeCIDR is empty because exact /32 routes are tracked per running container.
+func ValidateMacvlanParamsWithMode(mode, parent, subnet, gateway, ipRange string, hostIPs []string) (string, string, error) {
 	if err := ValidateInterfaceName(parent); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if IsManagedMacvlanShim(parent) || parent == "lo" || parent == "docker0" || strings.HasPrefix(parent, "br-") || strings.HasPrefix(parent, "veth") {
-		return "", fmt.Errorf("父网卡 %q 不能用于创建 macvlan 网络", parent)
+		return "", "", fmt.Errorf("父网卡 %q 不能用于创建 macvlan 网络", parent)
 	}
 	sub, err := ParseIPv4PrefixStrict(subnet)
 	if err != nil {
-		return "", fmt.Errorf("子网%w", err)
+		return "", "", fmt.Errorf("子网%w", err)
 	}
 	if sub.Bits() < 8 || sub.Bits() > 30 {
-		return "", fmt.Errorf("子网掩码长度须在 /8 到 /30 之间")
+		return "", "", fmt.Errorf("子网掩码长度须在 /8 到 /30 之间")
 	}
 	if strings.TrimSpace(gateway) != "" {
 		gw, err := netip.ParseAddr(strings.TrimSpace(gateway))
 		if err != nil || !gw.Is4() {
-			return "", fmt.Errorf("网关地址 %q 不是有效的 IPv4 地址", gateway)
+			return "", "", fmt.Errorf("网关地址 %q 不是有效的 IPv4 地址", gateway)
 		}
 		if !sub.Contains(gw) {
-			return "", fmt.Errorf("网关 %s 不在子网 %s 内", gw, sub)
+			return "", "", fmt.Errorf("网关 %s 不在子网 %s 内", gw, sub)
 		}
+	}
+	normMode := NormalizeMacvlanMode(mode, ipRange)
+	if normMode == MacvlanModeDynamic {
+		return MacvlanModeDynamic, "", nil
 	}
 	rawRange := strings.TrimSpace(ipRange)
 	if rawRange == "" {
-		return "", fmt.Errorf("启用宿主机互通时必须指定不与 DHCP、网关和宿主机冲突的容器 IP 范围（ipRange CIDR）")
+		return "", "", fmt.Errorf("固定范围模式必须指定不与 DHCP、网关和宿主机冲突的容器 IP 范围（ipRange CIDR）")
 	}
 	rng, err := ParseIPv4PrefixStrict(rawRange)
 	if err != nil {
-		return "", fmt.Errorf("容器 IP 范围%w", err)
+		return "", "", fmt.Errorf("容器 IP 范围%w", err)
 	}
 	if rng == sub {
-		return "", fmt.Errorf("启用宿主机互通时，容器 IP 范围不能等于整个宿主机子网 %s（否则会劫持局域网与网关流量）", sub)
+		return "", "", fmt.Errorf("启用宿主机互通时，容器 IP 范围不能等于整个宿主机子网 %s（否则会劫持局域网与网关流量）", sub)
 	}
 	if !PrefixContainsPrefix(sub, rng) {
-		return "", fmt.Errorf("容器 IP 范围 %s 必须完全位于子网 %s 内", rng, sub)
+		return "", "", fmt.Errorf("容器 IP 范围 %s 必须完全位于子网 %s 内", rng, sub)
 	}
 	if rng.Bits() > 31 {
-		return "", fmt.Errorf("容器 IP 范围掩码不能大于 /31")
+		return "", "", fmt.Errorf("容器 IP 范围掩码不能大于 /31")
 	}
 	if strings.TrimSpace(gateway) != "" {
 		gw, _ := netip.ParseAddr(strings.TrimSpace(gateway))
 		if rng.Contains(gw) {
-			return "", fmt.Errorf("容器 IP 范围 %s 不能包含网关 %s（否则会劫持宿主机访问网关的流量）", rng, gw)
+			return "", "", fmt.Errorf("容器 IP 范围 %s 不能包含网关 %s（否则会劫持宿主机访问网关的流量）", rng, gw)
 		}
 	}
 	for _, rawHost := range hostIPs {
@@ -125,14 +158,77 @@ func ValidateMacvlanParams(parent, subnet, gateway, ipRange string, hostIPs []st
 			}
 		}
 		if addr.Is4() && rng.Contains(addr) {
-			return "", fmt.Errorf("容器 IP 范围 %s 不能包含宿主机 IP %s", rng, addr)
+			return "", "", fmt.Errorf("容器 IP 范围 %s 不能包含宿主机 IP %s", rng, addr)
 		}
 	}
-	return rng.String(), nil
+	return MacvlanModeRange, rng.String(), nil
 }
 
-// ValidateMacvlanNoOverlap ensures candidate does not overlap any existing host-access route CIDR.
+// ValidateDynamicContainerIP checks whether a container's IPv4 address on a dynamic
+// macvlan network is safe to route via the host-access shim as a /32 route.
+func ValidateDynamicContainerIP(ipRaw, containerMAC, subnet, gateway string, hostIPs []string, neighs []NeighborEntry) (string, error) {
+	ipStr := strings.TrimSpace(ipRaw)
+	if idx := strings.IndexByte(ipStr, '/'); idx >= 0 {
+		ipStr = ipStr[:idx]
+	}
+	ip, err := netip.ParseAddr(ipStr)
+	if err != nil || !ip.Is4() {
+		return "", fmt.Errorf("容器 IP %q 无效", ipRaw)
+	}
+	sub, err := ParseIPv4PrefixStrict(subnet)
+	if err != nil {
+		return "", err
+	}
+	if !sub.Contains(ip) {
+		return "", fmt.Errorf("容器 IP %s 不在子网 %s 内", ip, sub)
+	}
+	if ip == sub.Addr() || ip == lastAddrInPrefix(sub) {
+		return "", fmt.Errorf("容器 IP %s 为网络或广播地址，拒绝写入 shim 路由", ip)
+	}
+	if strings.TrimSpace(gateway) != "" {
+		if gw, err := netip.ParseAddr(strings.TrimSpace(gateway)); err == nil && gw.Is4() && ip == gw {
+			return "", fmt.Errorf("容器 IP %s 与网关冲突，拒绝写入 shim 路由", ip)
+		}
+	}
+	for _, rawHost := range hostIPs {
+		h := strings.TrimSpace(rawHost)
+		if h == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(h)
+		if err != nil {
+			if p, perr := netip.ParsePrefix(h); perr == nil {
+				addr = p.Addr()
+			} else {
+				continue
+			}
+		}
+		if addr.Is4() && ip == addr {
+			return "", fmt.Errorf("容器 IP %s 与宿主机 IP 冲突，拒绝写入 shim 路由", ip)
+		}
+	}
+	ctMAC := strings.ToLower(strings.TrimSpace(containerMAC))
+	for _, n := range neighs {
+		if strings.TrimSpace(n.IP) != ip.String() {
+			continue
+		}
+		nMAC := strings.ToLower(strings.TrimSpace(n.MAC))
+		st := strings.ToUpper(strings.TrimSpace(n.State))
+		if nMAC == "" || st == "FAILED" || st == "INCOMPLETE" || st == "NONE" {
+			continue
+		}
+		if ctMAC != "" && nMAC != ctMAC {
+			return "", fmt.Errorf("容器 IP %s 与父网卡已有物理邻居 MAC %s 冲突（容器 MAC %s），拒绝写入 shim 路由", ip, nMAC, ctMAC)
+		}
+	}
+	return ip.String() + "/32", nil
+}
+
+// ValidateMacvlanNoOverlap ensures candidate does not overlap any existing host-access range CIDR.
 func ValidateMacvlanNoOverlap(candidate MacvlanEntry, existing []MacvlanEntry) error {
+	if NormalizeMacvlanMode(candidate.Mode, candidate.RouteCIDR) == MacvlanModeDynamic {
+		return nil
+	}
 	candPfx, err := ParseIPv4PrefixStrict(candidate.RouteCIDR)
 	if err != nil {
 		return err
@@ -141,7 +237,7 @@ func ValidateMacvlanNoOverlap(candidate MacvlanEntry, existing []MacvlanEntry) e
 		if item.NetworkName == candidate.NetworkName {
 			continue
 		}
-		if !item.HostAccess || strings.TrimSpace(item.RouteCIDR) == "" {
+		if !item.HostAccess || NormalizeMacvlanMode(item.Mode, item.RouteCIDR) == MacvlanModeDynamic || strings.TrimSpace(item.RouteCIDR) == "" {
 			continue
 		}
 		otherPfx, err := ParseIPv4PrefixStrict(item.RouteCIDR)
@@ -153,6 +249,62 @@ func ValidateMacvlanNoOverlap(candidate MacvlanEntry, existing []MacvlanEntry) e
 		}
 	}
 	return nil
+}
+
+// ResolveEffectiveMacvlanRoutes maps each active shim interface to its sorted unique CIDRs.
+// A shim with a hostAccess entry is always present in the map even if it currently has 0 routes.
+func ResolveEffectiveMacvlanRoutes(entries []MacvlanEntry, dynamicByNet map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for _, e := range entries {
+		if !e.HostAccess || !IsManagedMacvlanShim(e.ShimName) {
+			continue
+		}
+		if _, exists := out[e.ShimName]; !exists {
+			out[e.ShimName] = []string{}
+		}
+		mode := NormalizeMacvlanMode(e.Mode, e.RouteCIDR)
+		var cidrs []string
+		if mode == MacvlanModeDynamic {
+			cidrs = dynamicByNet[e.NetworkName]
+		} else if strings.TrimSpace(e.RouteCIDR) != "" {
+			cidrs = []string{strings.TrimSpace(e.RouteCIDR)}
+		}
+		for _, c := range cidrs {
+			pfx, err := ParseIPv4PrefixStrict(c)
+			if err != nil {
+				continue
+			}
+			norm := pfx.String()
+			if !slices.Contains(out[e.ShimName], norm) {
+				out[e.ShimName] = append(out[e.ShimName], norm)
+			}
+		}
+	}
+	for shim := range out {
+		sort.Strings(out[shim])
+	}
+	return out
+}
+
+func FormatMacvlanRoutesMap(routesByShim map[string][]string) string {
+	shims := make([]string, 0, len(routesByShim))
+	for shim := range routesByShim {
+		if IsManagedMacvlanShim(shim) {
+			shims = append(shims, shim)
+		}
+	}
+	sort.Strings(shims)
+	var b strings.Builder
+	for _, shim := range shims {
+		cidrs := append([]string(nil), routesByShim[shim]...)
+		sort.Strings(cidrs)
+		for _, cidr := range cidrs {
+			if pfx, err := ParseIPv4PrefixStrict(cidr); err == nil {
+				fmt.Fprintf(&b, "%s %s\n", shim, pfx.String())
+			}
+		}
+	}
+	return b.String()
 }
 
 // SuggestMacvlanIPRange picks a safe, non-overlapping IPv4 CIDR block inside subnet

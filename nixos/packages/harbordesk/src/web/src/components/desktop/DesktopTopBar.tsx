@@ -4,7 +4,6 @@ import {
   FolderInput,
   LogOut,
   Monitor,
-  PanelRight,
   Search,
   Settings,
   X,
@@ -27,7 +26,6 @@ import type { DesktopWinState } from './DesktopWindow';
 interface DesktopTopBarProps {
   menuOpen: boolean;
   isDemo: boolean;
-  widgetOpen: boolean;
   activeTaskCount: number;
   tasks: WorkspaceTask[];
   windows: DesktopWinState[];
@@ -43,7 +41,6 @@ interface DesktopTopBarProps {
   onOpenTasks: () => void;
   onInspectTask?: (taskId: string) => void;
   onOpenSettings: () => void;
-  onToggleWidget: () => void;
   onOpenSearch: () => void;
   onLogout: () => void;
   onToast?: (msg: string) => void;
@@ -66,7 +63,6 @@ const TASK_STATUS_LABEL: Record<string, string> = {
 export function DesktopTopBar({
   menuOpen,
   isDemo,
-  widgetOpen,
   activeTaskCount,
   tasks,
   windows,
@@ -82,7 +78,6 @@ export function DesktopTopBar({
   onOpenTasks,
   onInspectTask,
   onOpenSettings,
-  onToggleWidget,
   onOpenSearch,
   onLogout,
   onToast,
@@ -495,16 +490,6 @@ export function DesktopTopBar({
               <Search className="w-[14px] h-[14px]" strokeWidth={1.75} />
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={onToggleWidget}
-            aria-label="切换系统状态挂件"
-            title="系统状态挂件"
-            className={`hd-os-tb-btn hidden md:inline-flex ${widgetOpen ? 'is-active' : ''}`}
-          >
-            <PanelRight className="w-[14px] h-[14px]" strokeWidth={1.7} />
-          </button>
 
           <button
             type="button"

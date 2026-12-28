@@ -311,6 +311,13 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         subnet: String(n.subnet ?? '—'),
         gateway: n.gateway ? String(n.gateway) : undefined,
         ipRange: n.ipRange ? String(n.ipRange) : undefined,
+        mode:
+          n.mode === 'dynamic' || n.mode === 'range'
+            ? n.mode
+            : undefined,
+        dynamicCidrs: Array.isArray(n.dynamicCidrs)
+          ? n.dynamicCidrs.map((x) => String(x))
+          : undefined,
         parent: n.parent ? String(n.parent) : undefined,
         hostAccess: Boolean(n.hostAccess),
         shimName: n.shimName ? String(n.shimName) : undefined,
@@ -706,6 +713,7 @@ export async function runLiveAction(
         body: JSON.stringify({
           name: String(payload.name ?? ''),
           driver: payload.driver ? String(payload.driver) : 'bridge',
+          mode: payload.mode ? String(payload.mode) : undefined,
           parent: payload.parent ? String(payload.parent) : undefined,
           subnet: payload.subnet ? String(payload.subnet) : undefined,
           gateway: payload.gateway ? String(payload.gateway) : undefined,

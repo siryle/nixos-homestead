@@ -101,3 +101,65 @@ func TestBackupBundleIncludesMacvlanState(t *testing.T) {
 		t.Fatalf("expected %s to be allowed in backup bundle", MacvlanStateRel)
 	}
 }
+
+func TestDynamicMacvlanModeValidationAndGuards(t *testing.T) {
+	mode, routeCIDR, err := ValidateMacvlanParamsWithMode(MacvlanModeDynamic, "eno1", "10.10.10.0/24", "10.10.10.254", "", []string{"10.10.10.10"})
+	if err != nil {
+		t.Fatalf("expected dynamic mode valid without ipRange, got %v", err)
+	}
+	if mode != MacvlanModeDynamic || routeCIDR != "" {
+		t.Fatalf("expected mode=dynamic routeCIDR='', got mode=%q routeCIDR=%q", mode, routeCIDR)
+	}
+	if got := NormalizeMacvlanMode("", ""); got != MacvlanModeDynamic {
+		t.Fatalf("expected empty mode+range to default to dynamic, got %q", got)
+	}
+
+	// Valid container IP (matching neighbor MAC allowed)
+	cidr, err := ValidateDynamicContainerIP("10.10.10.65/24", "a2:d8:62:28:82:5b", "10.10.10.0/24", "10.10.10.254", []string{"10.10.10.10"}, []NeighborEntry{
+		{IP: "10.10.10.65", MAC: "A2:D8:62:28:82:5B", State: "REACHABLE"},
+	})
+	if err != nil || cidr != "10.10.10.65/32" {
+		t.Fatalf("expected 10.10.10.65/32, got %q err=%v", cidr, err)
+	}
+
+	// Reject host, gateway, network, broadcast, outside subnet, and conflicting physical neighbor
+	badCases := []struct {
+		name, ip, mac string
+		neighs        []NeighborEntry
+	}{
+		{"host ip", "10.10.10.10/24", "a2:d8:62:28:82:5b", nil},
+		{"gateway ip", "10.10.10.254/24", "a2:d8:62:28:82:5b", nil},
+		{"network addr", "10.10.10.0/24", "a2:d8:62:28:82:5b", nil},
+		{"broadcast addr", "10.10.10.255/24", "a2:d8:62:28:82:5b", nil},
+		{"outside subnet", "10.10.20.65/24", "a2:d8:62:28:82:5b", nil},
+		{"physical neighbor conflict", "10.10.10.65/24", "a2:d8:62:28:82:5b", []NeighborEntry{
+			{IP: "10.10.10.65", MAC: "24:9e:7d:1e:14:82", State: "REACHABLE"},
+		}},
+	}
+	for _, tc := range badCases {
+		if _, err := ValidateDynamicContainerIP(tc.ip, tc.mac, "10.10.10.0/24", "10.10.10.254", []string{"10.10.10.10"}, tc.neighs); err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+		}
+	}
+
+	// Failed neighbor entry must not block container IP
+	if _, err := ValidateDynamicContainerIP("10.10.10.66/24", "a2:d8:62:28:82:5c", "10.10.10.0/24", "10.10.10.254", []string{"10.10.10.10"}, []NeighborEntry{
+		{IP: "10.10.10.66", MAC: "24:9e:7d:1e:14:82", State: "FAILED"},
+	}); err != nil {
+		t.Fatalf("FAILED neighbor should not block IP: %v", err)
+	}
+
+	// ResolveEffectiveMacvlanRoutes keeps shim entry even with 0 active dynamic containers
+	entries := []MacvlanEntry{
+		{NetworkName: "dyn", ShimName: "shim-eno1", Mode: MacvlanModeDynamic, HostAccess: true},
+	}
+	emptyMap := ResolveEffectiveMacvlanRoutes(entries, nil)
+	if _, ok := emptyMap["shim-eno1"]; !ok || len(emptyMap["shim-eno1"]) != 0 {
+		t.Fatalf("expected shim-eno1 kept with empty slice, got %+v", emptyMap)
+	}
+	activeMap := ResolveEffectiveMacvlanRoutes(entries, map[string][]string{"dyn": {"10.10.10.88/32", "10.10.10.20/32"}})
+	want := "shim-eno1 10.10.10.20/32\nshim-eno1 10.10.10.88/32\n"
+	if got := FormatMacvlanRoutesMap(activeMap); got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}

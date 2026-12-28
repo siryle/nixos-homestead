@@ -151,6 +151,8 @@ export interface DemoNetwork {
   subnet: string;
   gateway?: string;
   ipRange?: string;
+  mode?: 'range' | 'dynamic';
+  dynamicCidrs?: string[];
   parent?: string;
   hostAccess?: boolean;
   shimName?: string;

@@ -28,7 +28,6 @@ import type { CommandItem } from './components/FileSearchModal';
 import type { WorkspaceTask } from './components/TaskCenter';
 import {
   DESKTOP_PINS_KEY,
-  WIDGET_KEY,
   getWallpaperPreset,
   loadDesktopPins,
   loadLayoutMode,
@@ -125,16 +124,6 @@ function defaultDesktopPins(): PageId[] {
   return visibleAppsFor(true, false)
     .filter((a) => a.desktop)
     .map((a) => a.id);
-}
-
-function loadWidgetOpen(): boolean {
-  try {
-    const saved = window.localStorage.getItem(WIDGET_KEY);
-    if (saved === '0' || saved === 'false') return false;
-    return true; // Default expanded
-  } catch {
-    return true;
-  }
 }
 
 function defaultCascadeRect(index: number) {
@@ -405,7 +394,6 @@ export default function App() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(loadLayoutMode);
   const [classicPage, setClassicPage] = useState<PageId>('files');
   const [classicTermMounted, setClassicTermMounted] = useState(false);
-  const [widgetOpen, setWidgetOpen] = useState<boolean>(loadWidgetOpen);
   const [wallpaper, setWallpaper] = useState<WallpaperId>(loadWallpaper);
   const [theme, setTheme] = useState<ThemeMode>(loadThemeMode);
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -474,14 +462,6 @@ export default function App() {
       window.removeEventListener('keydown', onKey);
     };
   }, [ctxMenu]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(WIDGET_KEY, widgetOpen ? '1' : '0');
-    } catch {
-      /* Storage may be blocked */
-    }
-  }, [widgetOpen]);
 
   useEffect(() => {
     const onAvatar = (event: Event) => {
@@ -642,7 +622,6 @@ export default function App() {
 
   const resetDesktopLayout = useCallback(() => {
     setDesktopPins(defaultDesktopPins());
-    setWidgetOpen(true);
     setCtxMenu(null);
   }, []);
 
@@ -762,7 +741,7 @@ export default function App() {
       ? classicPage === 'stacks'
       : openWindows.some((w) => w.id === 'stacks' && !w.minimized);
   const showDesktopWidget =
-    layoutMode === 'desktop' && widgetOpen && isDesktopViewport;
+    layoutMode === 'desktop' && isDesktopViewport;
 
   // Fetch hardware info whenever admin opens Settings OR while the visible desktop System Widget is expanded
   useEffect(() => {
@@ -1449,7 +1428,6 @@ export default function App() {
       <DesktopTopBar
         menuOpen={menuOpen}
         isDemo={isDemo}
-        widgetOpen={widgetOpen}
         activeTaskCount={activeTaskCount}
         tasks={tasks}
         windows={openWindows}
@@ -1465,7 +1443,6 @@ export default function App() {
         onOpenTasks={() => openApp('tasks')}
         onInspectTask={(taskId) => setActiveModalTaskId(taskId)}
         onOpenSettings={() => openApp('settings')}
-        onToggleWidget={() => setWidgetOpen((v) => !v)}
         onOpenSearch={() => setSearchOpen(true)}
         onLogout={() => void handleLogout()}
         onToast={showToast}
@@ -1544,7 +1521,7 @@ export default function App() {
       {/* Right-Side Unified Frosted System Status Widget (desktop viewport only) */}
       {isDesktopViewport && (
         <SystemWidget
-          visible={widgetOpen}
+          visible
           live={!isDemo}
           isAdmin={isAdmin}
           status={status}

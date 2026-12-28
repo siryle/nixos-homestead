@@ -567,32 +567,22 @@ func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error 
 		gwAddr = a
 		req.Gateway = a.String()
 	}
+	rawMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if rawMode != "" && rawMode != "range" && rawMode != "dynamic" {
+		return bad("不支持的 macvlan 地址模式（仅支持 range 或 dynamic）")
+	}
 	rawRange := strings.TrimSpace(req.IPRange)
-	if req.HostAccess && rawRange == "" {
-		return bad("启用宿主机互通时必须指定容器 IP 范围（CIDR），且不能包含网关和宿主机 IP")
+	if rawMode == "" {
+		if req.HostAccess && rawRange == "" {
+			rawMode = "dynamic"
+		} else if rawRange != "" {
+			rawMode = "range"
+		} else {
+			rawMode = "dynamic"
+		}
 	}
-	if rawRange != "" {
-		rng, err := netip.ParsePrefix(rawRange)
-		if err != nil || !rng.Addr().Is4() || rng.Bits() > 31 {
-			return bad("容器 IP 范围须为有效的 IPv4 CIDR（例如 10.10.10.192/27）")
-		}
-		rng = rng.Masked()
-		if !sub.Contains(rng.Addr()) || sub.Bits() > rng.Bits() {
-			return bad("容器 IP 范围必须完全位于子网内")
-		}
-		if req.HostAccess && rng == sub {
-			return bad("启用宿主机互通时，容器 IP 范围不能等于整个子网")
-		}
-		if gwAddr.IsValid() && rng.Contains(gwAddr) {
-			return bad("容器 IP 范围不能包含网关地址 " + gwAddr.String())
-		}
-		if hostIP != "" {
-			if ha, err := netip.ParseAddr(hostIP); err == nil && ha.Is4() && rng.Contains(ha) {
-				return bad("容器 IP 范围不能包含宿主机 IP " + ha.String())
-			}
-		}
-		req.IPRange = rng.String()
-	}
+	req.Mode = rawMode
+
 	aux := map[string]string{}
 	// Docker IPAM already reserves req.Gateway; adding it to AuxAddress fails with "Address already in use".
 	if hostIP != "" {
@@ -600,6 +590,44 @@ func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error 
 			aux["host"] = ha.String()
 		}
 	}
+
+	if rawMode == "dynamic" {
+		// Block accidental auto-allocation by pinning Docker's IPAM pool to a single reserved /32,
+		// while allowing explicit --ip / ipv4_address anywhere in the subnet.
+		if _, hasHostAux := aux["host"]; hasHostAux {
+			req.IPRange = aux["host"] + "/32"
+		} else if gwAddr.IsValid() {
+			req.IPRange = gwAddr.String() + "/32"
+		} else {
+			req.IPRange = ""
+		}
+		req.AuxAddress = aux
+		return nil
+	}
+
+	if rawRange == "" {
+		return bad("固定范围模式必须指定容器 IP 范围（CIDR），且不能包含网关和宿主机 IP")
+	}
+	rng, err := netip.ParsePrefix(rawRange)
+	if err != nil || !rng.Addr().Is4() || rng.Bits() > 31 {
+		return bad("容器 IP 范围须为有效的 IPv4 CIDR（例如 10.10.10.64/27）")
+	}
+	rng = rng.Masked()
+	if !sub.Contains(rng.Addr()) || sub.Bits() > rng.Bits() {
+		return bad("容器 IP 范围必须完全位于子网内")
+	}
+	if req.HostAccess && rng == sub {
+		return bad("启用宿主机互通时，容器 IP 范围不能等于整个子网")
+	}
+	if gwAddr.IsValid() && rng.Contains(gwAddr) {
+		return bad("容器 IP 范围不能包含网关地址 " + gwAddr.String())
+	}
+	if hostIP != "" {
+		if ha, err := netip.ParseAddr(hostIP); err == nil && ha.Is4() && rng.Contains(ha) {
+			return bad("容器 IP 范围不能包含宿主机 IP " + ha.String())
+		}
+	}
+	req.IPRange = rng.String()
 	req.AuxAddress = aux
 	return nil
 }
@@ -634,6 +662,7 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 	var input struct {
 		Name       string `json:"name"`
 		Driver     string `json:"driver"`
+		Mode       string `json:"mode"`
 		Parent     string `json:"parent"`
 		Subnet     string `json:"subnet"`
 		Gateway    string `json:"gateway"`
@@ -649,6 +678,7 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 	req := NetworkCreateRequest{
 		Name:       input.Name,
 		Driver:     strings.ToLower(strings.TrimSpace(input.Driver)),
+		Mode:       strings.ToLower(strings.TrimSpace(input.Mode)),
 		Parent:     strings.TrimSpace(input.Parent),
 		Subnet:     strings.TrimSpace(input.Subnet),
 		Gateway:    strings.TrimSpace(input.Gateway),
@@ -709,7 +739,11 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 	t, err := a.submitKeyedTask("resource:"+kind+":"+input.Name, "创建"+label+" · "+input.Name, func(ctx context.Context, out func(string)) error {
 		if !a.opts.Demo {
 			if kind == "network" && req.Driver == "macvlan" {
-				out(fmt.Sprintf("创建 macvlan 网络 %s（父网卡 %s，子网 %s，IP 范围 %s）…\n", req.Name, req.Parent, req.Subnet, req.IPRange))
+				if req.Mode == "dynamic" {
+					out(fmt.Sprintf("创建 macvlan 网络 %s（动态 /32 手动 IP 模式，父网卡 %s，子网 %s，已锁定禁止自动分配）…\n", req.Name, req.Parent, req.Subnet))
+				} else {
+					out(fmt.Sprintf("创建 macvlan 网络 %s（父网卡 %s，子网 %s，IP 范围 %s）…\n", req.Name, req.Parent, req.Subnet, req.IPRange))
+				}
 			}
 			if a.engine.api != nil {
 				if err := a.engine.api.createNetwork(ctx, req, kind); err != nil {
@@ -745,7 +779,11 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 					}
 					return err
 				}
-				out(fmt.Sprintf("已启用宿主机互通：%s（路由 %s，宿主 IP %s）。\n", info.ShimName, info.RouteCIDR, info.HostIP))
+				if info.Mode == "dynamic" {
+					out(fmt.Sprintf("已启用动态 /32 宿主机互通：%s（宿主 IP %s，后续将按容器手动 IP 自动同步 /32 路由）。\n", info.ShimName, info.HostIP))
+				} else {
+					out(fmt.Sprintf("已启用宿主机互通：%s（路由 %s，宿主 IP %s）。\n", info.ShimName, info.RouteCIDR, info.HostIP))
+				}
 			}
 			return nil
 		}
@@ -759,7 +797,10 @@ func (a *App) createResource(_ http.ResponseWriter, r *http.Request) (any, error
 			if req.Driver == "macvlan" {
 				netItem.Subnet = req.Subnet
 				netItem.Gateway = req.Gateway
-				netItem.IPRange = req.IPRange
+				netItem.Mode = req.Mode
+				if req.Mode == "range" {
+					netItem.IPRange = req.IPRange
+				}
 				netItem.Parent = req.Parent
 				netItem.HostAccess = req.HostAccess
 				if req.HostAccess {

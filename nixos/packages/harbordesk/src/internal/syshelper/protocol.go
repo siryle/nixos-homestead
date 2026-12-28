@@ -255,17 +255,24 @@ type NetDiagResult struct {
 
 // ---- Docker Macvlan Host-Access ----
 
+const (
+	MacvlanModeRange   = "range"
+	MacvlanModeDynamic = "dynamic"
+)
+
 type MacvlanEntry struct {
-	NetworkName string `json:"networkName"`
-	Parent      string `json:"parent"`
-	ShimName    string `json:"shimName"`
-	Subnet      string `json:"subnet"`
-	Gateway     string `json:"gateway,omitempty"`
-	IPRange     string `json:"ipRange,omitempty"`
-	RouteCIDR   string `json:"routeCidr"`
-	HostIP      string `json:"hostIp"`
-	HostAccess  bool   `json:"hostAccess"`
-	CreatedAt   string `json:"createdAt"`
+	NetworkName  string   `json:"networkName"`
+	Parent       string   `json:"parent"`
+	ShimName     string   `json:"shimName"`
+	Mode         string   `json:"mode,omitempty"` // "range" | "dynamic"
+	Subnet       string   `json:"subnet"`
+	Gateway      string   `json:"gateway,omitempty"`
+	IPRange      string   `json:"ipRange,omitempty"`
+	RouteCIDR    string   `json:"routeCidr,omitempty"`
+	DynamicCIDRs []string `json:"dynamicCidrs,omitempty"`
+	HostIP       string   `json:"hostIp"`
+	HostAccess   bool     `json:"hostAccess"`
+	CreatedAt    string   `json:"createdAt"`
 }
 
 type MacvlanState struct {
@@ -290,6 +297,7 @@ type MacvlanParent struct {
 type MacvlanSyncRequest struct {
 	NetworkName string `json:"networkName"`
 	Parent      string `json:"parent"`
+	Mode        string `json:"mode,omitempty"` // "range" | "dynamic"
 	Subnet      string `json:"subnet"`
 	Gateway     string `json:"gateway,omitempty"`
 	IPRange     string `json:"ipRange,omitempty"`
