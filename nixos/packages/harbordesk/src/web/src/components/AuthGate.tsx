@@ -64,7 +64,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
         </div>
 
         <div className="space-y-3 text-xs">
-          <label className="block space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span className="font-medium text-[var(--fg-2)]">用户名</span>
             <input
               autoFocus
@@ -74,7 +74,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
               className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] outline-none focus:border-[var(--accent)]"
             />
           </label>
-          <label className="block space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span className="font-medium text-[var(--fg-2)]">密码</span>
             <input
               type="password"
@@ -85,7 +85,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
             />
           </label>
           {needsSetup && (
-            <label className="block space-y-1.5">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">确认密码</span>
               <input
                 type="password"

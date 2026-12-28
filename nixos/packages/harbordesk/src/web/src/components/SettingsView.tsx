@@ -1165,7 +1165,7 @@ export function SettingsView({
                 />
               </label>
             </div>
-            <label className="block space-y-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">用户名</span>
               <input
                 value={regUser}
@@ -1173,7 +1173,7 @@ export function SettingsView({
                 className={`${fieldClass} h-9`}
               />
             </label>
-            <label className="block space-y-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">
                 访问令牌 / 密码
               </span>

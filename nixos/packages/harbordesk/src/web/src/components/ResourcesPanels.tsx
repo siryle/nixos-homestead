@@ -213,7 +213,7 @@ export function VolumesPanel({
           }
         >
           <div className="space-y-3 text-xs">
-            <label className="block space-y-1.5">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">数据卷名称</span>
               <input
                 autoFocus
@@ -490,7 +490,6 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
             <tr className="bg-[var(--surface-2)] text-left text-xs text-[var(--fg-2)] border-b border-[var(--border)]">
               <th className="py-2.5 px-4 font-medium">网络名称</th>
               <th className="py-2.5 px-3 font-medium">驱动</th>
-              <th className="py-2.5 px-3 font-medium">父网卡 / 宿主机互通</th>
               <th className="py-2.5 px-3 font-medium">子网 / IP 范围</th>
               <th className="py-2.5 px-3 font-medium">已连接容器</th>
               <th className="py-2.5 px-4 font-medium w-px whitespace-nowrap text-left">
@@ -526,53 +525,6 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                     >
                       {n.driver}
                     </code>
-                  </td>
-                  <td className="py-3 px-3 text-xs whitespace-nowrap">
-                    {isMacvlan ? (
-                      <div className="space-y-0.5">
-                        <div className="font-mono-num text-[var(--fg)]">
-                          {n.parent || '—'}
-                        </div>
-                        {n.hostAccess ? (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
-                              互通已启用{n.shimName ? ` · ${n.shimName}` : ''}
-                            </span>
-                            {n.mode === 'dynamic' && (
-                              <span
-                                title={
-                                  n.dynamicCidrs?.length
-                                    ? `活跃 /32 路由：${n.dynamicCidrs.join(', ')}`
-                                    : '动态 /32 模式：容器启动后自动添加 /32 互通路由'
-                                }
-                                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)]"
-                              >
-                                动态 /32
-                                {n.dynamicCidrs?.length
-                                  ? ` · ${n.dynamicCidrs.length}`
-                                  : ''}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
-                            未启用宿主机互通
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span
-                        className="text-[var(--fg-3)]"
-                        title="仅 macvlan 网络显示父网卡与宿主机互通状态"
-                      >
-                        {n.driver === 'host'
-                          ? '宿主机网络'
-                          : n.driver === 'bridge'
-                            ? '仅 macvlan'
-                            : '—'}
-                      </span>
-                    )}
                   </td>
                   <td className="py-3 px-3 font-mono-num text-xs text-[var(--fg-2)] whitespace-nowrap">
                     <div>{n.subnet || '—'}</div>
@@ -629,7 +581,6 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
       {createOpen && (
         <Modal
           title="新建网络"
-          subtitle="支持隔离 bridge 网桥，或参考 Unraid 的 macvlan（宿主机网段 + 可选宿主机互通）。"
           onClose={() => !submitting && setCreateOpen(false)}
           footer={
             <>
@@ -654,7 +605,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
         >
           <div className="space-y-3.5 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1.5">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">网络名称</span>
                 <input
                   autoFocus
@@ -664,7 +615,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                   className={`${fieldClass} h-9 font-mono-num`}
                 />
               </label>
-              <label className="block space-y-1.5">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">网络驱动</span>
                 <select
                   aria-label="网络驱动"
@@ -683,7 +634,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
 
             {driver === 'bridge' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1.5">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">子网 CIDR（可选）</span>
                   <input
                     value={subnet}
@@ -692,7 +643,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                     className={`${fieldClass} h-9 font-mono-num`}
                   />
                 </label>
-                <label className="block space-y-1.5">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">网关（可选）</span>
                   <input
                     value={gateway}
@@ -704,7 +655,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
               </div>
             ) : (
               <>
-                <label className="block space-y-1.5">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">父网卡（物理有线接口）</span>
                   <select
                     aria-label="父网卡"
@@ -732,7 +683,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                 </label>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1.5">
+                  <label className="flex flex-col gap-1.5">
                     <span className="font-medium text-[var(--fg-2)]">子网 CIDR</span>
                     <input
                       value={subnet}
@@ -741,7 +692,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                       className={`${fieldClass} h-9 font-mono-num`}
                     />
                   </label>
-                  <label className="block space-y-1.5">
+                  <label className="flex flex-col gap-1.5">
                     <span className="font-medium text-[var(--fg-2)]">网关</span>
                     <input
                       value={gateway}
@@ -752,7 +703,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                   </label>
                 </div>
 
-                <label className="block space-y-1.5">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">IP 分配方式</span>
                   <select
                     aria-label="IP 分配方式"
@@ -768,18 +719,8 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                   </select>
                 </label>
 
-                {ipMode === 'dynamic' ? (
-                  <div className="p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 text-[11px] text-[var(--fg-2)] leading-relaxed">
-                    无需划分连续 IP 段。Docker 会锁定自动分配池（仅保留宿主机{' '}
-                    <code className="font-mono-num">
-                      {selectedParent?.ipv4 ? `${selectedParent.ipv4}/32` : '/32'}
-                    </code>
-                    ），防止忘记写 IP 时误撞局域网设备；每个容器手动指定{' '}
-                    <code className="font-mono-num">ipv4_address</code> 后，系统会实时为该容器维护精确的{' '}
-                    <code className="font-mono-num">/32</code> 路由、ARP 与防火墙规则，并在容器停止后自动回收。
-                  </div>
-                ) : (
-                  <label className="block space-y-1.5">
+                {ipMode === 'range' && (
+                  <label className="flex flex-col gap-1.5">
                     <span className="font-medium text-[var(--fg-2)]">
                       容器 IP 范围 CIDR{hostAccess ? '（必填）' : '（建议填写）'}
                     </span>
@@ -796,29 +737,14 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                   </label>
                 )}
 
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 cursor-pointer">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={hostAccess}
                     onChange={(e) => setHostAccess(e.target.checked)}
-                    className="mt-0.5"
                   />
-                  <span className="space-y-1">
-                    <strong className="block text-[var(--fg)]">
-                      允许与宿主机互通（参考 Unraid shim 模式）
-                    </strong>
-                    <span className="block text-[11px] text-[var(--fg-2)] leading-relaxed">
-                      自动在宿主机创建{' '}
-                      <code className="font-mono-num">{selectedParent?.shimName || 'shim-<iface>'}</code>{' '}
-                      并配置{ipMode === 'dynamic' ? '按容器动态 /32 ' : '精确容器段'}路由、ARP 防冲突规则与防火墙放行（支持容器访问宿主机 HarborDesk / SMB / host 模式服务）。重启后自动恢复。
-                    </span>
-                  </span>
+                  <strong className="text-[var(--fg)]">允许与宿主机互通</strong>
                 </label>
-
-                <p className="text-[11px] text-[var(--fg-2)] m-0 leading-relaxed">
-                  提示：macvlan 容器直接使用自己的局域网 IP 访问，Compose 中无需且不应配置{' '}
-                  <code className="font-mono-num">ports:</code> 端口映射。
-                </p>
               </>
             )}
 

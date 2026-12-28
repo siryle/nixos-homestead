@@ -278,7 +278,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
           }
         >
           <div className="space-y-3 text-xs">
-            <label className="block space-y-1.5">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">镜像地址</span>
               <input
                 autoFocus
@@ -368,7 +368,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">仓库平台</span>
                 <select
                   value={platform}
@@ -386,7 +386,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                   <option value="custom">自定义 OCI</option>
                 </select>
               </label>
-              <label className="space-y-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">仓库地址</span>
                 <input
                   value={activeServer}
@@ -400,7 +400,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                   className={`${fieldClass} h-9 font-mono-num read-only:opacity-75`}
                 />
               </label>
-              <label className="space-y-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">
                   命名空间 / 组织名
                 </span>
@@ -410,7 +410,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                   className={`${fieldClass} h-9 font-mono-num`}
                 />
               </label>
-              <label className="space-y-1">
+              <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">
                   目标镜像名称
                 </span>
@@ -423,7 +423,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
               </label>
             </div>
 
-            <label className="block space-y-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">目标标签</span>
               <input
                 value={tag}

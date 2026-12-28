@@ -329,7 +329,6 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
     }
   }
 
-  const primary = overview?.interfaces.find((i) => i.state === 'UP' && i.kind === 'ethernet');
   const rollback = overview?.rollback;
   const defaultRouteCount = (overview?.interfaces ?? []).filter((i) => i.defaultRoute).length;
   const canWrite = Boolean(overview?.helperConnected);
@@ -354,16 +353,6 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
           <h1 className="hd-page-title">
             {sidebarItems.find((i) => i.id === tab)?.label ?? '网络管理'}
           </h1>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent)]">
-            {overview?.manager || 'NetworkManager'}
-          </span>
-          {primary && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--success-soft)] text-[var(--success)] text-[11px] font-medium font-mono-num">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
-              {primary.name}
-              {primary.connection ? ` · ${primary.connection}` : ''}
-            </span>
-          )}
         </div>
         {tab === 'access' ? (
           <button

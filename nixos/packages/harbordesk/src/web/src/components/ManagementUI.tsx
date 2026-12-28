@@ -5,7 +5,7 @@ export const fieldBaseClass =
   'rounded-[10px] border border-[var(--border)] bg-[var(--surface-2)]/70 px-3 py-2 text-xs outline-none transition-colors focus:border-[var(--accent)] focus:bg-[var(--surface-solid)]';
 export const fieldClass = `w-full ${fieldBaseClass}`;
 export const buttonClass =
-  'rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-medium shadow-[var(--shadow-sm)] hover:bg-[var(--hover)] active:scale-[0.98] transition-all disabled:opacity-40 cursor-pointer';
+  'inline-flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium leading-none shadow-[var(--shadow-sm)] hover:bg-[var(--hover)] active:scale-[0.98] transition-all disabled:opacity-40 cursor-pointer';
 export function ActionDialog({
   title,
   message,
@@ -58,13 +58,13 @@ export function ActionDialog({
             type="button"
             disabled={busy}
             onClick={onClose}
-            className={buttonClass}
+            className={`h-8 ${buttonClass}`}
           >
             取消
           </button>
           <button
             disabled={busy}
-            className={`rounded-[10px] px-4 py-2 text-white font-semibold cursor-pointer active:scale-[0.98] transition-all ${danger ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]' : 'hd-btn-primary'}`}
+            className={`inline-flex items-center justify-center h-8 rounded-[10px] px-4 text-xs leading-none text-white font-semibold cursor-pointer active:scale-[0.98] transition-all ${danger ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]' : 'hd-btn-primary'}`}
           >
             {busy ? '正在处理…' : label}
           </button>

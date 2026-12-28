@@ -879,7 +879,7 @@ function ScriptEditorModal({
     >
       <div className="space-y-4 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span className="font-medium text-[var(--fg-2)]">名称</span>
             <input
               type="text"
@@ -890,7 +890,7 @@ function ScriptEditorModal({
               className={fieldClass}
             />
           </label>
-          <label className="space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span className="font-medium text-[var(--fg-2)]">备注（可选）</span>
             <input
               type="text"

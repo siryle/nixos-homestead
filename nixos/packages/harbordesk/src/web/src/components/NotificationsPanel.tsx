@@ -894,22 +894,29 @@ export function NotificationsPanel({
               <span>Webhook</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[10px] border text-xs font-medium leading-none select-none transition-colors cursor-pointer ${
+                  draft.webhook.enabled
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--fg-2)] hover:bg-[var(--hover)]'
+                }`}
+              >
                 <input
                   type="checkbox"
                   aria-label="启用 Webhook"
                   disabled={busy}
                   checked={draft.webhook.enabled}
                   onChange={(e) => updateWebhook({ enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 m-0 accent-[var(--accent)]"
                 />
-                启用
+                <span>启用</span>
               </label>
               <button
                 type="button"
                 disabled={busy}
                 aria-label="测试 Webhook"
                 onClick={() => void handleTest('webhook')}
-                className={`h-7 px-2.5 ${buttonClass}`}
+                className={`${buttonClass} h-7 px-3`}
               >
                 {testingChannel === 'webhook' ? '测试中…' : '测试'}
               </button>
@@ -967,22 +974,29 @@ export function NotificationsPanel({
               <span>ntfy</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[10px] border text-xs font-medium leading-none select-none transition-colors cursor-pointer ${
+                  draft.ntfy.enabled
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--fg-2)] hover:bg-[var(--hover)]'
+                }`}
+              >
                 <input
                   type="checkbox"
                   aria-label="启用 ntfy"
                   disabled={busy}
                   checked={draft.ntfy.enabled}
                   onChange={(e) => updateNtfy({ enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 m-0 accent-[var(--accent)]"
                 />
-                启用
+                <span>启用</span>
               </label>
               <button
                 type="button"
                 disabled={busy}
                 aria-label="测试 ntfy"
                 onClick={() => void handleTest('ntfy')}
-                className={`h-7 px-2.5 ${buttonClass}`}
+                className={`${buttonClass} h-7 px-3`}
               >
                 {testingChannel === 'ntfy' ? '测试中…' : '测试'}
               </button>
@@ -1054,22 +1068,29 @@ export function NotificationsPanel({
               <span>Telegram</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[10px] border text-xs font-medium leading-none select-none transition-colors cursor-pointer ${
+                  draft.telegram.enabled
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--fg-2)] hover:bg-[var(--hover)]'
+                }`}
+              >
                 <input
                   type="checkbox"
                   aria-label="启用 Telegram"
                   disabled={busy}
                   checked={draft.telegram.enabled}
                   onChange={(e) => updateTelegram({ enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 m-0 accent-[var(--accent)]"
                 />
-                启用
+                <span>启用</span>
               </label>
               <button
                 type="button"
                 disabled={busy}
                 aria-label="测试 Telegram"
                 onClick={() => void handleTest('telegram')}
-                className={`h-7 px-2.5 ${buttonClass}`}
+                className={`${buttonClass} h-7 px-3`}
               >
                 {testingChannel === 'telegram' ? '测试中…' : '测试'}
               </button>
@@ -1127,22 +1148,29 @@ export function NotificationsPanel({
               <span>SMTP 邮件</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-2)] cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[10px] border text-xs font-medium leading-none select-none transition-colors cursor-pointer ${
+                  draft.smtp.enabled
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--fg-2)] hover:bg-[var(--hover)]'
+                }`}
+              >
                 <input
                   type="checkbox"
                   aria-label="启用 SMTP"
                   disabled={busy}
                   checked={draft.smtp.enabled}
                   onChange={(e) => updateSmtp({ enabled: e.target.checked })}
+                  className="w-3.5 h-3.5 m-0 accent-[var(--accent)]"
                 />
-                启用
+                <span>启用</span>
               </label>
               <button
                 type="button"
                 disabled={busy}
                 aria-label="测试 SMTP"
                 onClick={() => void handleTest('smtp')}
-                className={`h-7 px-2.5 ${buttonClass}`}
+                className={`${buttonClass} h-7 px-3`}
               >
                 {testingChannel === 'smtp' ? '测试中…' : '测试'}
               </button>

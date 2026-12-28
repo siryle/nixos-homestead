@@ -338,7 +338,7 @@ export function StackEditorModal({
             <div className="space-y-3">
               {/* Metadata fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <label className="space-y-1">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">
                     应用栈名称
                   </span>
@@ -354,7 +354,7 @@ export function StackEditorModal({
                     className={`${fieldClass} h-9 font-mono-num disabled:opacity-65`}
                   />
                 </label>
-                <label className="space-y-1">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">
                     描述 <span className="opacity-60">可选</span>
                   </span>

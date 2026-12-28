@@ -510,7 +510,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
           </button>
           <button
             type="button"
-            className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer ml-auto"
+            className="inline-flex items-center justify-center h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs leading-none font-semibold disabled:opacity-40 cursor-pointer ml-auto"
             disabled={actionsDisabled || !overview?.git?.isRepo}
             onClick={() => {
               setConfirmText('');
@@ -679,7 +679,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                         </button>
                         <button
                           type="button"
-                          className="h-7 px-2.5 rounded-lg border border-[var(--accent)]/40 text-[var(--accent)] hover:bg-[var(--accent-soft)] text-[11.5px] font-medium disabled:opacity-40 cursor-pointer transition-colors"
+                          className="inline-flex items-center justify-center h-7 px-2.5 rounded-lg border border-[var(--accent)]/40 text-[var(--accent)] hover:bg-[var(--accent-soft)] text-[11.5px] leading-none font-medium disabled:opacity-40 cursor-pointer transition-colors"
                           disabled={actionsDisabled}
                           onClick={() => {
                             setConfirmText('');

@@ -132,7 +132,7 @@ export function MountEditorModal({
       }
     >
       <div className="space-y-3 text-xs">
-        <label className="block">
+        <label className="flex flex-col gap-1.5">
           显示名称
           <input
             className={input}
@@ -140,7 +140,7 @@ export function MountEditorModal({
             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
           />
         </label>
-        <label className="block">
+        <label className="flex flex-col gap-1.5">
           存储后端
           <select
             disabled={!!mount.id}
@@ -160,7 +160,7 @@ export function MountEditorModal({
           </select>
         </label>
         {draft.type === 'local' && (
-          <label className="block">
+          <label className="flex flex-col gap-1.5">
             容器内目录路径
             <input
               className={input}
@@ -222,7 +222,7 @@ export function MountEditorModal({
                 className="w-48 h-48 mx-auto"
               />
             )}
-            <label className="block">
+            <label className="flex flex-col gap-1.5">
               Cookie（编辑时留空保留）
               <textarea
                 className={input}
@@ -245,7 +245,7 @@ export function MountEditorModal({
             >
               验证 Cookie
             </button>
-            <label className="block">
+            <label className="flex flex-col gap-1.5">
               根目录 CID
               <input
                 className={input}
@@ -307,7 +307,7 @@ export function MountEditorModal({
                   'basePath',
                 ] as const
               ).map((key, i) => (
-                <label key={key} className="block">
+                <label key={key} className="flex flex-col gap-1.5">
                   {
                     [
                       '服务器地址',

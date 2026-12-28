@@ -199,7 +199,7 @@ export function UsersPanel({
           onClose={() => setPasswordOpen(false)}
           onSubmit={submitPassword}
         >
-          <label className="block space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span>原密码</span>
             <input
               required
@@ -210,7 +210,7 @@ export function UsersPanel({
               onChange={(e) => setOldPassword(e.target.value)}
             />
           </label>
-          <label className="block space-y-1.5">
+          <label className="flex flex-col gap-1.5">
             <span>新密码</span>
             <input
               required

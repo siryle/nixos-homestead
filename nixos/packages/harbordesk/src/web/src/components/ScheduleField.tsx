@@ -109,7 +109,7 @@ export function ScheduleField({
                 </button>
               ))}
             </div>
-            <label className="block">
+            <label className="flex flex-col gap-1.5">
               Cron 表达式
               <input
                 aria-label="Cron 表达式"
@@ -121,7 +121,7 @@ export function ScheduleField({
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {CRON_FIELDS.map((f, i) => (
-                <label key={f.key}>
+                <label key={f.key} className="flex flex-col gap-1.5">
                   {f.label}（{f.min}–{f.max}）
                   <input
                     aria-label={'Cron ' + f.label}

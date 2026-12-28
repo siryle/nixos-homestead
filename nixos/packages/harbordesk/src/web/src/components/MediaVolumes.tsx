@@ -166,11 +166,11 @@ export function MediaVolumes({ external, onToast }: { external: boolean; onToast
         dialog.action === 'forget' ? '将移除 ' + current.name + ' 的自动挂载设置，磁盘文件保留。' :
         current.device + ' · ' + current.fs.toUpperCase() + ' · ' + formatBytes(current.size)}</p>
       {(dialog.action === 'mount' || dialog.action === 'share') && <>
-        <label className="block space-y-2"><span>{dialog.action === 'share' ? '共享名称' : '卷名称'}</span>
+        <label className="flex flex-col gap-1.5"><span>{dialog.action === 'share' ? '共享名称' : '卷名称'}</span>
           <input className={fieldClass} value={name} maxLength={48} required onChange={e => setName(e.target.value)}/></label>
-        {dialog.action === 'share' && <label className="block space-y-2"><span>SMB 用户</span>
+        {dialog.action === 'share' && <label className="flex flex-col gap-1.5"><span>SMB 用户</span>
           <select className={fieldClass} value={user} onChange={e=>setUser(e.target.value)}>{users.map(u=><option key={u}>{u}</option>)}</select></label>}
-        <label className="block space-y-2"><span>访问模式</span>
+        <label className="flex flex-col gap-1.5"><span>访问模式</span>
           <select className={fieldClass} value={writable ? 'rw' : 'ro'} onChange={e=>setWritable(e.target.value==='rw')}>
             <option value="ro">只读</option>
             <option value="rw" disabled={current.readOnly || (dialog.action==='share' && !current.writable)}>读写</option>

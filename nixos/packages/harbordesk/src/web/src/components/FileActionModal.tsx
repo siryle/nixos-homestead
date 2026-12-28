@@ -680,7 +680,7 @@ export function FileActionModal({
                 </button>
               ))}
             </div>
-            <label className="block space-y-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">名称</span>
               <input
                 aria-label="名称"
@@ -949,7 +949,7 @@ export function FileActionModal({
               onChange={(e) => setCode(e.target.value)}
               className={input}
             />
-            <label className="block space-y-1">
+            <label className="flex flex-col gap-1.5">
               <span className="text-[var(--fg-2)]">有效期</span>
               <select
                 value={hours}
