@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"harbordesk/internal/stackpier"
 	"harbordesk/internal/syshelper"
@@ -99,7 +100,10 @@ func (s *Server) macvlanSync(ctx context.Context, req stackpier.NetworkCreateReq
 
 func (s *Server) macvlanRemove(ctx context.Context, networkName string) error {
 	hm := s.hostMgr()
-	if !hm.helper.SocketExists() {
+	if hm == nil || hm.helper == nil || !hm.helper.SocketExists() {
+		if os.Getenv("HD_RECOVERY") != "" {
+			return fmt.Errorf("宿主机助手不可用，无法确认路由清理")
+		}
 		return nil
 	}
 	var removed syshelper.MacvlanEntry

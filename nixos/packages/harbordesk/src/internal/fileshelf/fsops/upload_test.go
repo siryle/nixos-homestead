@@ -1,6 +1,7 @@
 package fsops
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,37 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestCanceledTreeLeavesNoPartialDestination(t *testing.T) {
+	for _, move := range []bool{false, true} {
+		src, parent := t.TempDir(), t.TempDir()
+		dst := filepath.Join(parent, "result")
+		for _, file := range []string{"a", "b"} {
+			if err := os.WriteFile(filepath.Join(src, file), []byte(file), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		op := CopyPath
+		if move {
+			op = moveAcrossDevices
+		}
+		err := op(ctx, src, dst, 2, func(int64, int64) { cancel() })
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if files, err := os.ReadDir(parent); err != nil || len(files) != 0 {
+			t.Fatalf("partial destination: %v %v", files, err)
+		}
+		if err := op(context.Background(), src, dst, 2, nil); err != nil {
+			t.Fatal(err)
+		}
+		if files, err := os.ReadDir(dst); err != nil || len(files) != 2 {
+			t.Fatalf("retry: %v %v", files, err)
+		}
+	}
+}
 
 func TestUploadPublicationFailureRetainsChunksForRetry(t *testing.T) {
 	m := NewUploadManager(t.TempDir())
@@ -70,7 +102,7 @@ func TestUploadPreservesExistingModeAndMakesNewFilesReadable(t *testing.T) {
 			if err := m.WriteChunk(s.ID, 1, 0, strings.NewReader("new")); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := m.Complete(s.ID, 1, root); err != nil {
+			if _, _, err := m.CompleteUpload(s.ID, 1, root, "", existing, nil); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(dest)

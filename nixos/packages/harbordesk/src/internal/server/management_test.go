@@ -143,6 +143,28 @@ func TestManagementSettingsGuardsAndPendingHealthcheckPort(t *testing.T) {
 	}
 }
 
+func TestFirewallFailureRestoresPreviousPort(t *testing.T) {
+	app, _, _ := liveTestServer(t)
+	t.Setenv("HD_MANAGED_FIREWALL", "1")
+	app.managementPort = freeManagementPort(t)
+	req := httptest.NewRequest("POST", "/api/harbordesk/restart", strings.NewReader(`{"confirm":"RESTART"}`))
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	app.restartWorkbench(w, req.WithContext(ctx))
+	if w.Code != 409 || app.restarting || strconv.Itoa(app.managementPort) != app.cfg.Port {
+		t.Fatalf("failed handoff: %d %s", w.Code, w.Body.String())
+	}
+	data, err := app.managementDoc.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := workspace.DecodeManagement(data)
+	if err != nil || saved.HTTPPort != app.managementPort {
+		t.Fatalf("rollback: %+v %v", saved, err)
+	}
+}
+
 func TestRuntimeRestartChangesPortAndPreservesSession(t *testing.T) {
 	initial, next := freeManagementPort(t), freeManagementPort(t)
 	for next == initial {

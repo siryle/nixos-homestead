@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.5"
+const Version = "1.3.6"
 
 type Config struct {
 	Host             string
@@ -133,29 +133,30 @@ type Server struct {
 	// Embedded StackPier engine
 	spApp *stackpier.App
 
-	bgCancel        context.CancelFunc
-	closeOnce       sync.Once
-	dataLock        *os.File
-	layout          *workspace.Layout
-	scripts         *scriptManager
-	avatars         *avatarStore
-	logs            *workspaceLogs
-	backgroundWG    sync.WaitGroup
-	managementDoc   *workspace.Document
-	sharingDoc      *workspace.Document
-	notifications   *notificationManager
-	managementMu    sync.Mutex
-	terminalsMu     sync.Mutex
-	terminals       map[*websocket.Conn]struct{}
-	managementPort  int
-	restarting      bool
-	restartRequests chan net.Listener
-	instanceID      string
-	mediaMu         sync.Mutex
-	mediaLast       map[string]syshelper.MediaVolume
-	hostMu          sync.Mutex
-	host            *hostRuntime
-	metricsCPU      cpuSampleState
+	bgCancel               context.CancelFunc
+	closeOnce              sync.Once
+	dataLock               *os.File
+	layout                 *workspace.Layout
+	scripts                *scriptManager
+	avatars                *avatarStore
+	logs                   *workspaceLogs
+	backgroundWG           sync.WaitGroup
+	managementDoc          *workspace.Document
+	sharingDoc             *workspace.Document
+	notifications          *notificationManager
+	managementMu           sync.Mutex
+	terminalsMu            sync.Mutex
+	terminals              map[*websocket.Conn]struct{}
+	managementPort         int
+	previousManagementPort int
+	restarting             bool
+	restartRequests        chan net.Listener
+	instanceID             string
+	mediaMu                sync.Mutex
+	mediaLast              map[string]syshelper.MediaVolume
+	hostMu                 sync.Mutex
+	host                   *hostRuntime
+	metricsCPU             cpuSampleState
 }
 
 func New(cfg Config, embeddedFS fs.FS) (*Server, error) {

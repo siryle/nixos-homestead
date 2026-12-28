@@ -258,6 +258,10 @@ func TestWorkspaceBackupWithSyshelperBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	wantMV := `{"version":1,"entries":[]}`
+	if err := os.WriteFile(filepath.Join(srcState, syshelper.MacvlanStateRel), []byte(wantMV), 0600); err != nil {
+		t.Fatal(err)
+	}
 	bundle, bundleBytes, err := syshelper.ExportBackupBundle(srcState)
 	if err != nil {
 		t.Fatalf("ExportBackupBundle: %v", err)
@@ -305,6 +309,36 @@ func TestWorkspaceBackupWithSyshelperBundle(t *testing.T) {
 	}
 	db.Close()
 
+	target, stacks := t.TempDir(), t.TempDir()
+	broken := filepath.Join(t.TempDir(), "broken.zip")
+	brokenBundle := bytes.Replace(bundleBytes, []byte(`"macvlan.json": "`), []byte(`"macvlan.json": "invalid`), 1)
+	if bytes.Equal(brokenBundle, bundleBytes) {
+		t.Fatal("missing macvlan state")
+	}
+	// Invalid companion state must leave live settings intact as well.
+	if err := syshelper.ImportBackupBundle(srcState, brokenBundle); err == nil {
+		t.Fatal("accepted corrupt network state")
+	}
+	if _, err := os.Stat(filepath.Join(srcState, syshelper.StorageStateRel+".bak")); !os.IsNotExist(err) {
+		t.Fatal("wrote files before validating the bundle")
+	}
+	db2, err := sql.Open("sqlite", filepath.Join(srcRoot, "harbordesk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if err := CreateBackupWithOptions(context.Background(), db2, srcRoot, srcStacks, broken, BackupOptions{SyshelperBundle: brokenBundle}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreBackupWithCompanion(target, stacks, broken, true); err == nil {
+		t.Fatal("accepted invalid macvlan")
+	}
+	if err := RestoreBackupWithCompanion(target, stacks, archive, true); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "syshelper", syshelper.MacvlanStateRel)); err != nil || string(data) != wantMV {
+		t.Fatalf("macvlan roundtrip: %s %v", data, err)
+	}
 	// Verify manifest fields.
 	zr, err := zip.OpenReader(archive)
 	if err != nil {

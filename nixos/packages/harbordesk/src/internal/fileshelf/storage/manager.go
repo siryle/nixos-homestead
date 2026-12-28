@@ -632,6 +632,19 @@ func (m *Manager) CreateText(ctx context.Context, mount *store.Mount, rel string
 	return m.writeFile(ctx, mount, rel, bytes.NewReader(content), true)
 }
 
+func (m *Manager) UploadFromReader(ctx context.Context, mount *store.Mount, rel string, r io.Reader, overwrite bool) error {
+	if overwrite {
+		return m.WriteFromReader(ctx, mount, rel, r)
+	}
+	defer m.invalidatePages(mount.ID)
+	conn, err := smbclient.Dial(ctx, mount.ParseSMBConfig())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.UploadExclusive(fsops.NormalizeRel(rel), r)
+}
+
 func (m *Manager) WriteFromReader(ctx context.Context, mount *store.Mount, rel string, r io.Reader) error {
 	return m.writeFile(ctx, mount, rel, r, false)
 }

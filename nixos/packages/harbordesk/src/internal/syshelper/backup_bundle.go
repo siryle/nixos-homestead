@@ -35,7 +35,7 @@ func isAllowedBundleKey(key string) bool {
 	return key == StorageStateRel || key == ManagedSMBConfRel || key == MacvlanStateRel
 }
 
-// ExportBackupBundle collects root-owned syshelper companion state (storage.json, samba/smb.conf).
+// ExportBackupBundle collects root-owned syshelper companion state (storage, SMB and macvlan).
 func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, nil, fmt.Errorf("状态目录不能为空")
@@ -92,8 +92,8 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 	return bundle, data, nil
 }
 
-// ImportBackupBundle validates and atomically restores storage.json and samba/smb.conf
-// into stateDir, creating .bak backups of any existing files first.
+// ImportBackupBundle validates every member before changing live state.
+// Save originals first, then undo completed writes in reverse order on error.
 func ImportBackupBundle(stateDir string, data []byte) error {
 	if strings.TrimSpace(stateDir) == "" {
 		return fmt.Errorf("状态目录不能为空")
@@ -127,8 +127,9 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 		if len(storageRaw) > MaxBackupBundleBytes {
 			return fmt.Errorf("storage.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 		}
-		if !json.Valid(storageRaw) {
-			return fmt.Errorf("storage.json 不是有效 JSON")
+		var state *StorageState
+		if json.Unmarshal(storageRaw, &state) != nil || state == nil {
+			return fmt.Errorf("storage.json 配置无效")
 		}
 	}
 
@@ -142,56 +143,67 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 		return fmt.Errorf("smb.conf 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 	}
 
-	if err := os.MkdirAll(stateDir, 0o750); err != nil {
-		return fmt.Errorf("创建状态目录失败: %w", err)
+	mvRaw := []byte(bundle.Files[MacvlanStateRel])
+	var mv *MacvlanState
+	if len(mvRaw) > 0 && (json.Unmarshal(mvRaw, &mv) != nil || mv == nil) {
+		return fmt.Errorf("macvlan.json 配置无效")
 	}
-
-	if len(storageRaw) > 0 {
-		storagePath := filepath.Join(stateDir, filepath.FromSlash(StorageStateRel))
-		if prev, err := os.ReadFile(storagePath); err == nil {
-			if err := writeBundleFileAtomic(storagePath+".bak", prev, 0o600); err != nil {
-				return fmt.Errorf("备份现有 storage.json 失败: %w", err)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("读取现有 storage.json 失败: %w", err)
+	type member struct {
+		name, backup string
+		data         []byte
+		perm         os.FileMode
+	}
+	files := []member{
+		{StorageStateRel, StorageStateRel + ".bak", storageRaw, 0600},
+		{ManagedSMBConfRel, ManagedSMBBakRel, smbRaw, 0644},
+		{MacvlanStateRel, MacvlanStateRel + ".bak", mvRaw, 0600},
+	}
+	originals := make([]*member, len(files))
+	for i, file := range files {
+		if len(file.data) == 0 {
+			continue
 		}
-		if err := writeBundleFileAtomic(storagePath, storageRaw, 0o600); err != nil {
-			return fmt.Errorf("恢复 storage.json 失败: %w", err)
+		name := filepath.Join(stateDir, file.name)
+		info, err := os.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("恢复目标不是普通文件：%s", name)
+		}
+		prev, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		originals[i] = &member{data: prev, perm: info.Mode().Perm()}
+		if err := writeBundleFileAtomic(filepath.Join(stateDir, file.backup), prev, file.perm); err != nil {
+			return err
 		}
 	}
-
-	if len(smbRaw) > 0 {
-		smbPath := filepath.Join(stateDir, filepath.FromSlash(ManagedSMBConfRel))
-		smbBakPath := filepath.Join(stateDir, filepath.FromSlash(ManagedSMBBakRel))
-		if prev, err := os.ReadFile(smbPath); err == nil {
-			if err := writeBundleFileAtomic(smbBakPath, prev, 0o644); err != nil {
-				return fmt.Errorf("备份现有 smb.conf 失败: %w", err)
+	for i, file := range files {
+		if len(file.data) == 0 {
+			continue
+		}
+		if err := writeBundleFileAtomic(filepath.Join(stateDir, file.name), file.data, file.perm); err != nil {
+			failure := fmt.Errorf("恢复 %s 失败: %w", file.name, err)
+			for j := i - 1; j >= 0; j-- {
+				if len(files[j].data) == 0 {
+					continue
+				}
+				target := filepath.Join(stateDir, files[j].name)
+				if old := originals[j]; old != nil {
+					err = writeBundleFileAtomic(target, old.data, old.perm)
+				} else {
+					err = os.Remove(target)
+				}
+				if err != nil {
+					failure = errors.Join(failure, fmt.Errorf("回滚 %s 失败: %w", target, err))
+				}
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("读取现有 smb.conf 失败: %w", err)
-		}
-		if err := writeBundleFileAtomic(smbPath, smbRaw, 0o644); err != nil {
-			return fmt.Errorf("恢复 smb.conf 失败: %w", err)
-		}
-	}
-	if mvStr, ok := bundle.Files[MacvlanStateRel]; ok && len(mvStr) > 0 {
-		mvRaw := []byte(mvStr)
-		if len(mvRaw) > MaxBackupBundleBytes {
-			return fmt.Errorf("macvlan.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
-		}
-		if !json.Valid(mvRaw) {
-			return fmt.Errorf("macvlan.json 不是有效 JSON")
-		}
-		mvPath := filepath.Join(stateDir, filepath.FromSlash(MacvlanStateRel))
-		if prev, err := os.ReadFile(mvPath); err == nil {
-			if err := writeBundleFileAtomic(mvPath+".bak", prev, 0o600); err != nil {
-				return fmt.Errorf("备份现有 macvlan.json 失败: %w", err)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("读取现有 macvlan.json 失败: %w", err)
-		}
-		if err := writeBundleFileAtomic(mvPath, mvRaw, 0o600); err != nil {
-			return fmt.Errorf("恢复 macvlan.json 失败: %w", err)
+			return failure
 		}
 	}
 	return nil

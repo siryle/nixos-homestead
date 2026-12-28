@@ -199,9 +199,13 @@ func (m *UploadManager) Complete(uploadID string, userID int64, mountRoot string
 // CompleteTo retains the locked session and all chunks until publication has
 // succeeded. A failed remote write can retry without uploading the bytes again.
 func (m *UploadManager) CompleteTo(uploadID string, userID int64, mountRoot string, publish func(string, string) error) (string, string, error) {
+	return m.CompleteUpload(uploadID, userID, mountRoot, "", false, publish)
+}
+
+// A retry may select a sibling name, but only an explicit overwrite replaces a file.
+func (m *UploadManager) CompleteUpload(uploadID string, userID int64, mountRoot, rel string, overwrite bool, publish func(string, string) error) (string, string, error) {
 	release := m.acquire(uploadID)
 	defer release()
-
 	s, err := m.loadMeta(uploadID)
 	if err != nil {
 		return "", "", err
@@ -209,7 +213,10 @@ func (m *UploadManager) CompleteTo(uploadID string, userID int64, mountRoot stri
 	if s.UserID != userID {
 		return "", "", errors.New("forbidden upload session")
 	}
-	dst, cleanRel, err := SafeJoin(mountRoot, s.RelPath)
+	if rel == "" {
+		rel = s.RelPath
+	}
+	dst, cleanRel, err := SafeJoin(mountRoot, rel)
 	if err != nil {
 		return "", "", err
 	}
@@ -217,6 +224,13 @@ func (m *UploadManager) CompleteTo(uploadID string, userID int64, mountRoot stri
 		return "", "", err
 	}
 
+	if !overwrite {
+		if _, err := os.Lstat(dst); err == nil {
+			return "", "", os.ErrExist
+		} else if !os.IsNotExist(err) {
+			return "", "", err
+		}
+	}
 	sessDir := filepath.Join(m.tmpDir, filepath.Base(uploadID))
 	out, err := os.CreateTemp(filepath.Dir(dst), ".fileshelf-upload-*")
 	if err != nil {
@@ -265,10 +279,15 @@ func (m *UploadManager) CompleteTo(uploadID string, userID int64, mountRoot stri
 	if _, _, err := SafeJoin(mountRoot, cleanRel); err != nil {
 		return "", "", err
 	}
-	if err := os.Rename(tmpFinal, dst); err != nil {
+	rename := RenameExclusive
+	if overwrite {
+		rename = os.Rename
+	}
+	if err := rename(tmpFinal, dst); err != nil {
 		return "", "", err
 	}
 	if publish != nil {
+		defer os.Remove(dst)
 		if err := publish(dst, cleanRel); err != nil {
 			return "", "", err
 		}

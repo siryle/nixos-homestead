@@ -39,21 +39,21 @@ type Config struct {
 }
 
 type Service struct {
-	cfg           Config
-	allowedUIDs   map[uint32]bool
-	smbMu         sync.Mutex
-	netMu         sync.Mutex
-	diskMu        sync.Mutex
-	sysMu         sync.Mutex
-	rbMu          sync.Mutex
-	rollbackTimer *time.Timer
-	rollbackState NetRollbackState
+	cfg             Config
+	allowedUIDs     map[uint32]bool
+	smbMu           sync.Mutex
+	netMu           sync.Mutex
+	diskMu          sync.Mutex
+	sysMu           sync.Mutex
+	rbMu            sync.Mutex
+	rollbackTimer   *time.Timer
+	rollbackState   NetRollbackState
 	mediaAttempts   map[string]int // disk instance -> automatic attempts or manually stopped
 	mvDynamicRoutes map[string][]string
 	mvAppliedRoutes map[string][]string
 	disksCacheMu    sync.Mutex
-	disksCacheAt  time.Time
-	disksCacheVal DiskOverview
+	disksCacheAt    time.Time
+	disksCacheVal   DiskOverview
 }
 
 func (s *Service) protectedSharePaths() []string {
@@ -575,6 +575,8 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 	case "backup.export":
 		s.smbMu.Lock()
 		s.diskMu.Lock()
+		s.netMu.Lock()
+		defer s.netMu.Unlock()
 		defer s.diskMu.Unlock()
 		defer s.smbMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s backup.export", req.Actor, peer)
@@ -589,6 +591,8 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		}
 		s.smbMu.Lock()
 		s.diskMu.Lock()
+		s.netMu.Lock()
+		defer s.netMu.Unlock()
 		defer s.diskMu.Unlock()
 		defer s.smbMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s backup.restore bytes=%d", req.Actor, peer, len(req.Payload))

@@ -573,12 +573,9 @@ func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error 
 	}
 	rawRange := strings.TrimSpace(req.IPRange)
 	if rawMode == "" {
-		if req.HostAccess && rawRange == "" {
-			rawMode = "dynamic"
-		} else if rawRange != "" {
+		rawMode = "dynamic"
+		if rawRange != "" {
 			rawMode = "range"
-		} else {
-			rawMode = "dynamic"
 		}
 	}
 	req.Mode = rawMode
@@ -591,6 +588,9 @@ func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error 
 		}
 	}
 
+	if req.HostAccess && aux["host"] == "" {
+		return bad("启用宿主机互通需要父网卡在所选子网中具有独立 IPv4 地址")
+	}
 	if rawMode == "dynamic" {
 		// Block accidental auto-allocation by pinning Docker's IPAM pool to a single reserved /32,
 		// while allowing explicit --ip / ipv4_address anywhere in the subnet.
@@ -599,7 +599,7 @@ func validateMacvlanCreateInput(req *NetworkCreateRequest, hostIP string) error 
 		} else if gwAddr.IsValid() {
 			req.IPRange = gwAddr.String() + "/32"
 		} else {
-			req.IPRange = ""
+			return bad("手动 IP 模式必须提供子网内的网关或父网卡地址，以禁止自动分配")
 		}
 		req.AuxAddress = aux
 		return nil
@@ -856,7 +856,7 @@ func (a *App) removeResource(_ http.ResponseWriter, r *http.Request) (any, error
 			}
 			if kind == "network" && a.opts.MacvlanRemove != nil {
 				if err := a.opts.MacvlanRemove(ctx, input.Name); err != nil {
-					out("提示：清理宿主机互通路由时出错：" + err.Error() + "\n")
+					return fmt.Errorf("Docker 网络已删除，但宿主机路由清理失败：%w", err)
 				}
 			}
 			return nil

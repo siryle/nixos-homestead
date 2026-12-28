@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -28,7 +29,29 @@ func Run(ctx context.Context, cfg Config, embedded fs.FS) error {
 		listener := reserved
 		reserved = nil
 		if listener == nil {
+			started := time.Now()
 			listener, err = net.Listen("tcp", app.HTTPAddress())
+			// A system/service restart can apply a pending change without the UI handoff.
+			if old := app.previousManagementPort; old != 0 {
+				if err == nil {
+					waitCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+					err = waitManagementPort(waitCtx, app.managementPort, started)
+					stop()
+					if err != nil {
+						listener.Close()
+					}
+				}
+				if err != nil {
+					slog.Warn("management port unavailable, restoring previous listener", "port", old, "error", err)
+					app.cfg.Port = strconv.Itoa(old)
+					listener, err = net.Listen("tcp", app.HTTPAddress())
+					if err == nil {
+						if err = app.restoreRunningPort(old); err != nil {
+							listener.Close()
+						}
+					}
+				}
+			}
 		}
 		if err != nil {
 			app.Close()

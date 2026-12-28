@@ -29,7 +29,7 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
       (data as { message?: string })?.message ||
       text ||
       `HTTP ${res.status}`;
-    throw new Error(errMsg);
+    throw Object.assign(new Error(errMsg), { status: res.status });
   }
   return data as T;
 }

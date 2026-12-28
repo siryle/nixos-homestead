@@ -360,11 +360,61 @@ func CopyPath(ctx context.Context, src, dst string, total int64, progress Progre
 	if err := CheckCopyDestination(src, dst); err != nil {
 		return err
 	}
-	var copied int64
-	return copyRecursive(ctx, src, dst, &copied, total, progress, nil)
+	return publishCopy(ctx, src, dst, total, progress, nil)
 }
 
-func copyRecursive(ctx context.Context, src, dst string, copied *int64, total int64, progress ProgressFn, record *[]copiedEntry) (result error) {
+// Keep incomplete trees out of the final namespace, including across devices.
+func publishCopy(ctx context.Context, src, dst string, total int64, progress ProgressFn, record *[]copiedEntry) (result error) {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	var copied int64
+	if !info.IsDir() {
+		return copyRecursive(ctx, src, dst, &copied, total, progress, record, false)
+	}
+	parent := filepath.Dir(dst)
+	if err := rejectSymlinkPath(parent); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(parent, ".fileshelf-copy-*")
+	if err != nil {
+		return err
+	}
+	original, err := os.Lstat(stage)
+	if err != nil {
+		return err
+	}
+	ownsStage := func() bool { current, e := os.Lstat(stage); return e == nil && os.SameFile(original, current) }
+	defer func() {
+		if result == nil || !ownsStage() {
+			return
+		}
+		// A completed read-only subdirectory may need owner write access for cleanup.
+		_ = filepath.WalkDir(stage, func(name string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				return os.Chmod(name, 0700)
+			}
+			return err
+		})
+		result = errors.Join(result, os.RemoveAll(stage))
+	}()
+	if err := copyRecursive(ctx, src, stage, &copied, total, progress, record, true); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !ownsStage() {
+		return errors.New("复制暂存目录已被替换")
+	}
+	return RenameExclusive(stage, dst)
+}
+
+func copyRecursive(ctx context.Context, src, dst string, copied *int64, total int64, progress ProgressFn, record *[]copiedEntry, staged bool) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -393,8 +443,10 @@ func copyRecursive(ctx context.Context, src, dst string, copied *int64, total in
 			return err
 		}
 		// Populate read-only source directories before restoring their exact mode.
-		if err := os.Mkdir(dst, info.Mode().Perm()|0700); err != nil {
-			return err
+		if !staged {
+			if err := os.Mkdir(dst, info.Mode().Perm()|0700); err != nil {
+				return err
+			}
 		}
 		defer func() { result = errors.Join(result, os.Chmod(dst, info.Mode().Perm())) }()
 		entries, err := os.ReadDir(src)
@@ -402,7 +454,7 @@ func copyRecursive(ctx context.Context, src, dst string, copied *int64, total in
 			return err
 		}
 		for _, e := range entries {
-			if err := copyRecursive(ctx, filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), copied, total, progress, record); err != nil {
+			if err := copyRecursive(ctx, filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), copied, total, progress, record, false); err != nil {
 				return err
 			}
 		}
@@ -553,8 +605,7 @@ func MovePath(ctx context.Context, src, dst string, total int64, progress Progre
 
 func moveAcrossDevices(ctx context.Context, src, dst string, total int64, progress ProgressFn) error {
 	var entries []copiedEntry
-	var copied int64
-	if err := copyRecursive(ctx, src, dst, &copied, total, progress, &entries); err != nil {
+	if err := publishCopy(ctx, src, dst, total, progress, &entries); err != nil {
 		return err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {

@@ -20,11 +20,8 @@ let
     ++ trustedInterfaces
   );
 
-  fallbackPorts =
-    lib.optionals sambaEnabled [ 445 ]
-    ++ lib.optionals (cfg.storage.enable && cfg.harbordesk.enable && cfg.harbordesk.openFirewall) (
-      [ cfg.harbordesk.port ]
-    );
+  # Management ports follow live listeners on the selected fallback interface.
+  fallbackPorts = lib.optionals sambaEnabled [ 445 ];
 
   fwExtraScript = ''
     if [ -r /run/homelab/active-iface ]; then

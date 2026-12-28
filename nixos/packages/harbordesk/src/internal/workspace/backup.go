@@ -18,6 +18,8 @@ import (
 	"harbordesk/internal/syshelper"
 )
 
+var stackBackupFiles = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env", ".stackpier.json", ".stackpier-images.json"}
+
 const archiveLimit int64 = 2 << 30
 const SyshelperBundleEntry = "syshelper-state.json"
 
@@ -71,7 +73,7 @@ func (b *archiveBudget) add(name string, size uint64, mode os.FileMode) error {
 	if strings.HasPrefix(name, "stacks/") {
 		parts := strings.Split(name, "/")
 		if len(parts) == 3 {
-			for _, file := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env", ".stackpier.json", ".stackpier-images.json"} {
+			for _, file := range stackBackupFiles {
 				if parts[2] == file {
 					allowed = true
 				}
@@ -274,7 +276,7 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 				if !entry.IsDir() {
 					continue
 				}
-				for _, name := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env", ".stackpier.json", ".stackpier-images.json"} {
+				for _, name := range stackBackupFiles {
 					filename := filepath.Join(stacks, entry.Name(), name)
 					info, statErr := os.Lstat(filename)
 					if errors.Is(statErr, os.ErrNotExist) {
@@ -319,6 +321,12 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 // It holds the instance lock, rejects traversal/symlinks/duplicate ZIP entries,
 // and preserves any existing NAS files instead of overwriting an active site.
 func RestoreBackup(root, stacks, archive string) error {
+	return RestoreBackupWithCompanion(root, stacks, archive, false)
+}
+
+// RestoreBackupWithCompanion stages trusted host settings under the same
+// rollback journal as the database. Never reopen a possibly replaced archive.
+func RestoreBackupWithCompanion(root, stacks, archive string, companion bool) error {
 	lock, err := AcquireLock(root)
 	if err != nil {
 		return err
@@ -486,6 +494,21 @@ func RestoreBackup(root, stacks, archive string) error {
 		return err
 	}
 	dataStage := filepath.Join(stage, "data")
+	if manifest.SyshelperIncluded && !budget.seen[SyshelperBundleEntry] {
+		return fmt.Errorf("清单声明的宿主机配置缺失")
+	}
+	if companion {
+		if !budget.seen[SyshelperBundleEntry] {
+			return fmt.Errorf("备份不含宿主机配置，无法完整恢复")
+		}
+		raw, err := os.ReadFile(filepath.Join(stage, SyshelperBundleEntry))
+		if err != nil {
+			return err
+		}
+		if err := syshelper.ImportBackupBundle(filepath.Join(dataStage, "syshelper"), raw); err != nil {
+			return err
+		}
+	}
 	// No live state is touched until validation finishes. Commit top-level
 	// entries with a reverse move journal so a failed commit can be undone.
 	type move struct{ from, to string }

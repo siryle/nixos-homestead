@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,6 +109,61 @@ func TestSearchAppliesPermissionFilterBeforeResultLimit(t *testing.T) {
 			t.Fatalf("invalid result: %+v", item)
 		}
 		seen[item.RelPath] = true
+	}
+}
+
+func TestUploadRequiresExplicitConflictDecision(t *testing.T) {
+	for _, choice := range []string{"rename", "overwrite"} {
+		t.Run(choice, func(t *testing.T) {
+			s := fileTestServer(t)
+			u, err := s.DB.CreateUser("admin", "unused", "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			m, err := s.DB.CreateMount("data", "data", root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, _, err := s.Uploads.Init(u.ID, m.ID, root, "file.txt", 3, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Uploads.WriteChunk(sess.ID, u.ID, 0, strings.NewReader("new")); err != nil {
+				t.Fatal(err)
+			}
+			token, err := s.Auth.IssueToken(u, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := filepath.Join(root, "file.txt")
+			if err := os.WriteFile(dst, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			finish := func(action string, want int) {
+				req := httptest.NewRequest("POST", "/api/upload/complete", strings.NewReader(fmt.Sprintf(`{"uploadId":%q,"mountId":%d,"conflict":%q}`, sess.ID, m.ID, action)))
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				s.Router().ServeHTTP(w, req)
+				if w.Code != want {
+					t.Fatalf("%d %s", w.Code, w.Body.String())
+				}
+			}
+			finish("", 409)
+			if raw, _ := os.ReadFile(dst); string(raw) != "old" {
+				t.Fatal("conflict lost original")
+			}
+			finish(choice, 200)
+			if choice == "rename" {
+				if raw, _ := os.ReadFile(dst); string(raw) != "old" {
+					t.Fatal("rename lost original")
+				}
+				dst = filepath.Join(root, "file (1).txt")
+			}
+			if raw, _ := os.ReadFile(dst); string(raw) != "new" {
+				t.Fatalf("bad upload %q", raw)
+			}
+		})
 	}
 }
 

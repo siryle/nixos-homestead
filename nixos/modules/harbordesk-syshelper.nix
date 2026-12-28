@@ -650,7 +650,6 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       HD_STORAGE_UUID = homestead.storage.uuid;
       HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
       HD_DOCKER_ROOT = if ssd.enable then "${ssd.mountPoint}/docker" else "/var/lib/docker";
-      HD_HARBORDESK_PORT = if (cfg.enable && cfg.openFirewall) then toString cfg.port else "";
       HD_SAMBA_ENABLE = if (homestead.storage.enable && homestead.samba.enable) then "1" else "0";
       HARBORDESK_ALLOWED_UIDS = "0,${toString homestead.admin.uid}";
     };

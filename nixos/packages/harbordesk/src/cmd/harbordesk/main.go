@@ -49,19 +49,8 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if err := workspace.RestoreBackup(root, stacks, *restore); err != nil {
+		if err := workspace.RestoreBackupWithCompanion(root, stacks, *restore, *companion); err != nil {
 			log.Fatal(err)
-		}
-		if *companion {
-			data, e := workspace.ReadSyshelperBundle(*restore)
-			if e != nil {
-				log.Fatal(e)
-			}
-			if len(data) > 0 {
-				if e = syshelper.ImportBackupBundle(filepath.Join(root, "syshelper"), data); e != nil {
-					log.Fatal(e)
-				}
-			}
 		}
 		fmt.Println("工作台配置已恢复，可使用相同的数据与栈目录启动 HarborDesk")
 		return
@@ -85,7 +74,20 @@ func main() {
 			log.Fatal(err)
 		}
 		defer db.Close()
-		if err := workspace.CreateBackup(context.Background(), db, root, stacks, *backup); err != nil {
+		var opts workspace.BackupOptions
+		state := filepath.Join(root, "syshelper")
+		if _, err := os.Stat(state); err == nil {
+			_, raw, err := syshelper.ExportBackupBundle(state)
+			if err != nil {
+				log.Fatal(err)
+			}
+			opts.SyshelperBundle = raw
+		} else if !os.IsNotExist(err) || os.Getenv("HD_RECOVERY") != "" {
+			log.Fatal(err)
+		} else {
+			log.Print("仅备份工作台，未包含宿主机配置")
+		}
+		if err := workspace.CreateBackupWithOptions(context.Background(), db, root, stacks, *backup, opts); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Println("工作台配置备份已完成")
@@ -132,6 +134,13 @@ func runHealthcheck(cfg server.Config, release bool) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck configuration: %v\n", err)
 		return 1
+	}
+	if raw := os.Getenv("HD_FIREWALL_PID"); release && raw != "" {
+		pid, _ := strconv.Atoi(raw)
+		if !server.ManagementPortReady(port, pid, time.Now().Add(-20*time.Second)) {
+			fmt.Fprintf(os.Stderr, "管理端口 %d 尚未通过防火墙检查\n", port)
+			return 1
+		}
 	}
 	host := cfg.Host
 	if host == "" || host == "0.0.0.0" {

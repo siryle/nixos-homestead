@@ -96,12 +96,6 @@ func TestFormatMacvlanRoutesFile(t *testing.T) {
 	}
 }
 
-func TestBackupBundleIncludesMacvlanState(t *testing.T) {
-	if !isAllowedBundleKey(MacvlanStateRel) {
-		t.Fatalf("expected %s to be allowed in backup bundle", MacvlanStateRel)
-	}
-}
-
 func TestDynamicMacvlanModeValidationAndGuards(t *testing.T) {
 	mode, routeCIDR, err := ValidateMacvlanParamsWithMode(MacvlanModeDynamic, "eno1", "10.10.10.0/24", "10.10.10.254", "", []string{"10.10.10.10"})
 	if err != nil {

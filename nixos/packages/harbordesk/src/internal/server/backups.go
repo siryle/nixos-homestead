@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
 
@@ -91,7 +91,18 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			items = append(items, backup{id, "完整工作台配置", info.Size(), info.ModTime().UTC().Format(time.RFC3339Nano)})
+			label := "工作台配置（不含宿主机配置）"
+			if raw, err := workspace.ReadSyshelperBundle(filepath.Join(root, entry.Name())); err != nil {
+				label = "备份异常（无法读取宿主机配置）"
+			} else if len(raw) > 0 {
+				var bundle syshelper.BackupBundle
+				if json.Unmarshal(raw, &bundle) == nil && bundle.Format == syshelper.SyshelperBackupFormat {
+					label = "工作台与宿主机配置"
+				} else {
+					label = "备份异常（宿主机配置无效）"
+				}
+			}
+			items = append(items, backup{id, label, info.Size(), info.ModTime().UTC().Format(time.RFC3339Nano)})
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt > items[j].CreatedAt })
 		writeJSON(w, 200, items)
@@ -111,17 +122,28 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id = uuid.NewString()
-	task := s.fsServer.Tasks.Start(user.ID, "workspace-backup", "备份完整工作台配置", "账号、挂载、容器与托管栈配置", func(ctx context.Context, update func(int64, int64)) error {
+	task := s.fsServer.Tasks.Start(user.ID, "workspace-backup", "备份工作台配置", "账号、挂载、容器与托管栈配置", func(ctx context.Context, update func(int64, int64)) error {
 		var syshelperBundle []byte
 		if hm := s.hostMgr(); hm != nil && hm.helper != nil && hm.helper.SocketExists() {
 			var raw json.RawMessage
 			if err := hm.helper.Call(ctx, "backup.export", user.Username, nil, &raw); err != nil {
-				log.Printf("[backups] warning: syshelper backup.export failed (continuing without companion state): %v", err)
-			} else if len(raw) > 0 && json.Valid(raw) {
-				syshelperBundle = raw
+				return fmt.Errorf("导出宿主机配置失败：%w", err)
 			}
+			var bundle syshelper.BackupBundle
+			if json.Unmarshal(raw, &bundle) != nil || bundle.Format != syshelper.SyshelperBackupFormat {
+				return fmt.Errorf("宿主机配置无效")
+			}
+			syshelperBundle = raw
 		}
 		recovery := s.recoveryManifest(ctx)
+		if os.Getenv("HD_RECOVERY") != "" {
+			if len(recovery) == 0 {
+				return fmt.Errorf("NAS 恢复清单无效")
+			}
+			if len(syshelperBundle) == 0 {
+				return fmt.Errorf("宿主机助手不可用，无法创建完整备份")
+			}
+		}
 		return s.spApp.WithWorkspaceSnapshot(func() error {
 			return workspace.CreateBackupWithOptions(ctx, s.fsDB.SQL, s.cfg.DataDir, s.cfg.StacksDir, filepath.Join(root, id+".zip"), workspace.BackupOptions{
 				SyshelperBundle: syshelperBundle, Recovery: recovery,

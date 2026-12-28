@@ -112,6 +112,12 @@ export function FileActionModal({
   const [shareUrl, setShareUrl] = useState('');
   const [pendingFiles, setPendingFiles] = useState<File[]>(() => initialFiles);
   const [dragOver, setDragOver] = useState(false);
+  type ConflictChoice = 'rename' | 'skip' | 'overwrite';
+  const [conflict, setConflict] = useState<{
+    file: string;
+    choose: (choice: ConflictChoice, all: boolean) => void;
+  } | null>(null);
+  const [applyAll, setApplyAll] = useState(false);
   const uploadController = useRef<AbortController | null>(null);
   const uploadSessions = useRef(new Map<File, {
     uploadId: string;
@@ -357,6 +363,10 @@ export function FileActionModal({
     const completed = new Set<File>();
     try {
       const totalFiles = list.length;
+      const totalBytes = list.reduce((sum, file) => sum + file.size, 0);
+      let processed = 0;
+      let skipped = 0;
+      let batchChoice: ConflictChoice | undefined;
       for (let fileIdx = 0; fileIdx < totalFiles; fileIdx++) {
         const file = list[fileIdx];
         let uploadId = '';
@@ -397,7 +407,8 @@ export function FileActionModal({
               session.uploaded.add(i);
             }
             const fileRatio = (i + 1) / chunks;
-            const overall = Math.round(((fileIdx + fileRatio) / totalFiles) * 100);
+            const bytes = processed + Math.min(file.size, (i + 1) * chunkSize);
+            const overall = totalBytes ? Math.min(99, Math.floor(bytes * 100 / totalBytes)) : 0;
             setProgressPct(overall);
             setProgress(
               `${file.name} · ${Math.round(fileRatio * 100)}%${
@@ -405,11 +416,41 @@ export function FileActionModal({
               }`,
             );
           }
-          await request('/api/upload/complete', {
+          const finish = (choice?: ConflictChoice) => request('/api/upload/complete', {
             method: 'POST',
             signal: controller.signal,
-            body: JSON.stringify({ uploadId, mountId: Number(mountId) }),
+            body: JSON.stringify({ uploadId, mountId: Number(mountId), conflict: choice }),
           });
+          setProgress(`${file.name} · 正在合并并保存…`);
+          try {
+            await finish();
+          } catch (error) {
+            if ((error as { status?: number }).status !== 409) throw error;
+            setProgress('等待处理同名文件');
+            const choice = batchChoice ?? await new Promise<ConflictChoice>((resolve, reject) => {
+              const abort = () => reject(new Error('已取消上传'));
+              if (controller.signal.aborted) return abort();
+              controller.signal.addEventListener('abort', abort, { once: true });
+              setApplyAll(false);
+              setConflict({
+                file: file.name,
+                choose: (value, all) => {
+                  controller.signal.removeEventListener('abort', abort);
+                  if (all) batchChoice = value;
+                  setConflict(null);
+                  resolve(value);
+                },
+              });
+            });
+            if (choice === 'skip') {
+              await request(`/api/upload/${uploadId}`, { method: 'DELETE' });
+              skipped++;
+            } else {
+              setProgress(`${file.name} · 正在合并并保存…`);
+              await finish(choice);
+            }
+          }
+          processed += file.size;
           uploadSessions.current.delete(file);
           completed.add(file);
         } catch (e) {
@@ -425,13 +466,14 @@ export function FileActionModal({
       onDone();
       setPendingFiles([]);
       setProgressPct(100);
-      setProgress('上传完成');
+      setProgress(skipped ? `上传完成，已跳过 ${skipped} 个文件` : '上传完成');
     } catch (e) {
       setPendingFiles(list.filter(file => !completed.has(file)));
       setError(controller.signal.aborted ? '已取消上传' : (e as Error).message);
       if (completed.size > 0) onDone();
     } finally {
       setBusy(false);
+      setConflict(null);
       uploadController.current = null;
     }
   }
@@ -473,7 +515,7 @@ export function FileActionModal({
               onClick={onClose}
               className={`h-8 ${buttonClass}`}
             >
-              {mode === 'upload' && progress === '上传完成' ? '完成' : '取消'}
+              {mode === 'upload' && progress.startsWith('上传完成') ? '完成' : '取消'}
             </button>
           )}
           <button
@@ -619,6 +661,20 @@ export function FileActionModal({
               </div>
             )}
 
+            {conflict && (
+              <div role="group" aria-label="同名文件处理" className="rounded-lg border border-[var(--border)] p-3 space-y-3 text-xs">
+                <p className="break-all">“{conflict.file}”已存在。覆盖将替换原文件。</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button type="button" className={buttonClass} onClick={() => conflict.choose('rename', applyAll)}>自动重命名</button>
+                  <button type="button" className={buttonClass} onClick={() => conflict.choose('skip', applyAll)}>跳过</button>
+                  <button type="button" className={buttonClass} style={{ color: 'var(--danger)' }} onClick={() => conflict.choose('overwrite', applyAll)}>覆盖</button>
+                  {pendingFiles.length > 1 && <label className="flex items-center gap-2 ml-auto">
+                    <input type="checkbox" checked={applyAll} onChange={e => setApplyAll(e.target.checked)} />
+                    应用到后续同名文件
+                  </label>}
+                </div>
+              </div>
+            )}
             {/* Progress bar */}
             {(busy || progress) && (
               <div className="space-y-1.5">
@@ -626,7 +682,7 @@ export function FileActionModal({
                   <span
                     role="status"
                     className={
-                      progress === '上传完成'
+                      progress.startsWith('上传完成')
                         ? 'text-[var(--success)] font-medium'
                         : 'text-[var(--fg-2)] truncate'
                     }
@@ -643,7 +699,7 @@ export function FileActionModal({
                     style={{
                       width: `${progressPct}%`,
                       background:
-                        progress === '上传完成'
+                        progress.startsWith('上传完成')
                           ? 'var(--success)'
                           : 'var(--accent)',
                     }}

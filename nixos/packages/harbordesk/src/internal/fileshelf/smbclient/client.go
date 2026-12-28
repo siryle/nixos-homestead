@@ -223,6 +223,15 @@ func (c *Conn) ReadFile(rel string, maxBytes int64) ([]byte, os.FileInfo, error)
 	return data, fi, err
 }
 
+func (c *Conn) UploadExclusive(rel string, r io.Reader) error {
+	tmp := path.Join(path.Dir(rel), ".fileshelf-"+uuid.NewString())
+	if err := c.CreateFile(tmp, r); err != nil {
+		return err
+	}
+	defer c.Remove(tmp)
+	return c.Rename(tmp, rel)
+}
+
 func (c *Conn) WriteFile(rel string, r io.Reader) error {
 	tmp := path.Join(path.Dir(rel), ".fileshelf-"+uuid.NewString())
 	if err := c.CreateFile(tmp, r); err != nil {

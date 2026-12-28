@@ -70,7 +70,7 @@ export function WorkspaceBackupsPanel() {
   return (
     <section className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-semibold mr-auto">完整工作台配置备份</h2>
+        <h2 className="text-sm font-semibold mr-auto">工作台配置备份</h2>
         <button
           type="button"
           className={buttonClass}
@@ -148,11 +148,11 @@ export function WorkspaceBackupsPanel() {
         <Modal title="恢复工作台配置" onClose={() => setRestore(false)}>
           <div className="space-y-3 text-sm">
             <p>
-              下载备份并放到 Linux 主机，停止工作台服务后执行恢复。使用空数据目录与空栈目录，恢复程序会校验文件和数据库，避免覆盖已有 NAS 数据。
+              完整恢复请使用包含宿主机配置的可信备份。仅恢复工作台时请移除 --restore-companion。下载备份并放到 Linux 主机，停止工作台服务后执行恢复。使用空数据目录与空栈目录，恢复程序会校验文件和数据库，避免覆盖已有 NAS 数据。
             </p>
             <pre className="rounded-lg bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap break-all">
               {
-                'sudo systemctl stop harbordesk\nsudo env HARBORDESK_DATA_DIR=/var/lib/harbordesk-restored HARBORDESK_STACKS_DIR=/opt/stacks-restored /usr/local/bin/harbordesk --restore /path/harbordesk-backup.zip'
+                'sudo systemctl stop harbordesk\nsudo env HARBORDESK_DATA_DIR=/var/lib/harbordesk-restored HARBORDESK_STACKS_DIR=/opt/stacks-restored /usr/local/bin/harbordesk --restore-companion --restore /path/harbordesk-backup.zip'
               }
             </pre>
             <p className="text-xs text-[var(--fg-2)]">

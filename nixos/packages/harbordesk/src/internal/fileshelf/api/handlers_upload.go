@@ -217,6 +217,7 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UploadID string `json:"uploadId"`
+		Conflict string `json:"conflict"`
 		MountID  int64  `json:"mountId"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
@@ -241,45 +242,82 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "115 网盘不支持网页上传")
 		return
 	}
-	if _, _, _, code, msg := s.resolveMountAccess(r, req.MountID, sess.RelPath, true); code != 0 {
-		writeError(w, code, msg)
+	if req.Conflict != "" && req.Conflict != "rename" && req.Conflict != "overwrite" {
+		writeError(w, 400, "无效的同名文件处理方式")
 		return
 	}
+	overwrite := req.Conflict == "overwrite"
+	root := m.Path
+	var publish func(string, string) error
 	if m.Kind == store.MountKindSMB {
-		stagingDir, err := os.MkdirTemp(s.Cfg.UploadTmpDir, "smb_stage-*")
+		root, err = os.MkdirTemp(s.Cfg.UploadTmpDir, "smb_stage-*")
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, 500, err.Error())
 			return
 		}
-		defer os.RemoveAll(stagingDir)
-		errorStatus := http.StatusBadRequest
-		_, cleanRel, err := s.Uploads.CompleteTo(req.UploadID, currentUser(r).ID, stagingDir, func(localTmp, rel string) error {
-			errorStatus = http.StatusInternalServerError
-			f, err := os.Open(localTmp)
+		defer os.RemoveAll(root)
+		publish = func(localTmp, rel string) error {
+			file, err := os.Open(localTmp)
 			if err != nil {
 				return err
 			}
-			defer f.Close()
-			return s.Storage.WriteFromReader(r.Context(), m, rel, f)
-		})
-		if err != nil {
-			writeError(w, errorStatus, err.Error())
+			defer file.Close()
+			return s.Storage.UploadFromReader(r.Context(), m, rel, file, overwrite)
+		}
+	}
+	ext := path.Ext(sess.RelPath)
+	stem := strings.TrimSuffix(sess.RelPath, ext)
+	for attempt := 0; attempt < 10000; attempt++ {
+		rel := sess.RelPath
+		if attempt > 0 {
+			rel = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
+		}
+		if _, _, _, code, msg := s.resolveMountAccess(r, req.MountID, rel, true); code != 0 {
+			writeError(w, code, msg)
 			return
 		}
-		s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, sess.TotalSize, time.Now().Unix())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+		if r.Context().Err() != nil {
+			return
+		}
+		// Probe SMB before assembling a potentially large file for every occupied suffix.
+		// UploadExclusive still enforces non-replacement if another writer wins the race.
+		if publish != nil && !overwrite {
+			if _, e := s.Storage.Stat(r.Context(), m, rel); e == nil {
+				if req.Conflict == "rename" {
+					continue
+				}
+				writeError(w, http.StatusConflict, "同名文件已存在")
+				return
+			} else if !errors.Is(e, os.ErrNotExist) {
+				writeError(w, http.StatusInternalServerError, e.Error())
+				return
+			}
+		}
+		full, cleanRel, err := s.Uploads.CompleteUpload(req.UploadID, currentUser(r).ID, root, rel, overwrite, publish)
+		if errors.Is(err, os.ErrExist) {
+			if req.Conflict == "rename" {
+				continue
+			}
+			writeError(w, http.StatusConflict, "同名文件已存在")
+			return
+		}
+		if err != nil {
+			status := http.StatusBadRequest
+			if publish != nil {
+				status = http.StatusInternalServerError
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		if publish != nil {
+			s.Indexer.UpsertMeta(m.ID, cleanRel, path.Base(cleanRel), false, sess.TotalSize, time.Now().Unix())
+		} else if fi, err := os.Stat(full); err == nil {
+			s.Indexer.UpsertEntry(m.ID, cleanRel, fi)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "relPath": cleanRel})
 		return
 	}
-
-	full, cleanRel, err := s.Uploads.Complete(req.UploadID, currentUser(r).ID, m.Path)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if fi, serr := os.Stat(full); serr == nil {
-		s.Indexer.UpsertEntry(m.ID, cleanRel, fi)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relPath": cleanRel})
+	writeError(w, 400, "无法分配不重名的目标路径")
 }
 
 func (s *Server) handleUploadAbort(w http.ResponseWriter, r *http.Request) {

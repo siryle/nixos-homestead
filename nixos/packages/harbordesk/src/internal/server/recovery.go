@@ -16,6 +16,9 @@ func (s *Server) recoveryManifest(ctx context.Context) json.RawMessage {
 	}
 	port, _ := strconv.Atoi(s.cfg.Port)
 	profile["port"] = port
+	if fw, ok := profile["firewall"].(map[string]any); ok {
+		fw["firewallPorts"] = []int{port}
+	}
 	profile["harborDesk"] = Version
 	if target, e := os.Readlink("/run/current-system"); e == nil {
 		profile["system"] = target

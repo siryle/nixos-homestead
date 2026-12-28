@@ -136,7 +136,31 @@ func newScriptManagerSQL(db *sql.DB, doc *workspace.Document, dataDir string, de
 		return nil, err
 	}
 	if db != nil {
-		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS user_scripts (
+		// Table creation and the legacy import are one transaction. An existing
+		// empty table means the administrator deliberately removed every script.
+		var exists bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_scripts')").Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			var list []*UserScript
+			if doc != nil {
+				raw, err := doc.Load()
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+				if len(raw) > 0 {
+					if err := json.Unmarshal(raw, &list); err != nil {
+						return nil, fmt.Errorf("解析用户脚本配置失败：%w", err)
+					}
+				}
+			}
+			tx, err := db.Begin()
+			if err != nil {
+				return nil, err
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`CREATE TABLE user_scripts (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			description TEXT NOT NULL DEFAULT '',
@@ -151,7 +175,19 @@ func newScriptManagerSQL(db *sql.DB, doc *workspace.Document, dataDir string, de
 			schedule TEXT NOT NULL DEFAULT '',
 			last_scheduled_at TEXT NOT NULL DEFAULT ''
 		)`); err != nil {
-			return nil, err
+				return nil, err
+			}
+			for _, item := range list {
+				if item == nil || item.ID == "" {
+					continue
+				}
+				if err := upsertScript(tx, item); err != nil {
+					return nil, err
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
 		}
 		rows, err := db.Query(`SELECT id, name, description, script, created_at, updated_at, last_run, last_status, last_exit_code, last_duration_ms, last_task_id, schedule, last_scheduled_at FROM user_scripts ORDER BY created_at ASC`)
 		if err != nil {
@@ -179,30 +215,7 @@ func newScriptManagerSQL(db *sql.DB, doc *workspace.Document, dataDir string, de
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		if len(m.scripts) == 0 && doc != nil {
-			raw, err := doc.Load()
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
-			}
-			if len(raw) > 0 {
-				var list []*UserScript
-				if err := json.Unmarshal(raw, &list); err != nil {
-					return nil, fmt.Errorf("解析用户脚本配置失败：%w", err)
-				}
-				for _, item := range list {
-					if item == nil || item.ID == "" {
-						continue
-					}
-					if item.LastStatus == "running" {
-						item.LastStatus = "error"
-					}
-					m.scripts[item.ID] = item
-				}
-				if err := m.saveLocked(); err != nil {
-					return nil, err
-				}
-			}
-		} else if dirty {
+		if dirty {
 			if err := m.saveLocked(); err != nil {
 				log.Printf("[scripts] failed to clear orphaned running markers: %v", err)
 			}
@@ -292,21 +305,19 @@ ON CONFLICT(id) DO UPDATE SET
 	schedule = excluded.schedule,
 	last_scheduled_at = excluded.last_scheduled_at`
 
+func upsertScript(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, s *UserScript) error {
+	_, err := db.Exec(upsertUserScriptSQL, s.ID, s.Name, s.Description, s.Script, s.CreatedAt, s.UpdatedAt, s.LastRun, s.LastStatus, s.LastExitCode, s.LastDurationMs, s.LastTaskID, s.Schedule, s.LastScheduledAt)
+	return err
+}
+
 func (m *scriptManager) saveScriptLocked(s *UserScript) error {
 	if s == nil {
 		return nil
 	}
 	if m.db != nil {
-		var exitCode any
-		if s.LastExitCode != nil {
-			exitCode = *s.LastExitCode
-		}
-		_, err := m.db.Exec(upsertUserScriptSQL,
-			s.ID, s.Name, s.Description, s.Script, s.CreatedAt, s.UpdatedAt,
-			s.LastRun, s.LastStatus, exitCode, s.LastDurationMs, s.LastTaskID,
-			s.Schedule, s.LastScheduledAt,
-		)
-		return err
+		return upsertScript(m.db, s)
 	}
 	return m.saveLocked()
 }
@@ -326,21 +337,8 @@ func (m *scriptManager) saveLocked() error {
 			return err
 		}
 		defer tx.Rollback()
-		stmt, err := tx.Prepare(upsertUserScriptSQL)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
 		for _, s := range m.scripts {
-			var exitCode any
-			if s.LastExitCode != nil {
-				exitCode = *s.LastExitCode
-			}
-			if _, err := stmt.Exec(
-				s.ID, s.Name, s.Description, s.Script, s.CreatedAt, s.UpdatedAt,
-				s.LastRun, s.LastStatus, exitCode, s.LastDurationMs, s.LastTaskID,
-				s.Schedule, s.LastScheduledAt,
-			); err != nil {
+			if err := upsertScript(tx, s); err != nil {
 				return err
 			}
 		}

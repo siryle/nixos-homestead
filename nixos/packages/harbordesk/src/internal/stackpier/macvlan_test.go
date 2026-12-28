@@ -75,6 +75,23 @@ func TestValidateMacvlanCreateInputAndCLIArgs(t *testing.T) {
 	}
 }
 
+func TestManualAddressModeRequiresReservedPool(t *testing.T) {
+	for _, host := range []string{"", "192.168.1.20"} {
+		req := NetworkCreateRequest{Parent: "eno1", Subnet: "10.0.0.0/24", Mode: "dynamic"}
+		if validateMacvlanCreateInput(&req, host) == nil {
+			t.Fatal("no reserved address")
+		}
+		req.Gateway = "10.0.0.1"
+		if err := validateMacvlanCreateInput(&req, host); err != nil || req.IPRange != "10.0.0.1/32" {
+			t.Fatalf("gateway: %+v %v", req, err)
+		}
+		req.HostAccess = true
+		if validateMacvlanCreateInput(&req, host) == nil {
+			t.Fatal("missing parent in subnet")
+		}
+	}
+}
+
 func TestDockerAPICreateMacvlanPayload(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

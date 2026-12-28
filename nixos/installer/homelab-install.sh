@@ -326,6 +326,7 @@ echo "=== Detected block devices ==="
 lsblk -o NAME,PATH,SIZE,TYPE,MODEL,SERIAL,FSTYPE,LABEL,UUID,MOUNTPOINTS
 echo
 
+declare -A candidate_seq=()
 if [[ -z "$TARGET_DISK" ]]; then
   matched=()
   candidates=()
@@ -340,6 +341,7 @@ if [[ -z "$TARGET_DISK" ]]; then
     if [[ "$path" == /dev/loop* || "$path" == /dev/ram* || "$path" == /dev/sr* || "$path" == /dev/zram* ]]; then
       continue
     fi
+    candidate_seq["$path"]=$(cat "/sys/class/block/${path##*/}/diskseq") || die "Cannot identify $path"
     candidates+=("$path|$size|$model|$serial")
     if [[ "$model" == *"$EXPECTED_MODEL"* || "$serial" == "$EXPECTED_SERIAL" ]]; then
       matched+=("$path")
@@ -377,6 +379,29 @@ TARGET_DISK="$(readlink -f "$TARGET_DISK")"
 if [[ -n "$boot_parent_disk" && "$TARGET_DISK" == "$boot_parent_disk" ]]; then
   die "Refusing to wipe the live boot device: $TARGET_DISK"
 fi
+
+disk_sequence() {
+  local seq
+  seq=$(cat "/sys/class/block/${TARGET_DISK##*/}/diskseq") || return 1
+  [[ "$seq" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$seq"
+}
+target_seq=$(disk_sequence) || die "Cannot identify target disk"
+[[ "${candidate_seq[$TARGET_DISK]:-$target_seq}" == "$target_seq" ]] || die "Selected disk changed"
+
+check_target() {
+  local uuids mounts seq
+  seq=$(disk_sequence) || die "Target disappeared"
+  [[ "$seq" == "$target_seq" ]] || die "Target disk was replaced"
+  uuids=$(lsblk -rno UUID "$TARGET_DISK") || die "Cannot read target UUIDs"
+  if grep -Fixq -- "$PROTECTED_DATA_UUID" <<<"$uuids"; then
+    die "SAFETY ABORT: $TARGET_DISK contains protected data partition UUID $PROTECTED_DATA_UUID!"
+  fi
+  mounts=$(lsblk -rno MOUNTPOINTS "$TARGET_DISK") || die "Cannot inspect target mounts"
+  if ((! DRY_RUN)) && [[ "$mounts" =~ [^[:space:]] ]]; then
+    die "Target disk $TARGET_DISK has mounted partitions; unmount them first."
+  fi
+}
 
 check_replacement() {
   local devices
@@ -417,20 +442,11 @@ if [[ -n "$RECOVER" ]]; then
   umount "$original"
 fi
 
-# Hard safety barrier: never touch the existing 1.8T XFS data disk.
-if lsblk -rno UUID "$TARGET_DISK" 2>/dev/null | grep -iq "^${PROTECTED_DATA_UUID}$"; then
-  die "SAFETY ABORT: $TARGET_DISK contains protected data partition UUID $PROTECTED_DATA_UUID!"
-fi
+check_target
 
 disk_bytes="$(lsblk -dnbo SIZE "$TARGET_DISK")"
 disk_mib=$((disk_bytes / 1048576))
 ((disk_mib >= 12288)) || die "Target disk $TARGET_DISK is too small (${disk_mib} MiB; need >= 12288 MiB)"
-
-if lsblk -rno MOUNTPOINT "$TARGET_DISK" | grep -q '[^[:space:]]'; then
-  if ((! DRY_RUN)); then
-    die "Target disk $TARGET_DISK has mounted partitions; unmount them first."
-  fi
-fi
 
 if [[ "$TARGET_DISK" =~ [0-9]$ ]]; then
   part_prefix="${TARGET_DISK}p"
@@ -756,6 +772,7 @@ else
 fi
 
 if [[ -n "$RECOVER" ]]; then check_replacement; fi
+check_target
 log "Partitioning $TARGET_DISK..."
 wipefs -af "$TARGET_DISK"
 parted -s "$TARGET_DISK" mklabel gpt
@@ -764,9 +781,13 @@ parted -s "$TARGET_DISK" set 1 esp on
 parted -s "$TARGET_DISK" mkpart swap linux-swap "${efi_end}MiB" "${swap_end}MiB"
 parted -s "$TARGET_DISK" mkpart root ext4 "${swap_end}MiB" "${root_end}MiB"
 parted -s "$TARGET_DISK" mkpart ssddata xfs "${root_end}MiB" "100%"
-partprobe "$TARGET_DISK" || true
+partprobe "$TARGET_DISK" || die "Partition table refresh failed"
 udevadm settle
 
+check_target
+for part in "$part1" "$part2" "$part3" "$part4"; do
+  [[ -b "$part" && "$(lsblk -dnpro PKNAME "$part")" == "$TARGET_DISK" ]] || die "Unexpected partition $part"
+done
 log "Formatting partitions..."
 mkfs.fat -F 32 -n NIXOS_EFI "$part1"
 mkswap -L NIXOS_SWAP "$part2"

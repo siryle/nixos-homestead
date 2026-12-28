@@ -188,6 +188,34 @@ test('remote file deletion discloses permanent removal and requires confirmation
   assert.deepEqual(calls,[['file.trash',{ids:['2::remote.txt'],permanentIds:['2::remote.txt']}]]);
 });
 
+test('upload waits for conflict choices and measures bytes until publication', async () => {
+  const decisions = [];
+  let started = 0;
+  let finish;
+  globalThis.fetch = async (url, init = {}) => {
+    if (url === '/api/upload/init') return Response.json({ session: { uploadId: String(++started), totalChunks: 1 }, uploadedChunks: [] });
+    if (url === '/api/upload/complete') {
+      const { conflict, uploadId } = JSON.parse(init.body);
+      if (!conflict) return Response.json({ error: 'conflict' }, { status: 409 });
+      decisions.push(conflict);
+      if (uploadId === '2') await new Promise(resolve => { finish = resolve; });
+    }
+    return Response.json({});
+  };
+  await render('FileActionModal', {
+    mode: 'upload', files: [], mounts: [{ id: '1', name: 'NAS', type: 'local', access: 'rw' }], mountId: '1', folder: '',
+    initialFiles: [new File(['a'], 'a.txt'), new File(['123456789'], 'b.txt')], onClose: noop, onDone: noop,
+  });
+  await click('开始上传（2）');
+  assert.match(document.body.textContent, /等待处理同名文件10%/);
+  await act(async () => document.querySelector('[aria-label="同名文件处理"] input').click());
+  await click('自动重命名');
+  assert.deepEqual(decisions, ['rename', 'rename']);
+  assert.match(document.body.textContent, /正在合并并保存…99%/);
+  await act(async () => finish());
+  assert.match(document.body.textContent, /上传完成100%/);
+});
+
 test('failed upload publication retries retained chunks without reuploading completed files', async () => {
   const calls = [];
   let completions = 0;

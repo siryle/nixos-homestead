@@ -1,13 +1,47 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"harbordesk/internal/workspace"
 )
+
+func TestDeletedLegacyScriptStaysDeleted(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	doc, err := workspace.NewDocument(db, "scripts", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Save([]byte(`[{"id":"old","name":"legacy","schedule":"* * * * *"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	m, err := newScriptManagerSQL(db, doc, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.remove("old"); err != nil {
+		t.Fatal(err)
+	}
+	m, err = newScriptManagerSQL(db, doc, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.scripts) != 0 {
+		t.Fatal("legacy script imported twice")
+	}
+}
 
 func TestUserScriptsCRUDAndRun(t *testing.T) {
 	app, host, cookies := liveTestServer(t)

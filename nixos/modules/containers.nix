@@ -13,7 +13,7 @@ let
   macvlanFwEnabled = cfg.storage.enable && config.networking.firewall.enable;
   hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
   fwServiceEnabled = hostFwEnabled || macvlanFwEnabled;
-  harbordeskFwPort = if (cfg.harbordesk.enable && cfg.harbordesk.openFirewall) then toString cfg.harbordesk.port else "";
+  manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall;
   sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
 
   dockerHostFwScript = pkgs.writeShellApplication {
@@ -25,6 +25,7 @@ let
       gawk
       gnugrep
       gnused
+      systemd
       iproute2
       iptables
     ];
@@ -37,7 +38,7 @@ let
       MV_ROUTES_FILE="/run/harbordesk-macvlan/routes"
       MV_PORTS_FILE="/run/harbordesk-macvlan/ports"
       AUTO_ALLOW_HOST_PORTS=${if autoAllowHostNetwork then "1" else "0"}
-      HD_FW_PORT=${lib.escapeShellArg harbordeskFwPort}
+      MANAGE_HD=${if manageHarborDesk then "1" else "0"}
       SAMBA_FW_ENABLED=${lib.escapeShellArg sambaFwEnabled}
       CONFIGURED_IFACES=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedInterfaces})
 
@@ -62,6 +63,7 @@ let
         flush_chain iptables "$CHAIN"
         flush_chain ip6tables "$CHAIN"
         flush_chain iptables "$MV_CHAIN"
+        rm -f "$MV_PORTS_FILE"
         exit 0
       fi
 
@@ -185,21 +187,15 @@ let
         done < "$MV_ROUTES_FILE"
       }
 
-      read_macvlan_tcp_ports() {
-        local p
-        if [ -n "$HD_FW_PORT" ]; then
-          printf '%s\n' "$HD_FW_PORT"
-        fi
-        if [ "$SAMBA_FW_ENABLED" = "1" ]; then
-          printf '445\n'
-        fi
-        if [ -r "$MV_PORTS_FILE" ]; then
-          while read -r p _; do
-            if [[ "$p" =~ ^[0-9]{1,5}$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; then
-              printf '%s\n' "$p"
-            fi
-          done < "$MV_PORTS_FILE"
-        fi
+      # Only the management server PID owns the current and reserved listeners.
+      # Never trust a port supplied by an unprivileged request or a child process.
+      management_ports() {
+        local pid="$1"
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+        ss -H -ltnp | awk -v owner="pid=$pid," '
+          index($0,owner) && $4 !~ /^(127\.|\[::1\]:)/ && match($4,/:[0-9]+$/) {
+            print substr($4,RSTART+1)
+          }' | sort -un
       }
 
       expected_macvlan_rules() {
@@ -262,25 +258,35 @@ let
       reconcile() {
         local ifaces_text="" ports_text="" mv_routes="" mv_tcp_ports="" mv_rules="" sig
         local chain_ok=1 mv_ok=1 v4_ok=1 v6_ok=1 mv_apply_ok=1 v6_present=0
+        local hd_pid="" hd_ports="" lan_ports="" port
+        ifaces_text="$(get_active_ifaces)"
         if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ]; then
-          ifaces_text="$(get_active_ifaces)"
           ports_text="$(collect_host_ports)"
         fi
+        if [ "$MANAGE_HD" = "1" ]; then
+          hd_pid="$(systemctl show --property MainPID --value harbordesk.service)" || return 1
+          hd_ports="$(management_ports "$hd_pid")" || return 1
+        fi
+        lan_ports="$ports_text"
+        while read -r port; do
+          [ -n "$port" ] || continue
+          lan_ports+=$'\n'"both:tcp:$port"
+        done <<< "$hd_ports"
         mv_routes="$(read_macvlan_routes)"
-        mv_tcp_ports="$(read_macvlan_tcp_ports | sort -un || true)"
+        mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; } | sed '/^$/d' | sort -un)"
         mv_rules="$(expected_macvlan_rules "$mv_routes" "$ports_text" "$mv_tcp_ports")"
-        sig="ifaces=[$ifaces_text]|ports=[$ports_text]|mv=[$mv_routes]|mvtcp=[$mv_tcp_ports]"
+        sig="pid=[$hd_pid]|ifaces=[$ifaces_text]|ports=[$lan_ports]|mv=[$mv_routes]|mvtcp=[$mv_tcp_ports]"
 
         if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
           chain_ok=0
-        elif ! chain_rules_match iptables 4 "$ifaces_text" "$ports_text"; then
+        elif ! chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
           chain_ok=0
         fi
         if ip6tables -w -nL nixos-fw >/dev/null 2>&1; then
           v6_present=1
           if ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
             chain_ok=0
-          elif ! chain_rules_match ip6tables 6 "$ifaces_text" "$ports_text"; then
+          elif ! chain_rules_match ip6tables 6 "$ifaces_text" "$lan_ports"; then
             chain_ok=0
           fi
         fi
@@ -295,13 +301,13 @@ let
         fi
 
         if [ "$sig" != "$last_sig" ] || [ "$chain_ok" -eq 0 ] || [ "$mv_ok" -eq 0 ]; then
-          if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ]; then
-            if ! apply_family_rules iptables 4 "$ifaces_text" "$ports_text"; then
+          if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] || [ "$MANAGE_HD" = "1" ]; then
+            if ! apply_family_rules iptables 4 "$ifaces_text" "$lan_ports"; then
               v4_ok=0
               printf '[homelab-docker-host-fw] WARNING: iptables update failed; will retry.\n' >&2
             fi
             if [ "$v6_present" -eq 1 ]; then
-              if ! apply_family_rules ip6tables 6 "$ifaces_text" "$ports_text"; then
+              if ! apply_family_rules ip6tables 6 "$ifaces_text" "$lan_ports"; then
                 v6_ok=0
                 printf '[homelab-docker-host-fw] WARNING: ip6tables update failed; IPv4 rules remain intact, will retry.\n' >&2
               fi
@@ -320,6 +326,16 @@ let
             fi
             last_sig="$sig"
           fi
+        fi
+        if [ "$last_sig" = "$sig" ] && [ "$v4_ok$v6_ok$mv_apply_ok" = 111 ] &&
+           [ -n "$hd_ports" ] && [ -n "$ifaces_text" ] &&
+           iptables -w -C nixos-fw -j "$CHAIN" 2>/dev/null &&
+           chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
+          install -d -m 0755 /run/harbordesk-macvlan
+          printf '%s\n' "$hd_ports" | awk -v pid="$hd_pid" '{print $1, pid}' > "$MV_PORTS_FILE.tmp" &&
+            mv -f "$MV_PORTS_FILE.tmp" "$MV_PORTS_FILE"
+        else
+          rm -f "$MV_PORTS_FILE"
         fi
       }
 

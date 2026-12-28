@@ -4,12 +4,13 @@ let
   homestead = config.homestead;
   cfg = homestead.harbordesk;
   openFirewall = cfg.openFirewall;
+  manageFirewall = openFirewall && config.networking.firewall.enable
+    && !(builtins.elem cfg.host [ "127.0.0.1" "::1" "localhost" ]);
   cookieSecure = cfg.cookieSecure;
   trustedProxies = cfg.trustedProxies;
   trustedInterfaces = homestead.samba.trustedInterfaces;
-  # Declarative firewall only opens cfg.port; if the port is changed later in
-  # the HarborDesk Web UI, update homestead.harbordesk.port and rebuild to match.
-  firewallPorts = [ cfg.port ];
+  # The firewall reconciler tracks live HarborDesk listeners, including a
+  # reserved new port during the workbench restart handoff.
   probeHost =
     if cfg.host == "0.0.0.0" then "127.0.0.1"
     else if cfg.host == "::" then "[::1]"
@@ -34,6 +35,10 @@ let
     export HOST=${lib.escapeShellArg cfg.host} PORT=${toString cfg.port}
     export HARBORDESK_DATA_DIR=${lib.escapeShellArg dataPath}
     for attempt in {1..12}; do
+      ${lib.optionalString manageFirewall ''
+        HD_FIREWALL_PID="$("${pkgs.systemd}/bin/systemctl" show --property MainPID --value harbordesk.service)" || HD_FIREWALL_PID=0
+        export HD_FIREWALL_PID
+      ''}
       if ${harbordeskPkg}/bin/harbordesk -check-release; then exit 0; fi
       ${pkgs.coreutils}/bin/sleep 2
     done
@@ -152,12 +157,6 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
 
   environment.systemPackages = [ harbordeskPkg checkRelease ];
 
-  networking.firewall.interfaces = lib.mkIf openFirewall (
-    lib.genAttrs trustedInterfaces (_: {
-      allowedTCPPorts = firewallPorts;
-    })
-  );
-
   systemd.services.homestead-recovery-check = {
     description = "Verify NAS services on the first boot after recovery";
     wantedBy = [ "multi-user.target" ];
@@ -200,6 +199,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
       HD_RECYCLE_DAYS = toString homestead.samba.recycle.retentionDays;
       HD_SHARE_PATHS = builtins.toJSON (lib.mapAttrsToList (_: rel: "${homestead.storage.mountPoint}/${rel}") homestead.samba.shares);
+      HD_MANAGED_FIREWALL = if manageFirewall then "1" else "0";
       HD_RECOVERY = builtins.toJSON {
         version = 1;
         inherit (homestead) hostName network;
@@ -207,7 +207,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
         storage = { inherit (homestead.storage) uuid fsType mountPoint; };
         ssd = { inherit (ssd) uuid fsType mountPoint; };
         inherit (homestead.samba) shares trustedInterfaces;
-        firewall = { inherit openFirewall firewallPorts; };
+        firewall = { inherit openFirewall; firewallPorts = [ cfg.port ]; };
       };
       HOST = cfg.host;
       PORT = toString cfg.port;
