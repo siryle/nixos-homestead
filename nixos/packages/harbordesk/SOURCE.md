@@ -1,34 +1,34 @@
-# HarborDesk 源码
+# HarborDesk 源码说明
 
-`src/` 初始完整导入 HarborDesk，当前版本见 [VERSION](src/VERSION)；历史来源为 `D:\Gitea\HarborDesk`
-的 main 分支提交 `f8df3dd`（经典侧栏版）。
+`src/` 保存 HarborDesk 的完整应用源码（当前版本见 [VERSION](src/VERSION)）。历史初始快照来自 `D:\Gitea\HarborDesk` 的 `main` 分支提交 `f8df3dd`（经典侧栏版），此后直接在本仓库内维护。
 
-包含 Git 跟踪的后端、前端、锁文件、测试、部署参考、文档及历史验证日志（`docs/validation/`）。
-不包含原仓库的 `.git`、`node_modules`、运行数据、密钥、`bin` 构建目录、
-重复的 NixOS 参考模块
-（`deploy/nixos/harbordesk-syshelper.nix`，正式模块位于 `nixos/modules/harbordesk-syshelper.nix`）
-以及前端构建产物（`internal/webui/dist/`，由 Nix 构建时通过 `buildNpmPackage` 现场生成）。
-原仓库保持独立；此次复制源码快照，不改写两个仓库的提交历史。
+## 目录边界
 
-后续直接在本项目的 `src/` 内维护应用。default.nix 从 src/VERSION
-读取版本，按 package-lock.json 构建前端，再编译带嵌入前端的主程序和
-syshelper，两者继续由现有 NixOS 服务模块引用。
-启用仓库提交钩子（`git config core.hooksPath .githooks`）后，`.githooks/pre-commit` 会在功能代码变更提交时自动递增 HarborDesk 版本号，CI 会通过 `node nixos/packages/harbordesk/src/scripts/bump-version.mjs --check` 校验版本一致性。
+- **包含**：后端 Go 代码、前端 React/Vite 代码、依赖锁文件、测试、部署参考和说明文档。
+- **不包含**：原仓库 `.git`、`node_modules`、运行数据、密钥、`bin/` 构建目录、本地 `docs/validation/` 验证日志、重复的参考模块（`deploy/nixos/harbordesk-syshelper.nix`，正式模块位于 `nixos/modules/harbordesk-syshelper.nix`），以及前端产物 `internal/webui/dist/`（由 Nix 构建现场生成）。
 
-修改依赖时，更新 Go/npm 锁文件和 default.nix 中相应的固定依赖哈希。
-只修改业务代码不需要更新依赖哈希。
+## 构建与测试
 
-当前固定 Go 1.27.5 源码及其校验和，满足 go.mod 要求；Nixpkgs 其他输入
-继续使用本项目的 flake.lock。前端测试与可离线运行的 Go 单元测试（含 `./internal/fileshelf/...` 与 `./internal/server`）均随
-Nix 构建执行。`default.nix` 的 `source` 过滤会保留 `scripts/`（供 `web/test/version.test.mjs` 引用），并排除 `.version-state.json`、`deploy/` 和 `docs/`。
-
-仓库根目录构建：
+[default.nix](default.nix) 从 `src/VERSION` 读取版本号，按 `web/package-lock.json` 构建前端，再编译嵌入前端的 `harbordesk` 与 `harbordesk-syshelper`。当前固定 Go `1.27.5` 源码以满足 `go.mod` 要求。
 
 ```sh
+# 使用 Nix 完整构建（含前端 npm test 与 Go 离线单测）
 nix build --no-write-lock-file path:./nixos#harbordesk
+
+# 本地开发前端
+cd nixos/packages/harbordesk/src/web && npm ci && npm run build && npm test
+
+# 本地运行 Go 测试（测试 ./internal/webui 前需先执行前端 npm run build）
+cd nixos/packages/harbordesk/src && go test ./...
 ```
 
-开发前端在 `src/web` 内运行 npm ci、npm run build 和 npm test；
-脱离 Nix 在 `src/` 内运行 `go build` 或 `go test ./internal/webui` 前，
-需先在 `src/web` 执行 `npm run build` 生成 `internal/webui/dist/`。
-后端其他离线包可直接在 `src/` 内运行 `go test ./...`。
+> `default.nix` 的源码过滤会保留 `scripts/`（供 `web/test/version.test.mjs` 引用），并排除 `.version-state.json`、`deploy/` 与 `docs/`。
+
+## 依赖与版本维护
+
+- **只改业务代码**：无需修改依赖哈希。
+- **改动依赖**：同步更新 `go.mod`/`go.sum` 或 `web/package-lock.json`，并更新 [default.nix](default.nix) 中的 `vendorHash` / `npmDepsHash`。
+- **自动递增版本**：执行 `git config core.hooksPath .githooks` 后，`.githooks/pre-commit` 会在功能代码提交时自动更新版本号；校验命令为：
+  ```sh
+  node nixos/packages/harbordesk/src/scripts/bump-version.mjs --check
+  ```

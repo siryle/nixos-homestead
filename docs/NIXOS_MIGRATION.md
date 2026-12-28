@@ -3,19 +3,18 @@
 ## 已确定的范围
 
 - 主系统为 NixOS，CPU 为 x86_64，内存为 16GB，使用 UEFI 启动。
-- 实机 `10.10.10.10` 已完成部署并纳入 `nixos/hosts/homeserver-prod/` 管理（见 [实机升级与维护手册](NIXOS_UPGRADE.md)）。
+- 实机 `10.10.10.10` 已完成部署并纳入 `nixos/hosts/homeserver-prod/` 管理（真实分区 UUID、`eno1` 静态地址、HarborDesk `v1.3.6`，见 [实机升级与维护手册](NIXOS_UPGRADE.md)）。
 - 系统盘与数据盘属于不同物理磁盘。系统分区允许重装，数据分区必须保留。
 - 保留 SSH、Samba、Docker，并使用 HarborDesk Linux 原生实现替代 Dockge；不保留 mdserver-web，不需要为面板部署 Debian 虚拟机。
-- 数据盘 UUID 和布局待实机确认；暂不启用 mergerfs。
+- 通用模板 `nixos/hosts/homeserver/` 中的未知硬件信息仍保持为空，供离线 ISO 安装向导按目标机器现场生成，不推测磁盘 UUID、网卡名和分区布局；暂不启用 mergerfs。
 
-主机配置骨架已位于 `nixos/`，安装步骤见 [NIXOS_SETUP.md](NIXOS_SETUP.md)。
-真实硬件信息未知的部分保持为空，不推测磁盘 UUID、网卡名和分区布局。
+主机配置位于 `nixos/`，安装步骤见 [NIXOS_SETUP.md](NIXOS_SETUP.md)。
 
 ## 管理边界
 
 | 对象 | 管理方式 |
 | --- | --- |
-| 启动、网络、SSH、用户、防火墙 | NixOS 原生模块 |
+| 启动、网络、SSH、用户、防火墙 | NixOS 原生模块（含 `docker.autoAllowHostNetwork`、`docker.allowBridgeHostAccess`、macvlan 与同网桥发布端口规则） |
 | 数据盘 | 主盘 `/srv/storage`（1.8T XFS）与可选副盘 `/srv/data-ssd`（512G 盘剩余 `p4`）均按真实分区 UUID 挂载，保留已有文件系统 |
 | Samba | NixOS 原生服务，按 `samba.shares` 共享主盘 `data/`、`media/`、`public/`（需 `admin` 登录，不共享 `ssdData`），默认启用 `Avahi` / `samba-wsdd` 发现与 `vfs_recycle` 回收站 |
 | Docker 引擎 | NixOS 模块（`modules/containers.nix`） |
@@ -83,7 +82,7 @@ HarborDesk 直接以原生进程运行在宿主机，Compose 中的绑定挂载�
 
 ## 管理入口
 
-SSH 按 `admin.allowPasswordAuth` 控制普通用户密码登录；`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时才允许。
+SSH 按 `admin.allowPasswordAuth` 控制普通用户密码登录；`root` SSH 密码登录默认关闭（`prohibit-password`），仅在显式设置 `admin.allowRootPasswordLogin = true` 时才允许（`homeserver-prod` 已启用）。
 管理员保留正常登录 shell，sudo 使用目标机器上设置的管理员密码。
 
 Samba 只监听指定局域网接口与回环接口，默认在该接口上开放 TCP `445`（SMB3 + 加密），并在启用 `homestead.samba.discovery` 时额外放行 `Avahi`（mDNS `homeserver.local`，UDP `5353`）与 `samba-wsdd`（Windows 网络自动发现，UDP `3702` / TCP `5357`）。
@@ -91,7 +90,14 @@ Samba 只监听指定局域网接口与回环接口，默认在该接口上开�
 所有托管共享默认启用 `vfs_recycle` 回收站（`homestead.samba.recycle`，默认目录 `.smb_recycle`，保留 `30` 天，由 `homelab-smb-recycle-cleanup.timer` 每日清理过期文件及空子目录）；HarborDesk 通过 `syshelper` 生成托管 `smb.conf` 时也会保留相同 `vfs_recycle` 配置。
 
 HarborDesk 工作台默认监听 `0.0.0.0:80`，并在 `samba.trustedInterfaces`（实际局域网网卡）上放行 TCP `80`（`v1.1.9` 起已移除 Linky 反代及 `7999` 端口）。
+`harbordesk.service` 以 `admin.name` 运行，持 `CAP_NET_BIND_SERVICE` 绑定 `80` 端口，并设置 `NoNewPrivileges = false` 以允许内置 Web 终端执行 `sudo -i` / `su`。
 HarborDesk 通过附加组 `docker` 访问 Docker socket，可控制宿主机容器，因此只向可信管理员提供账号。
+
+Docker 相关防火墙由四条独立链维护：
+- `homelab-docker-pub`（`homelab-docker-published-fw.service`）：允许同网桥访问已发布端口。
+- `homelab-docker-host`（`homelab-docker-host-fw.service`）：在受信任局域网网卡上放行 `network_mode: host` 容器端口与 HarborDesk 实时管理端口。
+- `homelab-macvlan-host`（`homelab-docker-host-fw.service` 与 `harbordesk-syshelper`）：按 `/run/harbordesk-macvlan/routes` 维护 macvlan 宿主机互通。
+- `homelab-docker-trusted`（`homelab-docker-host-fw.service`，受 `docker.allowBridgeHostAccess` 控制，默认 `true`）：动态允许所有 Docker 桥接网络容器（如 WireGuard/VPN 网关 `mirage`）访问 HarborDesk 实时管理端口、Samba（`445`）和宿主机网络容器端口。
 
 ## 版本与回退
 
@@ -105,10 +111,9 @@ NixOS 系统回退不会恢复应用数据库或撤销数据迁移，仍需独�
 
 ## 验证状态
 
-- 已提供针对存储挂载依赖的 NixOS 虚拟机测试。
-- 已在 VMware 中完成 Nix 求值、系统构建、安装、启动、服务启用及挂载停止/恢复测试，见 [验证记录](VMWARE_VALIDATION.md)。
-- `checks.x86_64-linux.storage` 已通过求值，尚未执行其中的自动化 QEMU 测试。
-- 尚未在真实服务器硬件上执行安装及故障恢复测试。
+- 实机 `10.10.10.10`（`homeserver-prod`）已运行 `system-74-link`（HarborDesk `v1.3.6`），通过局域网访问、健康检查、27 个容器及 `mirage` WireGuard 桥接访问实测。
+- 已在 VMware 中完成 Nix 求值、系统构建、断网离线 ISO 装机、外接存储、审计回归与挂载停止/恢复验证，见 [验证记录](VMWARE_VALIDATION.md)。
+- `checks.x86_64-linux.storage` 已通过求值，尚未执行其中的自动化 QEMU 测试；物理拔盘与断电恢复演练仍建议在维护窗口按需执行。
 
 参考：
 

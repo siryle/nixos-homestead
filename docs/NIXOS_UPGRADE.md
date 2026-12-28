@@ -87,6 +87,9 @@ systemctl is-active homelab-storage-ready homelab-data-ssd-ready docker samba-sm
 
 # 按工作台实际运行端口检查服务与版本
 sudo /run/current-system/sw/bin/harbordesk-check-release
+
+# 若启用了 docker.allowBridgeHostAccess = true，可核实桥接放行规则已同步
+sudo iptables -S homelab-docker-trusted | head -n 10
 ```
 
 ---
@@ -115,7 +118,7 @@ sudo /run/current-system/sw/bin/harbordesk-check-release
 
 ### 步骤 3：在 VMware Linux 虚拟机预验证
 
-1. 同步代码至 VMware 验证机（`192.168.80.128`），保留 VM 专属的 `hardware-configuration.nix`、`vm-validation.nix`、`settings.nix`。
+1. 同步代码至 VMware 验证机（`192.168.80.129`），保留 VM 专属的 `hardware-configuration.nix`、`vm-validation.nix`、`settings.nix`。
 2. 执行构建与检查：
    ```bash
    nix --extra-experimental-features 'nix-command flakes' flake check --no-write-lock-file path:./nixos
@@ -138,7 +141,7 @@ sudo /run/current-system/sw/bin/harbordesk-check-release
 
 ## 4. 场景 C：升级 HarborDesk 应用本身
 
-1. 更新 `nixos/packages/harbordesk/src/` 内的源码（不要提交 `internal/webui/dist/` 和 `docs/validation/`，参见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
+1. 更新 `nixos/packages/harbordesk/src/` 内的源码（不要提交 `internal/webui/dist/`，本地 `docs/validation/` 目录也不会进入 Git 或 Nix 构建，参见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
 2. 如改动了依赖：
    - `go.mod` / `go.sum` 变更 → 同步更新 `nixos/packages/harbordesk/default.nix` 的 `vendorHash`
    - `web/package.json` / `web/package-lock.json` 变更 → 在 LF 行尾下更新 `npmDepsHash`（`.gitattributes` 已固定 `package-lock.json`、`go.mod`、`go.sum` 为 `eol=lf`）
@@ -254,9 +257,14 @@ sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 
 ---
 
-## 8. 实机迁移记录（2026-12-26）
+## 8. 实机里程碑记录
 
-### 10.10.10.10 迁移至 Git 仓库与 `homeserver-prod`
+### 2026-12-28 / 29：审计修复、`v1.3.6` 离线 ISO 与桥接访问放行
+
+- `da7b4a7`（`system-72-link`）：完成 12 项审计问题修复（安装器 `diskseq` 复核、同名上传冲突处理、备份完整性校验与回滚、管理端口与防火墙联动、旧脚本一次性迁移、macvlan 路由自愈与清理等），HarborDesk 升至 `v1.3.6`，并重新生成离线 ISO（SHA-256 见 [nixos-homestead-installer-26.11-x86_64.iso.sha256](../nixos-homestead-installer-26.11-x86_64.iso.sha256)）。
+- `cd4929c`（`system-74-link`）：新增 `homestead.docker.allowBridgeHostAccess = true`（`homelab-docker-trusted`），自动放行全部 Docker 桥接网络容器（如 WireGuard/VPN 网关 `mirage`）访问 HarborDesk、Samba（`445`）和宿主机网络容器端口。
+
+### 2026-12-26：10.10.10.10 迁移至 Git 仓库与 `homeserver-prod`
 
 1. **源码构建与全仓审查修复（`712c72b`）**：切换到从 `nixos/packages/harbordesk/src/` 构建 HarborDesk v1.2.0，移除旧预编译二进制；补齐离线 ISO 的 `harbordesk-syshelper.nix` 闭包、`bindsTo` 热插拔联动与 systemd 加固，并开启 Go 离线单测。
 2. **UI 系统维护功能上线 & 切换为 Git 仓库（`0865d57`、`9d5c68e`、`5a4a5b8`）**：

@@ -1,7 +1,12 @@
 # VMware 验证记录
 
 > [!NOTE]
-> 本文档为历史验证记录。记录中出现的 `/srv/storage/appdata/harbordesk` 为迁移前的历史默认路径（当前默认已迁移至 `/srv/storage/system/harbordesk`），`1fbe61b5b277` 为当时测试 ISO 的 Nixpkgs 提交（当前 `nixos/flake.nix` 跟踪 `nixos-26.11` 分支并由 `flake.lock` 锁定）。
+> 本文档按时间倒序记录验证历史。早先记录中的 `/srv/storage/appdata/harbordesk` 为迁移前的历史默认路径（当前默认已迁移至 `/srv/storage/system/harbordesk`），`192.168.80.128` 为旧测试 VM IP（当前为 `192.168.80.129`），`1fbe61b5b277` 为当时测试 ISO 的 Nixpkgs 提交（当前 `nixos/flake.nix` 跟踪 `nixos-26.11` 分支并由 `flake.lock` 锁定）。
+
+## 2026-12-29 生产发布与 Docker 桥接访问验证（`da7b4a7`、`cd4929c`）
+
+- **`da7b4a7`（HarborDesk `v1.3.6`）**：通过 VMware（`192.168.80.129`）构建 `homeserver-prod`（`system-72-link`）并差量部署 26 个 store 路径至 `10.10.10.10`；同步导出并校验离线 ISO `nixos-homestead-installer-26.11-x86_64.iso`（`2020130816` 字节，SHA-256 `25d8099902a6f657ba8feef03d3b15ec14b1615a8635ef74145cbc43c0e465e7`）。未对新 ISO 执行全新虚拟机重装实测。
+- **`cd4929c`（`allowBridgeHostAccess = true`）**：构建并部署 `system-74-link` 至 `10.10.10.10`，仅重启 `homelab-docker-host-fw`（零停机）。实测 `homelab-docker-trusted` 自动加载全部 16 个 Docker 桥接网卡（64 条规则）；从 `mirage` 容器内访问 `http://10.10.10.10/healthz` 返回 `HTTP/1.0 200 OK`，`80`/`445`/`6680`/`19798`/`10.10.10.254:80` 均开放，SMB2 Negotiate 返回与本机 `127.0.0.1:445` 一致的响应头（`fe 53 4d 42`）；其他桥接容器（`waymark`、`gitea`）也可访问 `80`/`445`。
 
 ## 2026-12-28 审计修复回归
 

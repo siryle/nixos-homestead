@@ -13,10 +13,10 @@
 2. 将生成的 `.iso` 写入 U 盘（或放入 Ventoy），以 UEFI 模式（关闭 Secure Boot）启动目标机器。
 3. 以 UEFI 模式启动后，`tty1` 会**自动启动 `sudo homelab-install` 向导**（无需手动敲命令；如需重试或预览，仍可手动执行 `sudo homelab-install` / `sudo homelab-install --dry-run`）。ISO 已内置 `homeserver` 预构建闭包与 `nixpkgs` 源码，向导会优先尝试**纯离线安装**，仅当硬件扫描引入了未内置的额外模块/包时才会回退在线拉取。
 4. 向导会：
-   - 自动匹配 512G 系统盘（默认 `UMISRPEYJ512MML1QWQ` / `5CDFB805B1C0282D`，可通过 `--expected-model` / `--expected-serial` 或同名环境变量覆盖），并**硬阻止**触碰受保护 UUID（默认 `1b56c28a-d39c-4677-847d-6d77b1c22979`，可通过 `--protected-uuid` / `PROTECTED_DATA_UUID` 覆盖）的磁盘。
+   - 自动匹配 512G 系统盘（默认 `UMISRPEYJ512MML1QWQ` / `5CDFB805B1C0282D`，可通过 `--expected-model` / `--expected-serial` 或同名环境变量覆盖），记录内核 `diskseq` 身份并在清盘前再次复核设备身份、挂载状态和受保护 UUID（默认 `1b56c28a-d39c-4677-847d-6d77b1c22979`，可通过 `--protected-uuid` / `PROTECTED_DATA_UUID` 覆盖）。也支持 `--recover /path/nas.zip` 灾难恢复（详见 [NAS_RECOVERY.md](NAS_RECOVERY.md)）。
    - 选择网络模式（默认静态 IP，也支持 DHCP）：交互设置 IPv4 地址、子网掩码（支持 `255.255.255.0` 或 `/24`）、网关与 DNS（逗号或空格分隔）。
    - 交互设置统一管理员用户名（无默认 `admin`，禁止保留系统名）和密码（至少 6 位，两次确认）；该账号密码同时用于 Linux SSH/`sudo`、Samba 和 HarborDesk 首次启动管理员（明文密码不会写入 `settings.nix` 或 `/nix/store`，而是写入一次性 `0600` 引导文件并在首次生效后自动删除）。
-   - 输入大写 `YES` 后自动划分：`p1`（1G FAT32 `/boot`）、`p2`（8G swap）、`p3`（96G ext4 `/`）、`p4`（剩余约 372G XFS `/srv/data-ssd`）。
+   - 输入大写 `YES` 后自动划分：`p1`（1G FAT32 `/boot`）、`p2`（`8G` swap，小盘为 `2G`）、`p3`（96G ext4 `/`）、`p4`（剩余空间 XFS `/srv/data-ssd`，512G 盘约 `372G`）。
    - 生成仅包含 `/`/`/boot`/`swap` 的 `hardware-configuration.nix`，写入包含静态网络（NetworkManager `ensureProfiles`）或 DHCP、`admin.name`、`allowPasswordAuth = true`、1.8T XFS 主盘自动挂载、`ssdData`（`p4`）、多共享 Samba（`data`/`media`/`public`）和 HarborDesk（局域网 `0.0.0.0:80` + 防火墙放行 `80` + 默认挂载整块主数据盘 `storage:/srv/storage:rw` + FFmpeg）的 `settings.nix`。
    - 调用 `nixos-install`，写入管理员 SSH/`sudo` 密码及一次性 Samba/HarborDesk 引导凭据，然后交互设置 `root`（仅本地恢复）密码。
 5. 重启拔掉 U 盘，使用 `ssh <用户名>@<服务器IP>` 登录即可。首次启动时 `samba-smbd` 会自动导入密码并删除 `/etc/homelab/samba-bootstrap.pass`，`harbordesk` 会在管理员账号初始化成功后自动删除 `/etc/homelab/harbordesk-bootstrap.env`（无需手动执行 `smbpasswd` 或重复在网页创建管理员）。
@@ -144,7 +144,7 @@ ssh -N -L 8090:127.0.0.1:80 <用户名>@服务器IP
 ```
 
 然后访问 `http://127.0.0.1:8090`。手动安装且未提供 `/etc/homelab/harbordesk-bootstrap.env` 时，可通过首次启动向导创建 HarborDesk 管理员账号。
-HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
+HarborDesk 默认以 `admin.name`（`1000:1000`，附加组 `docker`，`UMask = 0007`，`AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ]`，`NoNewPrivileges = false` 以支持内置 Web 终端执行 `sudo -i` / `su`）运行，与 Samba 登录账号完全一致，避免共享目录双向权限冲突。
 HarborDesk 的应用栈目录为 `/srv/storage/stacks`，数据目录默认为 `/srv/storage/system/harbordesk`（可通过 `harbordesk.dataDir` 自定义，含默认为空的 `mounts/`、`runtime/alert-queue/` 和 `syshelper/`）。
 HarborDesk 默认挂载整块主数据盘 `storage:/srv/storage:rw`（即使数据盘没有 `data`/`media`/`public` 子目录也能正常工作；如需限定子目录可通过 `harbordesk.defaultMounts` 自定义）。FileShelf 搜索索引会自动跳过 `appdata`、`system`、`cache`、`backups`、`lost+found`、`@eaDir`、`$RECYCLE.BIN`、`syshelper` 及 `dataDir`，Samba 亦禁止导出 `system/` 与 HarborDesk 数据目录；同时默认启用 `ffmpeg` 视频缩略图支持。
 HarborDesk 默认监听 `0.0.0.0:80`，并在 `samba.trustedInterfaces` 上放行 `80`（`v1.1.9` 起已移除 Linky 反代与 `7999` 端口）。
@@ -226,12 +226,15 @@ sudo nixos-rebuild switch --rollback
 - 原网卡名已不存在时（例如换了主板），等待物理有线网卡协商链路（排除 `lo`/Wi-Fi/Docker 网桥）：
   - **仅有一根网线连通**（`carrier=1`）：自动在运行期将该静态 IP/网关/DNS（若为 `static` 模式）、Samba `interfaces`（`/run/homelab/smb.conf`）及防火墙 TCP `445`/`80` 切到该网卡。
   - **双网口同时插线**（或无网线连通）：拒绝盲猜，保持防火墙与 Samba 收敛并记录日志，避免把服务误暴露到错误网口或 WAN。
-- 永久固化新网卡名：登录后用 `ip -br link` 查新网卡名，修改 `settings.nix` 中的 `network.interface` 与 `samba.trustedInterfaces`，执行 `sudo nixos-rebuild switch --flake path:/etc/nixos/nixos-homestead/nixos#homeserver`。
+- 永久固化新网卡名：登录后用 `ip -br link` 查新网卡名，修改 `settings.nix` 中的 `network.interface` 与 `samba.trustedInterfaces`，执行 `sudo nixos-rebuild switch --flake path:/etc/nixos/nixos-homestead/nixos#<flakeAttr>`（通用模板为 `homeserver`，实机 `10.10.10.10` 为 `homeserver-prod`）。
 
-## 9. Docker `network_mode: host` 端口自动放行
+## 9. Docker 网络与宿主机防火墙联动
 
-[containers.nix](../nixos/modules/containers.nix) 内置了 `homelab-docker-host-fw.service`：
+[containers.nix](../nixos/modules/containers.nix) 内置的 `homelab-docker-host-fw.service` 与 [docker-published-firewall.nix](../nixos/modules/docker-published-firewall.nix) 共同维护四条防火墙链（每 5 秒同步，防火墙重载后自动恢复）：
 
-- 每 5 秒检测运行中 `network_mode: host` 容器实际监听的非回环 TCP/UDP 端口（自动跳过 `127.*` / `::1`）。
-- 仅在受信任局域网网卡（`samba.trustedInterfaces`；若触发方案 A 单线回退则为 `/run/homelab/active-iface`）上通过独立链 `homelab-docker-host` 自动放行，容器停止或 Docker 停止后自动撤销。
-- 如需关闭自动放行，在 `settings.nix` 中添加 `docker.autoAllowHostNetwork = false;` 后执行 `nixos-rebuild switch`。
+1. **`homelab-docker-host`**（受 `docker.autoAllowHostNetwork` 控制，默认 `true`）：检测运行中 `network_mode: host` 容器实际监听的非回环 TCP/UDP 端口（自动跳过 `127.*` / `::1`），以及 HarborDesk 实时管理端口，在受信任局域网网卡（或方案 A 回退网卡）上放行，容器停止后自动撤销。
+2. **`homelab-docker-trusted`**（受 `docker.allowBridgeHostAccess` 控制，默认 `true`）：通过 `docker network ls --filter driver=bridge` 动态解析所有 Docker 桥接网卡（`docker0`、`br-*` 与自定义桥接名），自动放行桥接容器访问 HarborDesk 实时监听端口、Samba（`445`）和宿主机网络容器端口。这样像 `mirage` 等桥接模式 VPN/WireGuard 网关容器无需硬编码网卡名即可访问 `http://10.10.10.10` 与 `\\10.10.10.10`。如需隔离桥接容器，可在 `settings.nix` 中设置 `docker.allowBridgeHostAccess = false;`。
+3. **`homelab-macvlan-host`**：按 `/run/harbordesk-macvlan/routes` 维护 macvlan 宿主机互通 shim 网卡的访问规则（ICMP、HarborDesk、Samba `445` 及宿主机网络容器端口）。
+4. **`homelab-docker-pub`**：允许同网桥容器通过宿主机 IP 访问已发布端口，保留显式绑定的宿主机地址限制，不放行仅绑定回环地址的端口。
+
+如需关闭 `network_mode: host` 自动放行，在 `settings.nix` 中添加 `docker.autoAllowHostNetwork = false;` 后执行 `nixos-rebuild switch`。
