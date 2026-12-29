@@ -32,7 +32,7 @@ export function WorkspaceBackupsPanel() {
     })
       .then((data) => {
         if (!controller.signal.aborted) {
-          setItems(data);
+          setItems(Array.isArray(data) ? data : []);
           setError('');
         }
       })

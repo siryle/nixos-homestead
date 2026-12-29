@@ -1264,6 +1264,7 @@ export default function App() {
     return (
       <FilesView
         live={!isDemo}
+        isAdmin={isAdmin}
         initialFolder={fileFolder}
         onNavigateToFolder={(m, path) => {
           setMount(m);

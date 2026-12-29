@@ -68,11 +68,13 @@ import { QuickLookModal } from './QuickLookModal';
 import { RecyclePanel, ShareTools } from './ShareTools';
 import { ShareAddressButton } from './ShareAddressButton';
 import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
+import { StorageMountsPanel } from './StorageMountsPanel';
 
-type FilesSection = PageId | 'storage';
+type FilesSection = PageId | 'storage' | 'mounts';
 
 interface FilesViewProps {
   live?: boolean;
+  isAdmin?: boolean;
   initialFolder?: string;
   onNavigateToFolder?: (mount: string, path: string) => void;
   onPageChange?: (page: PageId) => void;
@@ -90,6 +92,7 @@ interface FilesViewProps {
 
 export function FilesView({
   live = false,
+  isAdmin = true,
   initialFolder = '',
   onNavigateToFolder,
   onPageChange,
@@ -117,7 +120,7 @@ export function FilesView({
     if (next === 'files') {
       setSubFolder('');
     }
-    if (next !== 'storage') {
+    if (next !== 'storage' && next !== 'mounts') {
       onPageChange?.(next);
     }
   };
@@ -516,6 +519,19 @@ export function FilesView({
           <span className="truncate">空间分析</span>
         </span>
       </button>
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={() => switchSection('mounts')}
+          aria-current={page === 'mounts' ? 'page' : undefined}
+          className={`hd-win-nav-item ${page === 'mounts' ? 'is-active' : ''}`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <HardDrive className="w-4 h-4 shrink-0" />
+            <span className="truncate">存储挂载</span>
+          </span>
+        </button>
+      )}
 
       {mounts.length > 0 && (
         <>
@@ -563,7 +579,7 @@ export function FilesView({
             if (!f.starred) return false;
           } else if (page === 'recent') {
             // show all as recent sample
-          } else if (page === 'shares' || page === 'trash' || page === 'storage') {
+          } else if (page === 'shares' || page === 'trash' || page === 'storage' || page === 'mounts') {
             return false;
           } else {
             if (f.mount !== mount) return false;
@@ -608,7 +624,7 @@ export function FilesView({
     rowHeight: 40,
     overscan: 8,
     threshold: 80,
-    enabled: viewMode === 'list' && page !== 'shares' && page !== 'trash' && page !== 'storage',
+    enabled: viewMode === 'list' && page !== 'shares' && page !== 'trash' && page !== 'storage' && page !== 'mounts',
     resetKey: listResetKey,
   });
   const listColSpan = countVisibleListColumns(visibleCols);
@@ -760,6 +776,22 @@ export function FilesView({
               }
             />
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'mounts' && isAdmin) {
+    return (
+      <div className="hd-win-body-layout">
+        {filesSidebar}
+        <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+          <header className="hd-topbar hd-page-header">
+            <h1 className="hd-page-title">存储挂载</h1>
+          </header>
+          <div className="flex-1 min-h-0 overflow-auto p-6">
+            <StorageMountsPanel live={live} mounts={mounts} onAction={onAction} />
+          </div>
         </div>
       </div>
     );

@@ -34,7 +34,6 @@ export interface CommandItem {
 const SETTINGS_SECTIONS: Array<{ tab: string; title: string; subtitle: string; keywords: string }> = [
   { tab: 'general', title: '常规与状态', subtitle: '控制面板 · 运行状态与硬件', keywords: 'status hardware cpu memory fan disk' },
   { tab: 'appearance', title: '外观与桌面', subtitle: '控制面板 · 主题、壁纸与桌面布局', keywords: 'theme wallpaper dark light silk aurora reset layout 主题 壁纸 外观 布局' },
-  { tab: 'resources', title: '存储挂载', subtitle: '控制面板 · 挂载卷与文件搜索索引', keywords: 'mount index 挂载 索引 存储' },
   { tab: 'system', title: '账户与安全', subtitle: '控制面板 · 账号密码与两步验证', keywords: 'account password 2fa totp webdav 账户 密码 两步验证 安全' },
 ];
 
@@ -212,7 +211,6 @@ export function FileSearchModal({
       });
     }
     for (const sec of SETTINGS_SECTIONS) {
-      if (!isAdmin && sec.tab === 'resources') continue;
       push({
         id: `settings:${sec.tab}`,
         group: 'settings',
@@ -234,9 +232,9 @@ export function FileSearchModal({
       push({
         id: 'settings:updates',
         group: 'settings',
-        title: '系统更新',
-        subtitle: '控制面板 · NixOS 构建、切换与回滚',
-        keywords: 'update upgrade rollback nixos 系统更新 回滚',
+        title: '更新与备份',
+        subtitle: '控制面板 · NixOS 构建、回滚与工作台备份',
+        keywords: 'update upgrade rollback nixos workbench backup restore 系统更新 回滚 工作台备份 灾难恢复',
         settingsTab: 'updates',
       });
       for (const st of stacks) {

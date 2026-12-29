@@ -414,13 +414,13 @@ test('system settings present one workbench, identity and configuration database
   assert.ok(![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='重启工作台'));
   await click('刷新状态');
   assert.equal(refreshes,1);
-  for (const label of ['外观与桌面','存储挂载','账户与安全']) {
+  for (const label of ['外观与桌面','账户与安全']) {
     await click(label);
     assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'),label);
     assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
     assert.doesNotMatch(document.body.textContent,/HarborDesk 版本/);
   }
-  await click('系统更新');
+  await click('更新与备份');
   assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
   assert.equal([...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='重启工作台').length,0);
   assert.ok(document.querySelector('[aria-label="系统状态"]'));
@@ -656,17 +656,23 @@ test('ordinary users can change their password without seeing admin tabs', async
   assert.ok(document.querySelector('input[autocomplete="current-password"]'));
   assert.ok(!document.body.textContent.includes('创建用户'));
 });
-test('relocated settings keep mounts/accounts in SettingsView and registries/maintenance/backups in StacksView', async () => {
+test('relocated settings keep accounts/workbench-backup in SettingsView, mounts in FilesView, and registries/maintenance/backups in StacksView', async () => {
   globalThis.fetch=async url=>Response.json(String(url)==='/api/harbordesk/backups'?[]:{});
   const calls=[];
   await render('SettingsView',{live:true,isAdmin:true,status:null,currentUser:{id:1,username:'admin',role:'admin'},
     stacks:[],mounts:[],registries:[],automation:{hostLabel:'nas',backupSchedule:'off',updateCheckSchedule:'off',autoUpdateSchedule:'off',blacklist:[]},
     onRefreshStatus:noop,onToast:noop,onAction:async(type,payload)=>calls.push([type,payload])});
+  assert.ok(![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='存储挂载'));
+  assert.ok(![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='工作台备份'));
+  await click('账户与安全');
+  assert.doesNotMatch(document.body.textContent,/应用栈配置定时备份|用户管理|创建用户|工作台配置备份/);
+  await click('更新与备份');
+  assert.match(document.body.textContent,/工作台备份与灾难恢复/);
+
+  await render('FilesView',{live:true,isAdmin:true,page:'files',mount:'1',mounts:[{id:'1',name:'主存储',type:'local',path:'/srv/storage',access:'rw',note:''}],
+    files:[],shares:[],trash:[],onMountChange:noop,onOpenStackEditor:noop,onToast:noop,onAction:async(type,payload)=>calls.push([type,payload])});
   await click('存储挂载');
   for(const heading of ['存储挂载卷','文件搜索索引']) assert.match(document.body.textContent,new RegExp(heading));
-  assert.doesNotMatch(document.body.textContent,/镜像仓库账号|容器镜像维护|应用栈配置定时备份/);
-  await click('账户与安全');
-  assert.doesNotMatch(document.body.textContent,/应用栈配置定时备份|用户管理|创建用户/);
 
   await render('StacksView',{live:true,stacks:[],images:[],volumes:[],networks:[],unusedVols:[],registries:[],
     workspace:{info:{connected:true},backups:[],settings:{hostLabel:'nas',backupSchedule:'off',updateCheckSchedule:'off',autoUpdateSchedule:'off',blacklist:[]}},

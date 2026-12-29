@@ -61,7 +61,7 @@ export function InfraStatusCard({
   onSelectTab,
   onOpenApp,
 }: {
-  onSelectTab?: (tab: 'general' | 'resources' | 'system' | 'notifications' | 'updates') => void;
+  onSelectTab?: (tab: 'general' | 'system' | 'notifications' | 'updates') => void;
   onOpenApp?: (page: PageId) => void;
 }) {
   const [data, setData] = useState<InfraStatus | null>(null);
@@ -215,7 +215,7 @@ export function InfraStatusCard({
           upsSummary,
         )}
         {wrapClick(
-          onOpenApp ? () => onOpenApp('disks') : onSelectTab ? () => onSelectTab('resources') : undefined,
+          onOpenApp ? () => onOpenApp('disks') : undefined,
           snapTone,
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
           'SnapRAID',

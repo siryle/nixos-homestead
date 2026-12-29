@@ -458,7 +458,7 @@ test('BackupView and UpsView render standalone WindowSidebarLayout tabs', async 
       await flushMicrotasks();
     });
     assert.match(env.dom.window.document.body.textContent || '', /用户数据备份/);
-    assert.match(env.dom.window.document.body.textContent || '', /工作台备份/);
+    assert.doesNotMatch(env.dom.window.document.body.textContent || '', /工作台备份/);
     await act(async () => {
       root.render(React.createElement(UpsView, { onToast: () => {} }));
       await flushMicrotasks();
