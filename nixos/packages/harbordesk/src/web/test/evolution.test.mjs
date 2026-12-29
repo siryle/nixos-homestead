@@ -1417,6 +1417,173 @@ test('ResourceView removes duplicate history tab and renders persisted network/d
   }
 });
 
+test('NetworkView renders full-bleed TrafficChart, Caddy settings card, and DDNS tab', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    let runCalled = false;
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u === '/api/host/network/overview') {
+        return new Response(
+          JSON.stringify({
+            manager: 'NetworkManager',
+            bridgeCount: 2,
+            defaultGateway: '10.10.10.254',
+            dnsServers: ['10.10.10.254'],
+            helperConnected: true,
+            interfaces: [],
+            routes: [],
+            listeningPorts: [],
+            trafficHistory: [
+              { timestamp: '22:52:44', interface: 'eno1', rxBytesPerSec: 1024, txBytesPerSec: 2048 },
+              { timestamp: '23:09:17', interface: 'eno1', rxBytesPerSec: 512000, txBytesPerSec: 128000 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/harbordesk/settings/management') {
+        return new Response(JSON.stringify({ httpPort: 80, runningPort: 80, restartRequired: false }), { status: 200 });
+      }
+      if (u === '/api/harbordesk/network/proxy-config') {
+        return new Response(
+          JSON.stringify({
+            draft: { domain: 'nas.example.com', acmeEmail: '', internalTls: false, openFirewall: false, harbordeskPort: 8080, extraConfig: '' },
+            caddyInstalled: false,
+            ddclientInstalled: false,
+            cookieSecure: false,
+            trustedProxies: '',
+            listenPort: 80,
+            publicShareUrl: '',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/harbordesk/network/proxy-check') {
+        return new Response(
+          JSON.stringify({
+            remoteAddr: '10.10.10.5:1234',
+            resolvedClientIP: '10.10.10.5',
+            cookieSecure: false,
+            publicShareUrl: '',
+            requestScheme: 'http',
+            listenPort: 80,
+            warnings: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/harbordesk/network/ddns/run' && init.method === 'POST') {
+        runCalled = true;
+        return new Response(
+          JSON.stringify({
+            settings: {
+              enabled: true,
+              provider: 'cloudflare',
+              domain: 'nas.example.com',
+              zone: '',
+              username: '',
+              hasSecret: true,
+              proxied: false,
+              customUrl: '',
+              intervalMinutes: 5,
+              enableIpv4: true,
+              enableIpv6: false,
+              ipv4ProbeUrl: '',
+              ipv6ProbeUrl: '',
+            },
+            status: {
+              lastCheckAt: '2026-12-29T15:00:00Z',
+              lastUpdateAt: '2026-12-29T15:00:00Z',
+              lastIpv4: '203.0.113.88',
+              lastStatus: 'ok',
+              history: [{ at: '2026-12-29T15:00:00Z', status: 'ok', ipv4: '203.0.113.88', message: '已同步至 cloudflare' }],
+            },
+            running: false,
+            ddclientInstalled: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/harbordesk/network/ddns') {
+        return new Response(
+          JSON.stringify({
+            settings: {
+              enabled: true,
+              provider: 'cloudflare',
+              domain: 'nas.example.com',
+              zone: '',
+              username: '',
+              hasSecret: true,
+              proxied: false,
+              customUrl: '',
+              intervalMinutes: 5,
+              enableIpv4: true,
+              enableIpv6: false,
+              ipv4ProbeUrl: '',
+              ipv6ProbeUrl: '',
+            },
+            status: { lastStatus: 'idle', history: [] },
+            running: false,
+            ddclientInstalled: false,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { NetworkView } = await loadModule('../src/components/NetworkView.tsx');
+    await act(async () => {
+      root.render(React.createElement(NetworkView, { onToast: () => {} }));
+      await flush();
+      await flush();
+    });
+
+    // Edge-to-edge TrafficChart matches viewBox width with zero horizontal inset.
+    const chartSvg = document.querySelector('svg[aria-label="实时吞吐趋势"]');
+    assert.ok(chartSvg);
+    const vbWidth = chartSvg.getAttribute('viewBox').split(' ')[2];
+    const line = chartSvg.querySelector('line');
+    assert.equal(line.getAttribute('x1'), '0');
+    assert.equal(line.getAttribute('x2'), vbWidth);
+
+    // Access & Reverse Proxy tab includes Caddy HTTPS draft panel.
+    const accessBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('访问与反代'));
+    await act(async () => {
+      accessBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok(document.querySelector('[aria-label="Caddy HTTPS 反向代理设置"]'));
+    assert.ok(document.querySelector('[aria-label="反向代理与安全自检"]'));
+
+    // DDNS tab renders settings and triggers manual sync.
+    const ddnsBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('DDNS 动态域名'));
+    assert.ok(ddnsBtn);
+    await act(async () => {
+      ddnsBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok(document.querySelector('[aria-label="DDNS 动态域名设置"]'));
+    const runBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').includes('立即同步'));
+    assert.ok(runBtn);
+    await act(async () => {
+      runBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.equal(runCalled, true);
+    assert.ok((document.body.textContent ?? '').includes('203.0.113.88'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
 test('FilesView switches to 空间分析 without Rules-of-Hooks crash and switches back to mount', async () => {
   const env = setupDom();
   const { createRoot } = await import('react-dom/client');

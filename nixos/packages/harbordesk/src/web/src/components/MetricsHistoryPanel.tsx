@@ -217,7 +217,7 @@ function computeDynamicBounds(
   return [lo, hi];
 }
 
-function useMeasuredWidth(defaultWidth: number): [React.RefObject<HTMLDivElement | null>, number] {
+export function useMeasuredWidth(defaultWidth: number): [React.RefObject<HTMLDivElement | null>, number] {
   const ref = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(defaultWidth);
 

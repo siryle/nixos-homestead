@@ -56,6 +56,8 @@ type infraOverview struct {
 		TrustedProxies string `json:"trustedProxies"`
 		CaddyInstalled bool   `json:"caddyInstalled"`
 		DDNSInstalled  bool   `json:"ddnsInstalled"`
+		DDNSEnabled    bool   `json:"ddnsEnabled"`
+		DDNSStatus     string `json:"ddnsStatus,omitempty"`
 	} `json:"https"`
 	Backup struct {
 		JobCount   int    `json:"jobCount"`
@@ -130,6 +132,12 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 	out.HTTPS.TrustedProxies = strings.TrimSpace(os.Getenv("HARBORDESK_TRUSTED_PROXIES"))
 	out.HTTPS.CaddyInstalled = caddyInst
 	out.HTTPS.DDNSInstalled = ddnsInst
+	if s.ddns != nil {
+		s.ddns.mu.Lock()
+		out.HTTPS.DDNSEnabled = s.ddns.settings.Enabled
+		out.HTTPS.DDNSStatus = s.ddns.status.LastStatus
+		s.ddns.mu.Unlock()
+	}
 
 	if s.dataBackups != nil {
 		s.dataBackups.mu.Lock()

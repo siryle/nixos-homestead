@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.4.6"
+const Version = "1.4.7"
 
 type Config struct {
 	Host             string
@@ -146,6 +146,8 @@ type Server struct {
 	notifications          *notificationManager
 	dataBackups            *dataBackupManager
 	ups                    *upsManager
+	ddns                   *ddnsManager
+	proxyDraftDoc          *workspace.Document
 	managementMu           sync.Mutex
 	terminalsMu            sync.Mutex
 	terminals              map[*websocket.Conn]struct{}
@@ -230,6 +232,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initUPS(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化 UPS 断电保护：%w", err)
+	}
+	if err := s.initDDNS(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化 DDNS 动态域名：%w", err)
 	}
 	if err := s.initMetricsHistory(); err != nil {
 		s.Close()
@@ -435,7 +441,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(7)
+		s.backgroundWG.Add(8)
 		go func() { defer s.backgroundWG.Done(); s.watchMedia(ctx) }()
 		go func() {
 			defer s.backgroundWG.Done()
@@ -460,6 +466,10 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runUPSMonitor(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runDDNSUpdater(ctx)
 		}()
 	}
 }
@@ -492,6 +502,9 @@ func (s *Server) close() {
 	}
 	if s.ups != nil {
 		s.ups.Close()
+	}
+	if s.ddns != nil {
+		s.ddns.Close()
 	}
 	if s.scripts != nil {
 		s.scripts.Close()
@@ -534,6 +547,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/harbordesk/notifications/test", s.requireUnifiedAdmin(http.HandlerFunc(s.notificationTestHandler)))
 	mux.Handle("/api/harbordesk/notifications/history", s.requireUnifiedAdmin(http.HandlerFunc(s.notificationHistoryHandler)))
 	mux.Handle("/api/harbordesk/network/proxy-check", s.requireUnifiedAdmin(http.HandlerFunc(s.handleProxyCheck)))
+	mux.Handle("/api/harbordesk/network/proxy-config", s.requireUnifiedAdmin(http.HandlerFunc(s.handleProxyConfig)))
+	mux.Handle("/api/harbordesk/network/ddns", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDDNS)))
+	mux.Handle("/api/harbordesk/network/ddns/run", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDDNSRun)))
 	mux.Handle("/api/harbordesk/restart", s.requireUnifiedAdmin(http.HandlerFunc(s.restartWorkbench)))
 	mux.HandleFunc("/api/harbordesk/tasks", s.workspaceTasks)
 	mux.HandleFunc("/api/harbordesk/tasks/{id}", s.workspaceTasks)

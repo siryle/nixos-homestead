@@ -20,6 +20,8 @@ export interface InfraStatus {
     trustedProxies: string;
     caddyInstalled: boolean;
     ddnsInstalled: boolean;
+    ddnsEnabled?: boolean;
+    ddnsStatus?: string;
   };
   backup: {
     jobCount: number;
@@ -158,11 +160,20 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
       ? 'warn'
       : 'muted';
 
-  const httpsTone: 'ok' | 'warn' | 'muted' = data.https.cookieSecure
-    ? 'ok'
-    : data.https.caddyInstalled
+  const hasDDNS = Boolean(data.https.ddnsEnabled || data.https.ddnsInstalled);
+  const ddnsLabel = data.https.ddnsEnabled
+    ? data.https.ddnsStatus === 'error'
+      ? 'DDNS 异常'
+      : 'DDNS 运行中'
+    : 'DDNS';
+  const httpsTone: 'ok' | 'warn' | 'muted' =
+    data.https.ddnsEnabled && data.https.ddnsStatus === 'error'
       ? 'warn'
-      : 'muted';
+      : data.https.cookieSecure
+        ? 'ok'
+        : data.https.caddyInstalled
+          ? 'warn'
+          : 'muted';
 
   const backupSummary =
     data.backup.jobCount === 0
@@ -249,10 +260,12 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
           <Lock className="w-3.5 h-3.5 shrink-0" />,
           'HTTPS / DDNS',
           data.https.cookieSecure
-            ? `已启用${data.https.ddnsInstalled ? ' · DDNS' : ''}`
+            ? `已启用${hasDDNS ? ` · ${ddnsLabel}` : ''}`
             : data.https.caddyInstalled
-              ? 'Caddy 已就绪'
-              : '局域网 HTTP',
+              ? `Caddy 已就绪${hasDDNS ? ` · ${ddnsLabel}` : ''}`
+              : hasDDNS
+                ? `局域网 HTTP · ${ddnsLabel}`
+                : '局域网 HTTP',
         )}
       </div>
     </section>
