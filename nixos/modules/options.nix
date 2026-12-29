@@ -88,6 +88,37 @@ let
       "username"
       "passwordFile"
     ];
+    snapraid = [
+      "enable"
+      "parityFiles"
+      "contentFiles"
+      "dataDisks"
+      "exclude"
+      "syncSchedule"
+      "scrubEnable"
+      "scrubSchedule"
+      "scrubPercent"
+      "scrubOlderThanDays"
+    ];
+    httpsProxy = {
+      enable = null;
+      domain = null;
+      acmeEmail = null;
+      internalTLS = null;
+      openFirewall = null;
+      extraConfig = null;
+      ddns = [
+        "enable"
+        "protocol"
+        "server"
+        "zone"
+        "username"
+        "passwordFile"
+        "interval"
+        "usev4"
+        "usev6"
+      ];
+    };
     maintenance = {
       gc = [
         "enable"
@@ -536,7 +567,7 @@ in
 
       exclude = mkOption {
         type = types.listOf types.str;
-        default = [ "*.unrecoverable" "/tmp/" "/lost+found/" ".smb_recycle/" ".fileshelf_trash/" ];
+        default = [ "*.unrecoverable" "/tmp/" "/lost+found/" ".smb_recycle/" ".fileshelf_trash/" "/system/harbordesk/" ];
         description = "Patterns excluded from SnapRAID sync and scrub.";
       };
 
@@ -625,6 +656,12 @@ in
           type = types.str;
           default = "";
           description = "Optional ddclient server hostname override.";
+        };
+
+        zone = mkOption {
+          type = types.str;
+          default = "";
+          description = "Optional DNS zone name (required by some ddclient protocols such as Cloudflare API v4 for subdomains).";
         };
 
         username = mkOption {
@@ -798,6 +835,10 @@ in
   };
 
   config = {
+    # Shared alert-queue group declared unconditionally so producer modules
+    # (ups, snapraid, maintenance) remain valid even when HarborDesk is disabled.
+    users.groups.harbordesk-alert = { };
+
     assertions = lib.optionals (host != null) [
       {
         assertion = builtins.isAttrs host;
@@ -949,6 +990,7 @@ in
           enable = mapHost [ "httpsProxy" "ddns" "enable" ];
           protocol = mapHost [ "httpsProxy" "ddns" "protocol" ];
           server = mapHost [ "httpsProxy" "ddns" "server" ];
+          zone = mapHost [ "httpsProxy" "ddns" "zone" ];
           username = mapHost [ "httpsProxy" "ddns" "username" ];
           passwordFile = mapHost [ "httpsProxy" "ddns" "passwordFile" ];
           interval = mapHost [ "httpsProxy" "ddns" "interval" ];

@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.9"
+const Version = "1.4.0"
 
 type Config struct {
 	Host             string
@@ -482,6 +482,10 @@ func (s *Server) close() {
 		s.bgCancel()
 	}
 	s.backgroundWG.Wait()
+	// Stop Task Center jobs (including async data-backup tasks) before closing managers and notifications.
+	if s.fsServer != nil && s.fsServer.Tasks != nil {
+		s.fsServer.Tasks.Close()
+	}
 	if s.dataBackups != nil {
 		s.dataBackups.Close()
 	}
@@ -500,7 +504,6 @@ func (s *Server) close() {
 	}
 	if s.fsDB != nil {
 		if s.fsServer != nil {
-			s.fsServer.Tasks.Close()
 			_ = s.fsServer.Close()
 		}
 		_ = s.fsDB.Close()
@@ -537,6 +540,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/harbordesk/data-backups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDataBackups)))
 	mux.Handle("/api/harbordesk/ups", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
 	mux.Handle("/api/harbordesk/ups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
+	mux.Handle("/api/harbordesk/infra/status", s.requireUnifiedAdmin(http.HandlerFunc(s.handleInfraStatus)))
 	mux.Handle("/api/harbordesk/scripts", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))
 	mux.Handle("/api/harbordesk/scripts/{id}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))
 	mux.Handle("/api/harbordesk/scripts/{id}/{action}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))

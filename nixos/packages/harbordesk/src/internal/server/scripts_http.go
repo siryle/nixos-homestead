@@ -412,6 +412,25 @@ func (s *Server) handleScriptRunStream(w http.ResponseWriter, r *http.Request, i
 		timeout = defaultScriptTimeout
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	// Periodically re-verify session validity during long-running foreground scripts.
+	recheckDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-recheckDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !s.validUnifiedAdmin(r) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	done := make(chan struct{})
 	started := time.Now()
 	item.LastRun = started.UTC().Format(time.RFC3339)
@@ -427,6 +446,7 @@ func (s *Server) handleScriptRunStream(w http.ResponseWriter, r *http.Request, i
 
 	defer m.wg.Done()
 	defer close(done)
+	defer close(recheckDone)
 	defer cancel()
 	defer lf.Close()
 

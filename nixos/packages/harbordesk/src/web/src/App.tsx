@@ -9,6 +9,7 @@ import {
   runDemoAction,
 } from './api';
 import { AuthGate } from './components/AuthGate';
+import { TabErrorBoundary } from './components/TabErrorBoundary';
 import { ClassicSidebarShell } from './components/ClassicSidebarShell';
 import { DesktopTopBar } from './components/desktop/DesktopTopBar';
 import {
@@ -923,13 +924,7 @@ export default function App() {
     [refreshLive],
   );
 
-  const handleLogout = useCallback(async () => {
-    try {
-      await authLogout();
-    } catch (e) {
-      showToast(`退出登录失败：${e instanceof Error ? e.message : String(e)}`);
-      return;
-    }
+  const resetSessionState = useCallback(() => {
     currentUser.current = null;
     ++refreshGeneration.current;
     ++hardwareGeneration.current;
@@ -953,39 +948,27 @@ export default function App() {
     dispatchWin({ type: 'reset' });
     setMenuOpen(false);
     setCtxMenu(null);
-  }, [showToast]);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await authLogout();
+    } catch (e) {
+      showToast(`退出登录失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    resetSessionState();
+  }, [resetSessionState, showToast]);
 
   useEffect(() => {
     const onExpired = () => {
       if (!currentUser.current) return;
-      currentUser.current = null;
-      ++refreshGeneration.current;
-      ++hardwareGeneration.current;
-      setAuthUser(null);
-      setSnapshot(null);
-      setHardware(null);
-      setTasks([]);
-      setTasksConnected(false);
-      prevTaskStates.current.clear();
-      setActiveModalTaskId(null);
-      setPendingTaskId(null);
-      setSearchOpen(false);
-      setShortcutsOpen(false);
-      setGlobalShare(null);
-      setPendingCompose(null);
-      setPendingStackEditor(null);
-      setPendingSettingsTab(null);
-      setFileFolder('');
-      setClassicPage('files');
-      setClassicTermMounted(false);
-      dispatchWin({ type: 'reset' });
-      setMenuOpen(false);
-      setCtxMenu(null);
+      resetSessionState();
       showToast('登录会话已过期，请重新登录');
     };
     window.addEventListener('harbordesk:session-expired', onExpired);
     return () => window.removeEventListener('harbordesk:session-expired', onExpired);
-  }, [showToast]);
+  }, [resetSessionState, showToast]);
 
   const openShortcutMenu = useCallback(
     (source: 'desktop' | 'menu' | 'empty', appId: PageId | undefined, x: number, y: number) => {
@@ -1397,7 +1380,7 @@ export default function App() {
                     <div className="p-6 text-sm text-[var(--fg-2)]">正在加载页面…</div>
                   }
                 >
-                  {renderAppContent('terminal')}
+                  <TabErrorBoundary label="终端">{renderAppContent('terminal')}</TabErrorBoundary>
                 </Suspense>
               </WindowVisibilityContext.Provider>
             </div>
@@ -1410,7 +1393,9 @@ export default function App() {
                     <div className="p-6 text-sm text-[var(--fg-2)]">正在加载页面…</div>
                   }
                 >
-                  {renderAppContent(activeClassic)}
+                  <TabErrorBoundary key={activeClassic} label={getAppDef(activeClassic)?.name}>
+                    {renderAppContent(activeClassic)}
+                  </TabErrorBoundary>
                 </Suspense>
               </WindowVisibilityContext.Provider>
             </div>
@@ -1611,7 +1596,9 @@ export default function App() {
                   <div className="p-6 text-sm text-[var(--fg-2)]">正在加载页面…</div>
                 }
               >
-                {renderAppContent(win.id)}
+                <TabErrorBoundary key={win.id} label={getAppDef(win.id)?.name}>
+                  {renderAppContent(win.id)}
+                </TabErrorBoundary>
               </Suspense>
             </div>
           </DesktopWindow>

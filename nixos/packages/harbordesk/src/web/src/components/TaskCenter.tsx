@@ -33,6 +33,7 @@ const SOURCE_LABELS: Record<string, string> = {
   files: '文件',
   containers: '容器',
   scripts: '脚本',
+  backup: '备份',
   system: '工作台',
 };
 
@@ -204,6 +205,7 @@ export function TasksView({
               ['files', '文件'],
               ['containers', '容器'],
               ['scripts', '脚本'],
+              ['backup', '备份'],
               ['system', '工作台'],
             ] as const).map(([id, label]) => (
               <button

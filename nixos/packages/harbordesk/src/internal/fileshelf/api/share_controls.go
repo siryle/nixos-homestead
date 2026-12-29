@@ -7,6 +7,7 @@ import (
 	"harbordesk/internal/fileshelf/auth"
 	"harbordesk/internal/fileshelf/fsops"
 	"harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/httpx"
 	"io"
 	"net"
 	"net/http"
@@ -25,9 +26,12 @@ func (s *Server) reserveDownload(id int64) bool {
 	return n == 1
 }
 func (s *Server) shareEvent(r *http.Request, id int64, action string) {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
+	ip := httpx.ClientIP(r)
+	if ip == "" {
+		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
+		if ip == "" {
+			ip = r.RemoteAddr
+		}
 	}
 	_, _ = s.DB.SQL.Exec("INSERT INTO share_events(share_id,ip,action) VALUES(?,?,?)", id, ip, action)
 	_, _ = s.DB.SQL.Exec("DELETE FROM share_events WHERE share_id=? AND id < (SELECT id FROM share_events WHERE share_id=? ORDER BY id DESC LIMIT 1 OFFSET 99)", id, id)
@@ -53,7 +57,7 @@ func (s *Server) shareControls(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, true)
 		return
 	}
-	rows, e := s.DB.SQL.Query("SELECT datetime(at,'localtime'),ip,action FROM share_events WHERE share_id=? ORDER BY id DESC LIMIT 100", id)
+	rows, e := s.DB.Reader().Query("SELECT datetime(at,'localtime'),ip,action FROM share_events WHERE share_id=? ORDER BY id DESC LIMIT 100", id)
 	if e != nil {
 		writeError(w, 500, "读取失败")
 		return

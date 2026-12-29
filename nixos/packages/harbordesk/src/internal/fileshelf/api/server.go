@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.3.9"
+const Version = "1.4.0"
 
 type ctxKey string
 
@@ -164,8 +164,13 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/auth/password", s.handleChangePassword)
 			pr.Get("/auth/totp/status", s.handleTOTPStatus)
 			pr.Post("/auth/totp/setup", s.handleTOTPSetup)
+			pr.Get("/auth/totp/qr", s.handleTOTPQR)
 			pr.Post("/auth/totp/enable", s.handleTOTPEnable)
 			pr.Post("/auth/totp/disable", s.handleTOTPDisable)
+			pr.Post("/auth/totp/recovery/regenerate", s.handleTOTPRecoveryRegenerate)
+			pr.Get("/auth/webdav-passwords", s.handleListWebDAVPasswords)
+			pr.Post("/auth/webdav-passwords", s.handleCreateWebDAVPassword)
+			pr.Delete("/auth/webdav-passwords/{id}", s.handleDeleteWebDAVPassword)
 			pr.Get("/mounts", s.handleListMounts)
 
 			// Files
@@ -239,6 +244,7 @@ func (s *Server) Router() http.Handler {
 				adm.Get("/admin/users", s.handleAdminListUsers)
 				adm.Post("/admin/users", s.handleAdminCreateUser)
 				adm.Put("/admin/users/{id}/password", s.handleAdminResetPassword)
+				adm.Post("/admin/users/{id}/totp/reset", s.handleAdminResetTOTP)
 				adm.Delete("/admin/users/{id}", s.handleAdminDeleteUser)
 
 				adm.Get("/admin/permissions", s.handleAdminListPermissions)
@@ -417,6 +423,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.TOTPEnabled {
+		if allowed, _ := s.authLimiter.AllowAccount("totp", u.Username); !allowed {
+			writeError(w, http.StatusTooManyRequests, "两步验证失败次数过多，请稍后再试")
+			return
+		}
 		if strings.TrimSpace(req.TOTPCode) == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error":        "请输入两步验证码（或 8 位恢复码）",
@@ -430,12 +440,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ok {
+			s.authLimiter.RecordAccountFailure("totp", u.Username)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error":        "两步验证码或恢复码无效",
 				"totpRequired": true,
 			})
 			return
 		}
+		s.authLimiter.ResetAccountFailure("totp", u.Username)
 	}
 	tok, err := s.Auth.IssueToken(u, 7*24*time.Hour)
 	if err != nil {

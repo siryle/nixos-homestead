@@ -9,6 +9,10 @@ let
     if homestead.harbordesk.dataDir != null
     then homestead.harbordesk.dataDir
     else "${storageMount}/system/harbordesk";
+  alertQueuePath =
+    if homestead.harbordesk.dataDir != null
+    then "${builtins.dirOf dataPath}/harbordesk-alerts"
+    else "${storageMount}/system/harbordesk-alerts";
 
   # Always enqueue a SMART alert JSON for HarborDesk when dataPath is available
   # (guarding with mountpoint only when dataPath resides under storageMount),
@@ -19,7 +23,7 @@ let
     data_dir=${lib.escapeShellArg dataPath}
     admin_user=${lib.escapeShellArg adminName}
     email_to=${lib.escapeShellArg cfg.smartd.email}
-    queue_dir="$data_dir/runtime/alert-queue"
+    queue_dir=${lib.escapeShellArg alertQueuePath}
 
     failtype="''${SMARTD_FAILTYPE:-Health}"
     device="''${SMARTD_DEVICESTRING:-''${SMARTD_DEVICE:-unknown}}"
@@ -51,9 +55,9 @@ let
         ;;
     esac
 
-    if [ "$can_queue" -eq 1 ] && [ -d "$data_dir" ]; then
+    if [ "$can_queue" -eq 1 ]; then
       if [ ! -d "$queue_dir" ]; then
-        ${pkgs.coreutils}/bin/install -d -m 0770 -o "$admin_user" -g "$admin_user" -- "$queue_dir" 2>/dev/null || can_queue=0
+        ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
       fi
       if [ "$can_queue" -eq 1 ]; then
         id="smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -67,8 +71,8 @@ let
             --arg body "$full_msg" \
             --arg at "$at" \
             '{event: $event, severity: $severity, title: $title, body: $body, at: $at}' > "$tmp"; then
-            ${pkgs.coreutils}/bin/chmod 0640 "$tmp" || true
-            ${pkgs.coreutils}/bin/chown "$admin_user:$admin_user" "$tmp" 2>/dev/null || true
+            ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
+            ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
             ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
           else
             ${pkgs.coreutils}/bin/rm -f "$tmp"
@@ -109,7 +113,7 @@ let
     storage_mp=${lib.escapeShellArg storageMount}
     data_dir=${lib.escapeShellArg dataPath}
     admin_user=${lib.escapeShellArg adminName}
-    queue_dir="$data_dir/runtime/alert-queue"
+    queue_dir=${lib.escapeShellArg alertQueuePath}
 
     can_queue=1
     case "$data_dir" in
@@ -120,12 +124,12 @@ let
         ;;
     esac
 
-    if [ "$can_queue" -ne 1 ] || [ ! -d "$data_dir" ]; then
+    if [ "$can_queue" -ne 1 ]; then
       exit 0
     fi
 
     if [ ! -d "$queue_dir" ]; then
-      ${pkgs.coreutils}/bin/install -d -m 0770 -o "$admin_user" -g "$admin_user" -- "$queue_dir" 2>/dev/null || exit 0
+      ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || exit 0
     fi
 
     at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -173,8 +177,8 @@ let
         exit 0
       fi
     fi
-    ${pkgs.coreutils}/bin/chmod 0640 "$tmp" || true
-    ${pkgs.coreutils}/bin/chown "$admin_user:$admin_user" "$tmp" 2>/dev/null || true
+    ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
+    ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
     ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
   '';
 

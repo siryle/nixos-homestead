@@ -53,6 +53,7 @@ type Service struct {
 	mvAppliedRoutes map[string][]string
 	disksCacheMu    sync.Mutex
 	disksCacheAt    time.Time
+	disksCacheGen   uint64
 	disksCacheVal   DiskOverview
 	disksCacheWait  chan struct{}
 	disksCacheErr   error

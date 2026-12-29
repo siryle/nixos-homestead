@@ -226,7 +226,10 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                       title={`删除镜像 ${img.repository}`}
                       aria-label={`删除镜像 ${img.repository}`}
                       disabled={img.inUse}
-                      onClick={() => setRemoveTarget(img)}
+                      onClick={() => {
+                        setError('');
+                        setRemoveTarget(img);
+                      }}
                       className="w-[29px] h-[29px] rounded-[7px] border border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:border-[var(--danger)]/35 grid place-items-center disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Trash2 className="w-[15px] h-[15px]" />
@@ -546,6 +549,11 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
             <p className="text-[var(--fg-2)] leading-relaxed m-0">
               旧镜像删除后将无法离线恢复该版本。共享镜像层可能使实际释放空间小于估算值。
             </p>
+            {error && (
+              <p role="alert" className="text-[var(--danger)] m-0">
+                {error}
+              </p>
+            )}
           </div>
         </Modal>
       )}

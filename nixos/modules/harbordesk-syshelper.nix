@@ -7,6 +7,10 @@ let
   storageMount = homestead.storage.mountPoint;
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
   dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
+  alertQueuePath =
+    if cfg.dataDir != null
+    then "${builtins.dirOf dataPath}/harbordesk-alerts"
+    else "${storageMount}/system/harbordesk-alerts";
   legacyDataPath = "${storageMount}/appdata/harbordesk";
   stateDir = "${dataPath}/syshelper";
   socketDir = "/run/harbordesk-syshelper";
@@ -152,9 +156,9 @@ let
         if [ ! -d "$DATA_DIR" ]; then
           return 0
         fi
-        local queue_dir="$DATA_DIR/runtime/alert-queue"
+        local queue_dir=${lib.escapeShellArg alertQueuePath}
         if [ ! -d "$queue_dir" ]; then
-          install -d -m 0770 -o "$ADMIN_USER" -g "$ADMIN_USER" -- "$queue_dir" || return 0
+          install -d -m 2770 -o "$ADMIN_USER" -g harbordesk-alert -- "$queue_dir" || return 0
         fi
         local at id tmp dest dedup_key
         at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -173,8 +177,8 @@ let
           rm -f "$tmp"
           return 0
         fi
-        chmod 0640 "$tmp" || true
-        chown "$ADMIN_USER:$ADMIN_USER" "$tmp" 2>/dev/null || true
+        chmod 0660 "$tmp" || true
+        chown "$ADMIN_USER:harbordesk-alert" "$tmp" 2>/dev/null || true
         mv "$tmp" "$dest" || rm -f "$tmp"
       }
 

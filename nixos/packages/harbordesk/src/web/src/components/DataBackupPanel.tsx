@@ -222,6 +222,14 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   useEffect(() => {
     void loadAll();
+    const onMediaRefresh = () => void loadAll();
+    const onTasksChanged = () => void loadAll();
+    window.addEventListener('harbordesk:media-refresh', onMediaRefresh);
+    window.addEventListener('harbordesk:snapshot-refresh', onTasksChanged);
+    return () => {
+      window.removeEventListener('harbordesk:media-refresh', onMediaRefresh);
+      window.removeEventListener('harbordesk:snapshot-refresh', onTasksChanged);
+    };
   }, [loadAll]);
 
   const anyRunning =
@@ -271,17 +279,26 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function saveJob() {
     if (!jobModal || savingJob) return;
+    const trimmedName = jobModal.name.trim();
+    const sources = splitLines(jobModal.sourcePathsText);
+    const trimmedTarget = jobModal.target.trim();
+    if (!trimmedName || sources.length === 0 || !trimmedTarget) {
+      onToast('请填写任务名称、源目录和目标位置');
+      return;
+    }
     setSavingJob(true);
     try {
       const payload = {
-        name: jobModal.name.trim(),
+        name: trimmedName,
         kind: jobModal.kind,
         enabled: jobModal.enabled,
-        sourcePaths: splitLines(jobModal.sourcePathsText),
-        target: jobModal.target.trim(),
+        sourcePaths: sources,
+        target: trimmedTarget,
         schedule: jobModal.schedule,
         excludes: splitLines(jobModal.excludesText),
-        ...(jobModal.resticPassword ? { resticPassword: jobModal.resticPassword } : {}),
+        ...(jobModal.kind === 'restic' && jobModal.resticPassword
+          ? { resticPassword: jobModal.resticPassword }
+          : {}),
         resticKeepDaily: Number(jobModal.resticKeepDaily) || 0,
         resticKeepWeekly: Number(jobModal.resticKeepWeekly) || 0,
         resticKeepMonthly: Number(jobModal.resticKeepMonthly) || 0,
@@ -317,13 +334,16 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   }
 
   async function runJobNow(job: DataBackupJob, dryRun = false) {
+    if (runningIds[job.id] || job.running) return;
     setRunningIds((prev) => ({ ...prev, [job.id]: true }));
+    let dispatchedAsync = false;
     try {
       const res = await request<{ task?: { id: string }; summary?: string }>(
         `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/run?async=1`,
         { method: 'POST', body: JSON.stringify({ dryRun }) },
       );
       if (res.task) {
+        dispatchedAsync = true;
         window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
         onToast(`已提交任务「${job.name}${dryRun ? '（演练）' : ''}」，可在操作中心查看进度`);
       } else {
@@ -334,11 +354,22 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       onToast(`执行失败：${(e as Error).message}`);
       await loadAll();
     } finally {
-      setRunningIds((prev) => {
-        const next = { ...prev };
-        delete next[job.id];
-        return next;
-      });
+      // Keep running marker briefly on async dispatch until polling confirms start/end.
+      if (dispatchedAsync) {
+        window.setTimeout(() => {
+          setRunningIds((prev) => {
+            const next = { ...prev };
+            delete next[job.id];
+            return next;
+          });
+        }, 4000);
+      } else {
+        setRunningIds((prev) => {
+          const next = { ...prev };
+          delete next[job.id];
+          return next;
+        });
+      }
     }
   }
 
@@ -412,6 +443,15 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function handleUsbBackup(dryRun = false) {
     if (!usbMount || usbBusy) return;
+    const sources = splitLines(usbSources);
+    if (sources.length === 0) {
+      onToast('请填写至少一个要备份的源目录');
+      return;
+    }
+    if (usbEngine === 'restic' && !usbPassword.trim()) {
+      onToast('使用 Restic 加密备份到 USB 时请填写仓库密码');
+      return;
+    }
     setUsbBusy(true);
     try {
       const res = await request<{ task?: { id: string }; summary?: string }>(
@@ -421,7 +461,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           body: JSON.stringify({
             targetMount: usbMount,
             subDir: usbSubDir.trim() || 'harbordesk-usb-backup',
-            sourcePaths: splitLines(usbSources),
+            sourcePaths: sources,
             engine: usbEngine,
             resticPassword: usbEngine === 'restic' ? usbPassword : '',
             dryRun,
@@ -437,9 +477,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             ? res.summary || 'USB 备份演练完成'
             : `${res.summary || 'USB 一键备份完成'}（缓存已落盘，可安全弹出外接盘）`,
         );
-      }
-      if (usbEngine === 'restic') {
-        setUsbPassword('');
+        if (usbEngine === 'restic') {
+          setUsbPassword('');
+        }
       }
       await loadAll();
     } catch (e) {

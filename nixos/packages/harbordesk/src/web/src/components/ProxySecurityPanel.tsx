@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, RefreshCw, ShieldAlert } from 'lucide-react';
 import { request } from '../api';
 import { copyText } from '../lib/clipboard';
@@ -221,12 +221,20 @@ export function ProxySecurityPanel({
     Boolean(data?.xForwardedFor || data?.xForwardedProto || data?.forwarded);
   const trustedHit = Boolean(data?.remoteIsTrustedProxy);
 
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current != null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
   async function handleCopy() {
     try {
       await copyText(snippet);
       setCopied(true);
       onToast?.('已复制反向代理配置片段');
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current != null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
       onToast?.('复制失败，请手动选择复制');
     }

@@ -20,16 +20,96 @@ type attemptBucket struct {
 	lastSeen time.Time
 }
 
+type accountLock struct {
+	failures    int
+	lockedUntil time.Time
+	lastSeen    time.Time
+}
+
 // AttemptLimiter keeps separate short-lived buckets per endpoint and
 // client address. A failed share-code guess cannot consume the login budget.
 type AttemptLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*list.Element
-	recent  list.List
+	mu       sync.Mutex
+	buckets  map[string]*list.Element
+	recent   list.List
+	accounts map[string]*accountLock
 }
 
 func NewAttemptLimiter() *AttemptLimiter {
-	return &AttemptLimiter{buckets: make(map[string]*list.Element)}
+	return &AttemptLimiter{
+		buckets:  make(map[string]*list.Element),
+		accounts: make(map[string]*accountLock),
+	}
+}
+
+// AllowAccount enforces per-account exponential backoff independent of client IP (for 2FA/TOTP).
+func (l *AttemptLimiter) AllowAccount(scope, account string) (bool, time.Duration) {
+	if l == nil {
+		return true, 0
+	}
+	k := scope + ":" + strings.ToLower(strings.TrimSpace(account))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	st := l.accounts[k]
+	if st == nil {
+		return true, 0
+	}
+	if now.Before(st.lockedUntil) {
+		return false, time.Until(st.lockedUntil)
+	}
+	return true, 0
+}
+
+// RecordAccountFailure increments per-account failure count and sets exponential backoff after 5 failures.
+func (l *AttemptLimiter) RecordAccountFailure(scope, account string) {
+	if l == nil {
+		return
+	}
+	k := scope + ":" + strings.ToLower(strings.TrimSpace(account))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for key, v := range l.accounts {
+		if now.Sub(v.lastSeen) > 30*time.Minute && !now.Before(v.lockedUntil) {
+			delete(l.accounts, key)
+		}
+	}
+	st := l.accounts[k]
+	if st == nil {
+		if len(l.accounts) >= maxAuthBuckets {
+			return
+		}
+		st = &accountLock{}
+		l.accounts[k] = st
+	}
+	if now.Sub(st.lastSeen) > 15*time.Minute {
+		st.failures = 0
+	}
+	st.failures++
+	st.lastSeen = now
+	if st.failures >= 5 {
+		shift := st.failures - 5
+		if shift > 6 {
+			shift = 6
+		}
+		backoff := time.Duration(15*(1<<shift)) * time.Second
+		if backoff > 15*time.Minute {
+			backoff = 15 * time.Minute
+		}
+		st.lockedUntil = now.Add(backoff)
+	}
+}
+
+// ResetAccountFailure clears failure backoff after successful verification.
+func (l *AttemptLimiter) ResetAccountFailure(scope, account string) {
+	if l == nil {
+		return
+	}
+	k := scope + ":" + strings.ToLower(strings.TrimSpace(account))
+	l.mu.Lock()
+	delete(l.accounts, k)
+	l.mu.Unlock()
 }
 
 func (l *AttemptLimiter) take(key string, perSecond rate.Limit, burst int, consume bool) bool {

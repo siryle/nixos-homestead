@@ -49,7 +49,7 @@ let
       # Only collect dynamic shares that actually enable the recycle VFS object.
       while IFS= read -r dyn_path; do
         [ -n "$dyn_path" ] && share_paths+=("$dyn_path")
-      done < <(${pkgs.gawk}/bin/awk -v rdir="$dir_name" '
+      done < <(${pkgs.gawk}/bin/awk '
         function flush() {
           if (cur_path != "" && has_recycle) print cur_path
           cur_path=""; has_recycle=0

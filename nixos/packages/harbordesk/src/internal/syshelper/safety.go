@@ -513,10 +513,27 @@ var forbiddenSMBDirectives = map[string]bool{
 	"lpresume command":             true,
 	"queuepause command":           true,
 	"queueresume command":          true,
+	"wide links":                   true,
+	"allow insecure wide links":    true,
+	"follow symlinks":              true,
+	"unix extensions":              true,
 }
 
 var allowedSMBPasswdVFS = map[string]bool{
 	"recycle": true,
+}
+
+var allowedSMBRecycleKeys = map[string]bool{
+	"recycle:repository":  true,
+	"recycle:keeptree":    true,
+	"recycle:versions":    true,
+	"recycle:touch":       true,
+	"recycle:touch_mtime": true,
+	"recycle:exclude":     true,
+	"recycle:exclude_dir": true,
+	"recycle:noversions":  true,
+	"recycle:maxsize":     true,
+	"recycle:minsize":     true,
 }
 
 func joinSMBContinuations(content string) []string {
@@ -573,6 +590,16 @@ func ValidateSMBConfRaw(content string) error {
 				}
 			}
 		}
+		if strings.HasPrefix(key, "recycle:") {
+			if !allowedSMBRecycleKeys[key] {
+				return fmt.Errorf("smb.conf 包含不受信任的回收站配置 %q", key)
+			}
+			if key == "recycle:repository" {
+				if val == "" || strings.HasPrefix(val, "/") || strings.Contains(val, "..") || strings.Contains(val, `\`) {
+					return fmt.Errorf("smb.conf recycle:repository 路径非法: %q", val)
+				}
+			}
+		}
 		if key == "preexec" && !allowedMediaPreexecPattern.MatchString(val) {
 			return fmt.Errorf("smb.conf 包含不受信任的 preexec 指令")
 		}
@@ -606,6 +633,51 @@ func ValidateSMBConfRaw(content string) error {
 		}
 		if err := ValidateSharePath(sh.Path); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// ValidateMacvlanState checks macvlan.json entries before restore or apply.
+func ValidateMacvlanState(st *MacvlanState) error {
+	if st == nil {
+		return fmt.Errorf("macvlan.json 为空")
+	}
+	for i, e := range st.Entries {
+		if strings.TrimSpace(e.NetworkName) == "" || strings.ContainsAny(e.NetworkName, "\r\n\x00") {
+			return fmt.Errorf("macvlan.json 条目 #%d networkName 非法", i+1)
+		}
+		if err := ValidateInterfaceName(e.Parent); err != nil {
+			return fmt.Errorf("macvlan.json 条目 %q parent 非法: %w", e.NetworkName, err)
+		}
+		if e.ShimName != "" {
+			if err := ValidateInterfaceName(e.ShimName); err != nil {
+				return fmt.Errorf("macvlan.json 条目 %q shimName 非法: %w", e.NetworkName, err)
+			}
+		}
+		if e.Mode != "" && e.Mode != MacvlanModeRange && e.Mode != MacvlanModeDynamic {
+			return fmt.Errorf("macvlan.json 条目 %q mode 非法: %q", e.NetworkName, e.Mode)
+		}
+		if e.Subnet != "" {
+			if _, _, err := net.ParseCIDR(e.Subnet); err != nil {
+				return fmt.Errorf("macvlan.json 条目 %q subnet 非法: %w", e.NetworkName, err)
+			}
+		}
+		if e.Gateway != "" && net.ParseIP(e.Gateway) == nil {
+			return fmt.Errorf("macvlan.json 条目 %q gateway 非法: %q", e.NetworkName, e.Gateway)
+		}
+		if e.HostIP != "" && net.ParseIP(e.HostIP) == nil {
+			return fmt.Errorf("macvlan.json 条目 %q hostIp 非法: %q", e.NetworkName, e.HostIP)
+		}
+		if e.RouteCIDR != "" {
+			if _, _, err := net.ParseCIDR(e.RouteCIDR); err != nil {
+				return fmt.Errorf("macvlan.json 条目 %q routeCidr 非法: %w", e.NetworkName, err)
+			}
+		}
+		for _, c := range e.DynamicCIDRs {
+			if _, _, err := net.ParseCIDR(c); err != nil {
+				return fmt.Errorf("macvlan.json 条目 %q dynamicCidrs 非法: %w", e.NetworkName, err)
+			}
 		}
 	}
 	return nil
@@ -1097,7 +1169,7 @@ func ParseSMBConf(content string) SMBConfig {
 		currentShare = nil
 	}
 
-	for _, rawLine := range strings.Split(content, "\n") {
+	for _, rawLine := range joinSMBContinuations(content) {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue

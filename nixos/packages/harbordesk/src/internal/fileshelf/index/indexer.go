@@ -502,6 +502,9 @@ func (idx *Indexer) walkMount(ctx context.Context, m *store.Mount, emit func(rel
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				if e.IsDir && shouldSkipIndexedDir(e.Name) {
+					continue
+				}
 				rel := d.prefix + e.Name
 				if err := emit(rel, e.Name, e.IsDir, e.Size, e.ModTime.Unix()); err != nil {
 					return err

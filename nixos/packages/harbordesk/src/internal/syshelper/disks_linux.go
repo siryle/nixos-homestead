@@ -123,6 +123,7 @@ const disksOverviewCacheTTL = 20 * time.Second
 func (s *Service) invalidateDisksCache() {
 	s.disksCacheMu.Lock()
 	s.disksCacheAt = time.Time{}
+	s.disksCacheGen++
 	s.disksCacheMu.Unlock()
 }
 
@@ -154,6 +155,7 @@ func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error)
 			}
 		}
 		done := make(chan struct{})
+		gen := s.disksCacheGen
 		s.disksCacheWait = done
 		s.disksCacheMu.Unlock()
 
@@ -163,10 +165,15 @@ func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error)
 		probeCancel()
 
 		s.disksCacheMu.Lock()
-		s.disksCacheErr = err
-		if err == nil {
-			s.disksCacheVal = ov
-			s.disksCacheAt = time.Now()
+		if s.disksCacheGen == gen {
+			s.disksCacheErr = err
+			if err == nil {
+				s.disksCacheVal = ov
+				s.disksCacheAt = time.Now()
+			}
+		} else {
+			// Cache was invalidated mid-probe; clear stale error and let next caller re-probe.
+			s.disksCacheErr = nil
 		}
 		s.disksCacheWait = nil
 		close(done)

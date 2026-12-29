@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -41,7 +43,7 @@ var (
 	reBackupSnapshotID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
 	reUSBSubDir        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	reRcloneRemote     = regexp.MustCompile(`^[A-Za-z0-9._-]+:`)
-	reRcloneSecretKey  = regexp.MustCompile(`(?i)^(secret_access_key|access_key_id|token|pass|password|client_secret|key_pem|session_token|sasl_pass|auth_token|api_key)$`)
+	reRcloneSecretKey  = regexp.MustCompile(`(?i)(secret|token|pass|key|cookie|credential|sasl)`)
 	reURLUserInfo      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+):([^/@\s]+)@`)
 	errBackupBusy      = errors.New("该备份任务正在执行中，请勿重复启动")
 )
@@ -338,6 +340,16 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 			return nil, err
 		}
 	}
+	if m.dataDir != "" {
+		tmpDir := filepath.Join(m.dataDir, "runtime", "tmp")
+		if entries, err := os.ReadDir(tmpDir); err == nil {
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "hd-rclone-") && strings.HasSuffix(e.Name(), ".conf") {
+					_ = os.Remove(filepath.Join(tmpDir, e.Name()))
+				}
+			}
+		}
+	}
 	return m, nil
 }
 
@@ -376,9 +388,9 @@ func newDataBackupID() string {
 	return "bk-" + hex.EncodeToString(b[:])
 }
 
-func resolveBackupPathWithAncestor(cleaned string) string {
+func resolveBackupPathWithAncestor(cleaned string) (string, error) {
 	if runtime.GOOS == "windows" {
-		return path.Clean(cleaned)
+		return path.Clean(cleaned), nil
 	}
 	cur := path.Clean(cleaned)
 	var suffix []string
@@ -389,14 +401,14 @@ func resolveBackupPathWithAncestor(cleaned string) string {
 			for i := len(suffix) - 1; i >= 0; i-- {
 				base = path.Join(base, suffix[i])
 			}
-			return path.Clean(base)
+			return path.Clean(base), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return path.Clean(cleaned)
+			return "", fmt.Errorf("解析路径符号链接失败：%w", err)
 		}
 		parent := path.Dir(cur)
 		if parent == cur {
-			return path.Clean(cleaned)
+			return path.Clean(cleaned), nil
 		}
 		suffix = append(suffix, path.Base(cur))
 		cur = parent
@@ -411,7 +423,9 @@ func isProtectedSystemPath(target, extraDataDir string) bool {
 	}
 	if d := strings.TrimSpace(extraDataDir); d != "" && strings.HasPrefix(d, "/") {
 		blocked = append(blocked, path.Clean(d))
-		blocked = append(blocked, resolveBackupPathWithAncestor(path.Clean(d)))
+		if res, err := resolveBackupPathWithAncestor(path.Clean(d)); err == nil {
+			blocked = append(blocked, res)
+		}
 	}
 	for _, b := range blocked {
 		if target == b || strings.HasPrefix(target, b+"/") {
@@ -432,7 +446,10 @@ func isAllowedBackupSourcePath(raw string) (string, error) {
 		}
 	}
 	cleaned := path.Clean(p)
-	resolved := resolveBackupPathWithAncestor(cleaned)
+	resolved, err := resolveBackupPathWithAncestor(cleaned)
+	if err != nil {
+		return "", err
+	}
 	allowedPrefixes := []string{"/srv/storage", "/srv/pools", "/mnt", "/srv/data-ssd"}
 	okClean, okResolved := false, false
 	for _, prefix := range allowedPrefixes {
@@ -468,7 +485,10 @@ func validateBackupTargetWithDataDir(kind, raw, extraDataDir string) (string, er
 			}
 		}
 		cleaned := path.Clean(t)
-		resolved := resolveBackupPathWithAncestor(cleaned)
+		resolved, err := resolveBackupPathWithAncestor(cleaned)
+		if err != nil {
+			return "", err
+		}
 		if isProtectedSystemPath(cleaned, extraDataDir) || isProtectedSystemPath(resolved, extraDataDir) {
 			return "", errors.New("禁止将备份目标指向 HarborDesk 系统或数据库目录")
 		}
@@ -516,7 +536,10 @@ func validateRestoreTargetDirWithDataDir(raw, extraDataDir string) (string, erro
 		}
 	}
 	cleaned := path.Clean(p)
-	resolved := resolveBackupPathWithAncestor(cleaned)
+	resolved, err := resolveBackupPathWithAncestor(cleaned)
+	if err != nil {
+		return "", err
+	}
 	if isProtectedSystemPath(cleaned, extraDataDir) || isProtectedSystemPath(resolved, extraDataDir) {
 		return "", errors.New("禁止直接恢复到 HarborDesk 系统或数据库目录")
 	}
@@ -727,6 +750,7 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 	m.mu.Unlock()
 
 	if !cacheValid {
+		interrupted := false
 		rstReady, rstVer = false, ""
 		if _, err := m.lookPath("restic"); err == nil {
 			rstReady = true
@@ -735,6 +759,8 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 				if line, _, _ := strings.Cut(out, "\n"); line != "" {
 					rstVer = strings.TrimSpace(line)
 				}
+			} else if ctx.Err() != nil {
+				interrupted = true
 			}
 			cancel()
 		}
@@ -746,14 +772,18 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 				if line, _, _ := strings.Cut(out, "\n"); line != "" {
 					rclVer = strings.TrimSpace(line)
 				}
+			} else if ctx.Err() != nil {
+				interrupted = true
 			}
 			cancel()
 		}
-		m.mu.Lock()
-		m.toolCacheAt = now
-		m.toolCacheRst, m.toolCacheRstV = rstReady, rstVer
-		m.toolCacheRcl, m.toolCacheRclV = rclReady, rclVer
-		m.mu.Unlock()
+		if !interrupted {
+			m.mu.Lock()
+			m.toolCacheAt = now
+			m.toolCacheRst, m.toolCacheRstV = rstReady, rstVer
+			m.toolCacheRcl, m.toolCacheRclV = rclReady, rclVer
+			m.mu.Unlock()
+		}
 	}
 
 	st.ResticReady = rstReady
@@ -894,11 +924,26 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	return j, nil
 }
 
+func (m *dataBackupManager) writeTempRcloneConfig(content string) (string, func(), error) {
+	return writeTempRcloneConfigIn(m.dataDir, content)
+}
+
 func writeTempRcloneConfig(content string) (string, func(), error) {
+	return writeTempRcloneConfigIn("", content)
+}
+
+func writeTempRcloneConfigIn(dataDir, content string) (string, func(), error) {
 	if strings.TrimSpace(content) == "" {
 		return "", func() {}, nil
 	}
-	f, err := os.CreateTemp("", "hd-rclone-*.conf")
+	dir := ""
+	if strings.TrimSpace(dataDir) != "" {
+		dir = filepath.Join(dataDir, "runtime", "tmp")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			dir = ""
+		}
+	}
+	f, err := os.CreateTemp(dir, "hd-rclone-*.conf")
 	if err != nil {
 		return "", func() {}, fmt.Errorf("创建临时 rclone 配置失败：%w", err)
 	}
@@ -979,8 +1024,13 @@ func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryR
 		Target:     redactTargetURL(job.Target),
 	}
 	if runErr != nil {
-		rec.Status = "error"
-		rec.Error = scrubJobOutput(runErr.Error(), job)
+		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			rec.Status = "canceled"
+			rec.Error = "任务已手动取消"
+		} else {
+			rec.Status = "error"
+			rec.Error = scrubJobOutput(runErr.Error(), job)
+		}
 	}
 
 	m.mu.Lock()
@@ -998,7 +1048,7 @@ func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryR
 	m.mu.Unlock()
 	m.appendHistory(rec)
 
-	if m.notifyFn != nil && !dryRun {
+	if m.notifyFn != nil && !dryRun && rec.Status != "canceled" {
 		safeTarget := redactTargetURL(job.Target)
 		if runErr != nil && job.NotifyOnFailure {
 			m.notifyFn("backup", "critical", "data-backup:"+job.ID,
@@ -1436,7 +1486,7 @@ func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupReque
 	}
 	if runErr == nil && !req.DryRun && runtime.GOOS == "linux" {
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_, _ = m.runCmd(syncCtx, "sync", nil, nil)
+		_, _ = m.runCmd(syncCtx, "sync", []string{"-f", mount}, nil)
 		syncCancel()
 	}
 
@@ -1557,27 +1607,62 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数格式无效"})
 			return
 		}
-		if s.fsServer != nil && r.URL.Query().Get("async") == "1" {
-			user, ok := s.workspaceUser(w, r)
-			if !ok {
+			if r.URL.Query().Get("async") == "1" && s.fsServer != nil {
+				user, ok := s.workspaceUser(w, r)
+				if !ok {
+					return
+				}
+				mount := path.Clean(strings.TrimSpace(req.TargetMount))
+				if syshelper.MediaRoot(mount) != mount {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）"})
+					return
+				}
+				if m.isMountPoint != nil && !m.isMountPoint(mount) {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("目标外接盘 %s 当前未挂载（拒绝写入根分区）", mount)})
+					return
+				}
+				if _, err := normalizeBackupPaths(req.SourcePaths); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				if _, err := normalizeExcludes(req.Excludes); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				subDir := strings.TrimSpace(req.SubDir)
+				if subDir != "" && (!reUSBSubDir.MatchString(subDir) || subDir == "." || subDir == "..") {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 备份子目录名仅支持字母、数字、点、下划线和连字符"})
+					return
+				}
+				engine := strings.ToLower(strings.TrimSpace(req.Engine))
+				if engine == "" {
+					engine = "rclone"
+				}
+				if engine != "rclone" && engine != "restic" {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 备份引擎仅支持 rclone 或 restic"})
+					return
+				}
+				if engine == "restic" && strings.TrimSpace(req.ResticPassword) == "" {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "使用 Restic 加密备份到 USB 时请填写仓库密码"})
+					return
+				}
+				usbLockKey := "usb:" + mount
+				m.mu.Lock()
+				busy := m.running[usbLockKey]
+				m.mu.Unlock()
+				if busy {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
+					return
+				}
+				m.wg.Add(1)
+				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, func(ctx context.Context, _ func(int64, int64)) error {
+					defer m.wg.Done()
+					_, err := m.runUSBBackup(ctx, req)
+					return err
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
 				return
 			}
-			mount := path.Clean(strings.TrimSpace(req.TargetMount))
-			if syshelper.MediaRoot(mount) != mount {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）"})
-				return
-			}
-			if m.isMountPoint != nil && !m.isMountPoint(mount) {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("目标外接盘 %s 当前未挂载（拒绝写入根分区）", mount)})
-				return
-			}
-			task := s.fsServer.Tasks.Start(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, func(ctx context.Context, _ func(int64, int64)) error {
-				_, err := m.runUSBBackup(ctx, req)
-				return err
-			})
-			writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
-			return
-		}
 		rec, err := m.runUSBBackup(r.Context(), req)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -1663,6 +1748,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				m.mu.Lock()
+				if m.running[id] {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "任务正在执行中，无法修改"})
+					return
+				}
 				idx := -1
 				for i := range m.jobs {
 					if m.jobs[i].ID == id {
@@ -1743,7 +1833,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				DryRun bool `json:"dryRun"`
 			}
 			if r.Body != nil {
-				_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+				if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数 JSON 格式无效"})
+					return
+				}
 			}
 			if s.fsServer != nil && r.URL.Query().Get("async") == "1" {
 				user, ok := s.workspaceUser(w, r)
@@ -1774,7 +1868,9 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				if req.DryRun {
 					title += "（演练）"
 				}
+				m.wg.Add(1)
 				task := s.fsServer.Tasks.Start(user.ID, "data-backup", title, jobName, func(ctx context.Context, _ func(int64, int64)) error {
+					defer m.wg.Done()
 					_, err := m.runJob(ctx, id, "manual", req.DryRun)
 					return err
 				})
@@ -1822,6 +1918,31 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
 			return
 
+		case "check":
+			if r.Method != http.MethodPost {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+				return
+			}
+			if !managementOriginOK(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源校验仓库"})
+				return
+			}
+			out, err := m.checkResticRepo(r.Context(), id)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				if errors.Is(err, errBackupBusy) {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+			return
+
 		case "snapshots":
 			if r.Method != http.MethodGet {
 				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
@@ -1837,6 +1958,24 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"items": snaps})
+			return
+
+		case "snapshot-files":
+			if r.Method != http.MethodGet {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
+				return
+			}
+			snapID := strings.TrimSpace(r.URL.Query().Get("snapshotId"))
+			files, err := m.listResticSnapshotFiles(r.Context(), id, snapID)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": files})
 			return
 
 		case "restore":
@@ -1861,8 +2000,43 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				if !ok {
 					return
 				}
-				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "恢复 Restic 快照："+req.SnapshotID, req.TargetDir, func(ctx context.Context, _ func(int64, int64)) error {
-					_, err := m.restoreResticSnapshot(ctx, id, req.SnapshotID, req.TargetDir)
+				snapID := strings.TrimSpace(req.SnapshotID)
+				if !reBackupSnapshotID.MatchString(snapID) {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "快照 ID 格式无效"})
+					return
+				}
+				if _, err := validateRestoreTargetDirWithDataDir(req.TargetDir, m.dataDir); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				m.mu.Lock()
+				var found, busy bool
+				var isRestic bool
+				for _, j := range m.jobs {
+					if j.ID == id {
+						found = true
+						isRestic = j.Kind == "restic"
+						busy = m.running[id]
+						break
+					}
+				}
+				m.mu.Unlock()
+				if !found {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				if !isRestic {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "仅 Restic 任务支持快照恢复"})
+					return
+				}
+				if busy {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
+					return
+				}
+				m.wg.Add(1)
+				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, func(ctx context.Context, _ func(int64, int64)) error {
+					defer m.wg.Done()
+					_, err := m.restoreResticSnapshot(ctx, id, snapID, req.TargetDir)
 					return err
 				})
 				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
@@ -1988,4 +2162,138 @@ func (s *Server) handleDataBackupsDemo(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "demo": true, "summary": "演示模式已模拟执行"})
 	}
+}
+
+type ResticFileEntry struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Path string `json:"path"`
+	Size int64  `json:"size,omitempty"`
+}
+
+func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (string, error) {
+	m.mu.Lock()
+	var job *DataBackupJobStored
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			if m.running[id] {
+				m.mu.Unlock()
+				return "", errBackupBusy
+			}
+			m.running[id] = true
+			cp := m.jobs[i]
+			job = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if job == nil {
+		return "", os.ErrNotExist
+	}
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, id)
+		m.mu.Unlock()
+	}()
+	if job.Kind != "restic" {
+		return "", errors.New("仅 Restic 任务支持仓库完整性校验")
+	}
+	if _, err := m.lookPath("restic"); err != nil {
+		return "", errors.New("宿主机未安装 restic")
+	}
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return "", err
+	}
+	defer cleanupCfg()
+	env := []string{
+		"RESTIC_REPOSITORY=" + job.Target,
+		"RESTIC_PASSWORD=" + job.ResticPassword,
+	}
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+	cCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	out, err := m.runCmd(cCtx, "restic", []string{"check", "--read-data-subset=5%"}, env)
+	out = scrubJobOutput(out, *job)
+	if err != nil {
+		return out, fmt.Errorf("Restic 完整性校验失败：%w", err)
+	}
+	return out, nil
+}
+
+func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, snapshotID string) ([]ResticFileEntry, error) {
+	if !reBackupSnapshotID.MatchString(snapshotID) {
+		return nil, errors.New("快照 ID 格式无效")
+	}
+	m.mu.Lock()
+	var job *DataBackupJobStored
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			cp := m.jobs[i]
+			job = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if job == nil {
+		return nil, os.ErrNotExist
+	}
+	if job.Kind != "restic" {
+		return nil, errors.New("仅 Restic 任务支持浏览快照文件")
+	}
+	if _, err := m.lookPath("restic"); err != nil {
+		return nil, errors.New("宿主机未安装 restic")
+	}
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupCfg()
+	env := []string{
+		"RESTIC_REPOSITORY=" + job.Target,
+		"RESTIC_PASSWORD=" + job.ResticPassword,
+	}
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
+	defer cancel()
+	var stdout, stderr string
+	if m.runCmdSplit != nil {
+		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
+	} else {
+		stdout, err = m.runCmd(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
+	}
+	if err != nil {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = err.Error()
+		}
+		return nil, fmt.Errorf("浏览快照文件失败：%s", scrubJobOutput(detail, *job))
+	}
+	const maxFiles = 500
+	items := make([]ResticFileEntry, 0, 64)
+	sc := bufio.NewScanner(strings.NewReader(stdout))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() && len(items) < maxFiles {
+		var row struct {
+			MessageType string `json:"message_type"`
+			Name        string `json:"name"`
+			Type        string `json:"type"`
+			Path        string `json:"path"`
+			Size        int64  `json:"size"`
+		}
+		if json.Unmarshal(sc.Bytes(), &row) != nil || row.MessageType != "node" || row.Path == "" {
+			continue
+		}
+		items = append(items, ResticFileEntry{
+			Name: row.Name,
+			Type: row.Type,
+			Path: row.Path,
+			Size: row.Size,
+		})
+	}
+	return items, nil
 }

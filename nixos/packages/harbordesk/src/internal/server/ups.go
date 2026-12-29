@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -477,19 +478,21 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 	if shouldPoweroff {
 		if um.notifySyncFn != nil {
 			nCtx, nCancel := context.WithTimeout(context.Background(), 4*time.Second)
-			um.notifySyncFn(nCtx, "ups", "critical", "ups:shutdown", "UPS 电量告急：正在执行自动安全关机", poweroffReason)
+			um.notifySyncFn(nCtx, "ups", "critical", "ups:shutdown:"+um.nowFn().UTC().Format("20060102T150405"), "UPS 电量告急：正在执行自动安全关机", poweroffReason)
 			nCancel()
 		} else if um.notifyFn != nil {
-			um.notifyFn("ups", "critical", "ups:shutdown", "UPS 电量告急：正在执行自动安全关机", poweroffReason)
+			um.notifyFn("ups", "critical", "ups:shutdown:"+um.nowFn().UTC().Format("20060102T150405"), "UPS 电量告急：正在执行自动安全关机", poweroffReason)
 		}
 		if um.poweroffFn != nil {
 			pCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			if err := um.poweroffFn(pCtx); err != nil {
 				log.Printf("[ups] auto-shutdown failed: %v", err)
-				// Reset trigger with short backoff so transient syshelper failures retry before battery dies.
+				// Reset trigger with short backoff only if settings have not changed mid-probe.
 				um.mu.Lock()
-				um.shutdownTriggered = false
-				um.poweroffRetryAt = um.nowFn().Add(30 * time.Second)
+				if um.settingsGen == gen {
+					um.shutdownTriggered = false
+					um.poweroffRetryAt = um.nowFn().Add(30 * time.Second)
+				}
 				um.mu.Unlock()
 			}
 			cancel()
@@ -510,7 +513,12 @@ func (um *upsManager) statusView(ctx context.Context) UPSStatusView {
 	um.mu.Unlock()
 
 	if st.Enabled && (reading.CheckedAt == "" || reading.State == "disabled") {
-		reading = um.pollOnce(ctx)
+		// Trigger a non-blocking background probe instead of stalling concurrent GET handlers.
+		go func() {
+			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer pCancel()
+			um.pollOnce(pCtx)
+		}()
 	}
 
 	countdown := 0
@@ -645,19 +653,22 @@ func (s *Server) handleUPS(w http.ResponseWriter, r *http.Request) {
 		um.mu.Unlock()
 		if r.Body != nil {
 			var override UPSSettings
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&override); err == nil {
-				if strings.TrimSpace(override.UPSName) != "" {
-					probeCfg.UPSName = override.UPSName
-				}
-				if strings.TrimSpace(override.Host) != "" {
-					probeCfg.Host = override.Host
-				}
-				if override.Port > 0 {
-					probeCfg.Port = override.Port
-				}
-				if override.LowBatteryPct > 0 {
-					probeCfg.LowBatteryPct = override.LowBatteryPct
-				}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			if err := dec.Decode(&override); err != nil && !errors.Is(err, io.EOF) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "UPS 测试参数 JSON 格式无效"})
+				return
+			}
+			if strings.TrimSpace(override.UPSName) != "" {
+				probeCfg.UPSName = override.UPSName
+			}
+			if strings.TrimSpace(override.Host) != "" {
+				probeCfg.Host = override.Host
+			}
+			if override.Port > 0 {
+				probeCfg.Port = override.Port
+			}
+			if override.LowBatteryPct > 0 {
+				probeCfg.LowBatteryPct = override.LowBatteryPct
 			}
 		}
 		valid, err := validateUPSSettings(probeCfg)

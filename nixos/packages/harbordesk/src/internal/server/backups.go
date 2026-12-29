@@ -9,12 +9,55 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
+
+type backupMetaCacheEntry struct {
+	size    int64
+	modTime int64
+	label   string
+}
+
+var backupMetaCache struct {
+	sync.Mutex
+	entries map[string]backupMetaCacheEntry
+}
+
+func cachedBackupLabel(fullPath string, size, modTime int64) string {
+	backupMetaCache.Lock()
+	if backupMetaCache.entries == nil {
+		backupMetaCache.entries = map[string]backupMetaCacheEntry{}
+	}
+	if e, ok := backupMetaCache.entries[fullPath]; ok && e.size == size && e.modTime == modTime {
+		backupMetaCache.Unlock()
+		return e.label
+	}
+	backupMetaCache.Unlock()
+
+	label := "工作台配置（不含宿主机配置）"
+	if raw, err := workspace.ReadSyshelperBundle(fullPath); err != nil {
+		label = "备份异常（无法读取宿主机配置）"
+	} else if len(raw) > 0 {
+		var bundle syshelper.BackupBundle
+		if json.Unmarshal(raw, &bundle) == nil && bundle.Format == syshelper.SyshelperBackupFormat {
+			label = "工作台与宿主机配置"
+		} else {
+			label = "备份异常（宿主机配置无效）"
+		}
+	}
+	backupMetaCache.Lock()
+	if len(backupMetaCache.entries) > 512 {
+		backupMetaCache.entries = map[string]backupMetaCacheEntry{}
+	}
+	backupMetaCache.entries[fullPath] = backupMetaCacheEntry{size: size, modTime: modTime, label: label}
+	backupMetaCache.Unlock()
+	return label
+}
 
 func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 	root := filepath.Join(s.cfg.DataDir, "backups", "workspace")
@@ -91,17 +134,7 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			label := "工作台配置（不含宿主机配置）"
-			if raw, err := workspace.ReadSyshelperBundle(filepath.Join(root, entry.Name())); err != nil {
-				label = "备份异常（无法读取宿主机配置）"
-			} else if len(raw) > 0 {
-				var bundle syshelper.BackupBundle
-				if json.Unmarshal(raw, &bundle) == nil && bundle.Format == syshelper.SyshelperBackupFormat {
-					label = "工作台与宿主机配置"
-				} else {
-					label = "备份异常（宿主机配置无效）"
-				}
-			}
+			label := cachedBackupLabel(filepath.Join(root, entry.Name()), info.Size(), info.ModTime().UnixNano())
 			items = append(items, backup{id, label, info.Size(), info.ModTime().UTC().Format(time.RFC3339Nano)})
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt > items[j].CreatedAt })

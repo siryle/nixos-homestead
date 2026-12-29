@@ -50,9 +50,12 @@ func GenerateTOTPCode(secret string, t time.Time) (string, error) {
 	if err != nil || len(key) < 10 {
 		return "", fmt.Errorf("invalid TOTP secret")
 	}
-	counter := uint64(t.Unix() / totpPeriod)
+	return generateTOTPCodeAtStep(key, t.Unix()/totpPeriod), nil
+}
+
+func generateTOTPCodeAtStep(key []byte, step int64) string {
 	var msg [8]byte
-	binary.BigEndian.PutUint64(msg[:], counter)
+	binary.BigEndian.PutUint64(msg[:], uint64(step))
 	mac := hmac.New(sha1.New, key)
 	mac.Write(msg[:])
 	sum := mac.Sum(nil)
@@ -62,31 +65,73 @@ func GenerateTOTPCode(secret string, t time.Time) (string, error) {
 		(uint32(sum[offset+2]) << 8) |
 		uint32(sum[offset+3])
 	code %= 1000000
-	return fmt.Sprintf("%06d", code), nil
+	return fmt.Sprintf("%06d", code)
+}
+
+// IsStrongTOTPSecret checks that secret decodes to at least 160 bits (20 bytes).
+func IsStrongTOTPSecret(secret string) bool {
+	norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
+	key, err := totpBase32.DecodeString(norm)
+	return err == nil && len(key) >= 20
+}
+
+// VerifyTOTPStep validates a 6-digit TOTP code allowing ±1 time step and returns the matched step.
+func VerifyTOTPStep(secret, code string, now time.Time) (int64, bool) {
+	c := strings.TrimSpace(code)
+	c = strings.ReplaceAll(c, " ", "")
+	if len(c) != totpDigits {
+		return 0, false
+	}
+	for _, r := range c {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
+	key, err := totpBase32.DecodeString(norm)
+	if err != nil || len(key) < 10 {
+		return 0, false
+	}
+	baseStep := now.Unix() / totpPeriod
+	for skew := int64(-1); skew <= 1; skew++ {
+		step := baseStep + skew
+		expect := generateTOTPCodeAtStep(key, step)
+		if subtle.ConstantTimeCompare([]byte(expect), []byte(c)) == 1 {
+			return step, true
+		}
+	}
+	return 0, false
 }
 
 // VerifyTOTP validates a 6-digit TOTP code allowing ±1 time step (30s skew).
 func VerifyTOTP(secret, code string, now time.Time) bool {
-	c := strings.TrimSpace(code)
-	c = strings.ReplaceAll(c, " ", "")
-	if len(c) != totpDigits {
-		return false
+	_, ok := VerifyTOTPStep(secret, code, now)
+	return ok
+}
+
+// GenerateWebDAVAppPassword generates a random revocable app password and its SHA-256 hash.
+func GenerateWebDAVAppPassword() (plain string, hash string, err error) {
+	const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	raw := make([]byte, 20)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
 	}
-	for _, r := range c {
-		if r < '0' || r > '9' {
-			return false
+	var b strings.Builder
+	b.WriteString("hd_")
+	for i, v := range raw {
+		if i > 0 && i%5 == 0 {
+			b.WriteByte('-')
 		}
+		b.WriteByte(alphabet[int(v)%len(alphabet)])
 	}
-	for skew := -1; skew <= 1; skew++ {
-		expect, err := GenerateTOTPCode(secret, now.Add(time.Duration(skew*totpPeriod)*time.Second))
-		if err != nil {
-			return false
-		}
-		if subtle.ConstantTimeCompare([]byte(expect), []byte(c)) == 1 {
-			return true
-		}
-	}
-	return false
+	plain = b.String()
+	return plain, HashWebDAVAppPassword(plain), nil
+}
+
+// HashWebDAVAppPassword hashes a WebDAV app password with domain-separated SHA-256.
+func HashWebDAVAppPassword(plain string) string {
+	sum := sha256.Sum256([]byte("harbordesk-webdav-app:" + strings.TrimSpace(plain)))
+	return hex.EncodeToString(sum[:])
 }
 
 // HashRecoveryCode hashes a normalized recovery code with SHA-256.

@@ -123,10 +123,10 @@ type scanReport struct {
 	Elapsed                          int64
 }
 
-func (s *Server) storageInsights(r *http.Request) (any, error) {
+func (s *Server) storageInsights(w http.ResponseWriter, r *http.Request) (any, error) {
 	if r.Method == "POST" {
 		var files []candidate
-		if err := nasBody(r, &files); err != nil {
+		if err := nasBody(w, r, &files); err != nil {
 			return nil, err
 		}
 		return s.verifyCandidates(r.Context(), files)

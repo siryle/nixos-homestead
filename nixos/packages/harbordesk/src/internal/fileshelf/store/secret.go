@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -122,4 +123,41 @@ func ProtectConfigJSON(raw string) (string, error) {
 
 func UnprotectConfigJSON(raw string) (string, error) {
 	return unprotectWithKey(raw, defaultConfigKey())
+}
+
+// DeriveSubkey derives a domain-separated 32-byte key from a master key using HMAC-SHA256.
+func DeriveSubkey(master []byte, purpose string) []byte {
+	if len(master) == 0 {
+		return nil
+	}
+	mac := hmac.New(sha256.New, master)
+	mac.Write([]byte("harbordesk-subkey:" + purpose))
+	return mac.Sum(nil)
+}
+
+func (db *DB) purposeKey(purpose string) []byte {
+	return DeriveSubkey(db.effectiveConfigKey(), purpose)
+}
+
+// ProtectPurposeJSON encrypts sensitive payloads under a domain-separated subkey ("v2:" prefix).
+func (db *DB) ProtectPurposeJSON(purpose, raw string) (string, error) {
+	if raw == "" || raw == "{}" {
+		return raw, nil
+	}
+	if strings.HasPrefix(raw, "v2:") {
+		return raw, nil
+	}
+	sealed, err := protectWithKey(raw, db.purposeKey(purpose))
+	if err != nil {
+		return "", err
+	}
+	return "v2:" + strings.TrimPrefix(sealed, "v1:"), nil
+}
+
+// UnprotectPurposeJSON decrypts "v2:" domain-separated payloads, falling back to legacy "v1:".
+func (db *DB) UnprotectPurposeJSON(purpose, raw string) (string, error) {
+	if strings.HasPrefix(raw, "v2:") {
+		return unprotectWithKey("v1:"+strings.TrimPrefix(raw, "v2:"), db.purposeKey(purpose))
+	}
+	return unprotectWithKey(raw, db.effectiveConfigKey())
 }

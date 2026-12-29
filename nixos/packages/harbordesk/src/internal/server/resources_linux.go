@@ -87,10 +87,10 @@ func snapshot() (map[int]procRow, map[string]ioRow, uint64) {
 	_, total, _ := parseProcStatCPU(string(b))
 	return ps, rows, total
 }
-func resourceSnapshot(r *http.Request) (any, error) {
+func resourceSnapshot(w http.ResponseWriter, r *http.Request) (any, error) {
 	if r.Method == "POST" {
 		var req procRow
-		if nasBody(r, &req) != nil || req.PID < 2 {
+		if nasBody(w, r, &req) != nil || req.PID < 2 {
 			return nil, errors.New("进程参数无效")
 		}
 		fd, e := unix.PidfdOpen(req.PID, 0)

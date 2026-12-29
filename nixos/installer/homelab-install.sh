@@ -219,7 +219,8 @@ if [[ -n "$RECOVER" ]]; then
   }
   trap cleanup_recovery EXIT
   # Validate the small, declarative subset before using any value. Never source a backup.
-  unzip -p "$RECOVER" manifest.json | head -c 1048577 > "$RECOVERY_SCRATCH/manifest"
+  # Read up to 1 MiB + 1 byte without triggering SIGPIPE under set -o pipefail.
+  { unzip -p "$RECOVER" manifest.json || [[ $? -eq 141 ]]; } | head -c 1048577 > "$RECOVERY_SCRATCH/manifest"
   (( $(stat -c %s "$RECOVERY_SCRATCH/manifest") <= 1048576 )) || die "Oversized recovery manifest"
   jq -se '
     select(length==1) | .[0] |

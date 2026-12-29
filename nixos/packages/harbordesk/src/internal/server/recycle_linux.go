@@ -114,7 +114,7 @@ func mutateRecycle(root *os.Root, bin string, it recycleItem, action, dir string
 	}
 	return errors.New("同名文件过多")
 }
-func (s *Server) recycle(r *http.Request) (any, error) {
+func (s *Server) recycle(w http.ResponseWriter, r *http.Request) (any, error) {
 	items := []recycleItem{}
 	bin := os.Getenv("HD_RECYCLE_DIR")
 	if bin == "" {
@@ -127,10 +127,10 @@ func (s *Server) recycle(r *http.Request) (any, error) {
 	if e := s.hostMgr().helper.Call(r.Context(), "smb.status", s.hostActor(r), nil, &status); e != nil {
 		return nil, e
 	}
-	return recycleShares(r, bin, status.Config.Shares)
+	return recycleShares(w, r, bin, status.Config.Shares)
 }
 
-func recycleShares(r *http.Request, bin string, shares []syshelper.SMBShare) (any, error) {
+func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []syshelper.SMBShare) (any, error) {
 	items := []recycleItem{}
 	var fixed []string
 	_ = json.Unmarshal([]byte(os.Getenv("HD_SHARE_PATHS")), &fixed)
@@ -141,7 +141,7 @@ func recycleShares(r *http.Request, bin string, shares []syshelper.SMBShare) (an
 		Action, Dir string
 	}
 	if r.Method == "POST" {
-		if e := nasBody(r, &req); e != nil {
+		if e := nasBody(w, r, &req); e != nil {
 			return nil, e
 		}
 	}

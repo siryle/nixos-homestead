@@ -1451,10 +1451,6 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 		body += "。" + s
 	}
 	at := now.Format(time.RFC3339)
-	delete(nm.activeAlerts, fullKey)
-	delete(nm.cooldowns, fullKey)
-	nm.persistActiveAlertsLocked()
-	nm.persistCooldownsLocked()
 	nm.mu.Unlock()
 
 	payload := alertPayload{
@@ -1466,14 +1462,25 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 		At:       at,
 	}
 	results := make([]NotificationChannelResult, 0, len(targets))
+	anyOK := false
 	for _, ch := range targets {
 		err := nm.sendToChannel(ctx, st, ch, payload)
 		res := NotificationChannelResult{Channel: ch, OK: err == nil}
 		if err != nil {
 			res.Error = err.Error()
 			log.Printf("[notifications] recovery channel=%s event=%s delivery failed: %s", ch, active.Event, err.Error())
+		} else {
+			anyOK = true
 		}
 		results = append(results, res)
+	}
+	if anyOK {
+		nm.mu.Lock()
+		delete(nm.activeAlerts, fullKey)
+		delete(nm.cooldowns, fullKey)
+		nm.persistActiveAlertsLocked()
+		nm.persistCooldownsLocked()
+		nm.mu.Unlock()
 	}
 	nm.appendHistory(NotificationHistoryEntry{
 		ID:       newNotificationID(),
@@ -1486,7 +1493,7 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 		Resolved: true,
 		Results:  results,
 	})
-	return true
+	return anyOK
 }
 
 func (nm *notificationManager) resolveEngineAlert(ctx context.Context, event, dedupKey, summary string) {
@@ -1942,11 +1949,11 @@ func (nm *notificationManager) sendSMTP(ctx context.Context, cfg smtpStored, p a
 	host := strings.TrimSpace(cfg.Host)
 	fromRaw := strings.TrimSpace(cfg.From)
 	toRaw := strings.TrimSpace(cfg.To)
-	subject := p.Title
+	subject := stripCRLF(p.Title)
 	if host == "" || cfg.Port < 1 || cfg.Port > 65535 || fromRaw == "" || toRaw == "" {
 		return errors.New("SMTP 配置不完整")
 	}
-	if hasCRLF(host) || hasCRLF(fromRaw) || hasCRLF(toRaw) || hasCRLF(subject) || hasCRLF(cfg.Username) {
+	if hasCRLF(host) || hasCRLF(fromRaw) || hasCRLF(toRaw) || hasCRLF(cfg.Username) {
 		return errors.New("SMTP 邮件头包含非法换行符")
 	}
 	fromAddr, err := mail.ParseAddress(fromRaw)
@@ -2100,10 +2107,36 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 	if s.notifications == nil || s.cfg.DataDir == "" {
 		return
 	}
-	dir := filepath.Join(s.cfg.DataDir, "runtime", "alert-queue")
+	dirs := []string{}
+	if envDir := strings.TrimSpace(os.Getenv("HD_ALERT_QUEUE_DIR")); envDir != "" {
+		dirs = append(dirs, filepath.Clean(envDir))
+	}
+	legacyDir := filepath.Join(s.cfg.DataDir, "runtime", "alert-queue")
+	if len(dirs) == 0 || dirs[0] != legacyDir {
+		dirs = append(dirs, legacyDir)
+	}
+	for _, dir := range dirs {
+		s.processAlertQueueDir(ctx, dir)
+	}
+}
+
+func (s *Server) processAlertQueueDir(ctx context.Context, dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
+	}
+	now := time.Now()
+	// Prune old quarantined .bad/.failed/.attempts artifacts (>14 days) to prevent disk buildup.
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".bad") || strings.HasSuffix(name, ".failed") {
+			if info, ierr := entry.Info(); ierr == nil && now.Sub(info.ModTime()) > 14*24*time.Hour {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, entry := range entries {
@@ -2151,21 +2184,30 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 		}
 		attemptsPath := fullPath + ".attempts"
 		if item.Resolve {
-			s.notifications.resolveAlert(ctx, item.Event, dedupKey, item.Body)
-			_ = os.Remove(attemptsPath)
-			_ = os.Remove(fullPath)
-			continue
-		}
-		dispatched, anyOK, suppressed := s.notifications.dispatchAlertDetailed(ctx, item.Event, item.Severity, dedupKey, item.Title, item.Body, item.At)
-		if anyOK || suppressed || !dispatched {
-			_ = os.Remove(attemptsPath)
-			_ = os.Remove(fullPath)
-			continue
+			// Check if there is actually an active alert; if delivery fails, retry via attemptsPath.
+			key := strings.TrimSpace(item.Event) + ":" + dedupKey
+			s.notifications.mu.Lock()
+			_, isActive := s.notifications.activeAlerts[key]
+			s.notifications.mu.Unlock()
+			if !isActive || s.notifications.resolveAlert(ctx, item.Event, dedupKey, item.Body) {
+				_ = os.Remove(attemptsPath)
+				_ = os.Remove(fullPath)
+				continue
+			}
+		} else {
+			dispatched, anyOK, suppressed := s.notifications.dispatchAlertDetailed(ctx, item.Event, item.Severity, dedupKey, item.Title, item.Body, item.At)
+			if anyOK || suppressed || !dispatched {
+				_ = os.Remove(attemptsPath)
+				_ = os.Remove(fullPath)
+				continue
+			}
 		}
 		// All enabled channels failed: keep file for retry up to maxAlertQueueRetries.
 		attempts := 0
-		if raw, rerr := os.ReadFile(attemptsPath); rerr == nil {
-			attempts, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if ainfo, aerr := os.Lstat(attemptsPath); aerr == nil && ainfo.Mode().IsRegular() && ainfo.Mode()&os.ModeSymlink == 0 {
+			if raw, rerr := os.ReadFile(attemptsPath); rerr == nil {
+				attempts, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+			}
 		}
 		attempts++
 		if attempts >= maxAlertQueueRetries {
@@ -2173,6 +2215,9 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 			_ = os.Remove(attemptsPath)
 			_ = os.Rename(fullPath, fullPath+".failed")
 		} else {
+			if ainfo, aerr := os.Lstat(attemptsPath); aerr == nil && ainfo.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(attemptsPath)
+			}
 			_ = os.WriteFile(attemptsPath, []byte(strconv.Itoa(attempts)), 0o600)
 		}
 	}

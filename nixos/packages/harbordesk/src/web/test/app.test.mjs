@@ -27,6 +27,7 @@ const { outputFiles } = await build({
       if (name === 'FilesView') return { contents: `import React from 'react'; export const FilesView=({mounts})=>React.createElement('div',{'data-testid':'files-mounts'},mounts.map(m=>m.name).join(','));` };
       if (name === 'SettingsView') return { contents: `import React from 'react'; export const SettingsView=({hardware})=>React.createElement('div',{'data-testid':'hw-model'},hardware?.cpuModel||'—');` };
       if (name === 'BrandLogo') return { contents: `export const BrandLogo=()=>null;` };
+      if (name === 'TabErrorBoundary') return { contents: `export const TabErrorBoundary=({children})=>children;` };
       const names = name === 'TaskCenter' ? ['TaskDialog','TasksView'] : [name];
       return { contents: names.map(name => `export const ${name}=()=>null;`).join('\n') };
     });

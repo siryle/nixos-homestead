@@ -43,4 +43,33 @@ func TestTOTPRoundTripAndSkew(t *testing.T) {
 	if HashRecoveryCode(plain[0]) != hashes[0] {
 		t.Fatal("recovery code hash mismatch")
 	}
+	if !IsStrongTOTPSecret(sec) {
+		t.Fatal("generated TOTP secret should be >= 160 bits")
+	}
+	if IsStrongTOTPSecret("JBSWY3DPEHPK3PXP") {
+		t.Fatal("80-bit secret should fail IsStrongTOTPSecret")
+	}
+	step, ok := VerifyTOTPStep(sec, code, now)
+	if !ok || step != now.Unix()/30 {
+		t.Fatalf("unexpected step match: step=%d ok=%v", step, ok)
+	}
+	appPw, appHash, err := GenerateWebDAVAppPassword()
+	if err != nil || !strings.HasPrefix(appPw, "hd_") || HashWebDAVAppPassword(appPw) != appHash {
+		t.Fatalf("unexpected WebDAV app password: %q %v", appPw, err)
+	}
+
+	lim := NewAttemptLimiter()
+	for i := 0; i < 5; i++ {
+		lim.RecordAccountFailure("totp", "alice")
+	}
+	if allowed, _ := lim.AllowAccount("totp", "alice"); allowed {
+		t.Fatal("expected alice to be locked after 5 failures")
+	}
+	if allowed, _ := lim.AllowAccount("totp", "bob"); !allowed {
+		t.Fatal("bob should not be locked by alice failures")
+	}
+	lim.ResetAccountFailure("totp", "alice")
+	if allowed, _ := lim.AllowAccount("totp", "alice"); !allowed {
+		t.Fatal("expected alice unlocked after reset")
+	}
 }

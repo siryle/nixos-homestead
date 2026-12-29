@@ -15,6 +15,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
   const [confirm, setConfirm] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [totpRequired, setTotpRequired] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -79,8 +80,18 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
             <input
               autoFocus
               autoComplete="username"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'auth-error' : undefined}
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                setError('');
+                if (totpRequired) {
+                  setTotpRequired(false);
+                  setTotpCode('');
+                  setUseRecovery(false);
+                }
+              }}
               className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] outline-none focus:border-[var(--accent)]"
             />
           </label>
@@ -89,8 +100,13 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
             <input
               type="password"
               autoComplete={needsSetup ? 'new-password' : 'current-password'}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'auth-error' : undefined}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setError('');
+              }}
               className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] outline-none focus:border-[var(--accent)]"
             />
           </label>
@@ -101,30 +117,55 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
                 type="password"
                 autoComplete="new-password"
                 value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
+                onChange={(e) => {
+                  setConfirm(e.target.value);
+                  setError('');
+                }}
                 className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] outline-none focus:border-[var(--accent)]"
               />
             </label>
           )}
           {!needsSetup && totpRequired && (
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">两步验证码 / 恢复码</span>
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="auth-totp" className="font-medium text-[var(--fg-2)]">
+                  {useRecovery ? '恢复码' : '两步验证码'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseRecovery((v) => !v);
+                    setTotpCode('');
+                    setError('');
+                  }}
+                  className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  {useRecovery ? '改用 6 位动态码' : '改用恢复码'}
+                </button>
+              </div>
               <input
+                id="auth-totp"
                 type="text"
-                inputMode="text"
+                inputMode={useRecovery ? 'text' : 'numeric'}
                 autoComplete="one-time-code"
                 autoFocus
-                placeholder="6 位动态码或 XXXX-XXXX 恢复码"
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'auth-error' : undefined}
+                placeholder={useRecovery ? 'XXXX-XXXX 恢复码' : '6 位动态码'}
                 value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
+                onChange={(e) => {
+                  setTotpCode(e.target.value);
+                  setError('');
+                }}
                 className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] font-mono-num outline-none focus:border-[var(--accent)]"
               />
-            </label>
+            </div>
           )}
         </div>
 
         {error && (
           <p
+            id="auth-error"
             role="alert"
             className="m-0 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
           >

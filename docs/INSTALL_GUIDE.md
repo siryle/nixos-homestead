@@ -119,7 +119,7 @@ sudo -u <用户名> harbordesk --healthcheck
 直接迁移系统盘与数据盘到新硬件时，内置的 `homelab-net-fallback.service`（`nixos/modules/net-fallback.nix`）会处理网卡改名：
 
 - 原配置的网卡仍存在 → 完全按声明式配置运行。
-- 原网卡消失且**仅插了一根物理网线** → 自动将静态 IP/网关/DNS、Samba（`/run/homelab/smb.conf`）与防火墙 TCP `80`/`445` 切到该网卡。
+- 原网卡消失且**仅插了一根物理网线** → 自动将静态 IP/网关/DNS、Samba（`/run/homelab/smb.conf`）与防火墙 TCP `445` 切到该网卡（HarborDesk 管理端口由 `homelab-docker-host-fw` 动态联动放行）。
 - **双网口同时插线或无网线** → 拒绝盲猜，保持防火墙收敛并记日志，防止误暴露服务。
 
 登录后用 `ip -br link` 查新网卡名，更新 `settings.nix` 中的 `network.interface` 与 `samba.trustedInterfaces`，再执行：

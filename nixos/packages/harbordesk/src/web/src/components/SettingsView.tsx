@@ -45,6 +45,7 @@ import { Modal } from './Modal';
 import { MountEditorModal } from './MountEditorModal';
 import { ScheduleField } from './ScheduleField';
 import { UsersPanel } from './UsersPanel';
+import { InfraStatusCard } from './InfraStatusCard';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { TabErrorBoundary } from './TabErrorBoundary';
@@ -913,6 +914,7 @@ export function SettingsView({
           {/* Tab 3: Users & Backups */}
           {tab === 'system' && live && (
             <div className="space-y-5">
+              {isAdmin && <InfraStatusCard />}
               <UsersPanel currentUser={currentUser} onPasswordChanged={onPasswordChanged} />
               {isAdmin && (
                 <>

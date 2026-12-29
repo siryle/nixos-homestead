@@ -3,13 +3,18 @@
 let
   homestead = config.homestead;
   cfg = homestead.httpsProxy;
-  hdPort = toString homestead.harbordesk.port;
+  hdPort = homestead.harbordesk.port;
+  hdPortStr = toString hdPort;
   upstreamHost =
     if homestead.harbordesk.host == "0.0.0.0" || homestead.harbordesk.host == "::" || homestead.harbordesk.host == ""
     then "127.0.0.1"
     else if lib.hasInfix ":" homestead.harbordesk.host && !(lib.hasPrefix "[" homestead.harbordesk.host)
     then "[${homestead.harbordesk.host}]"
     else homestead.harbordesk.host;
+  isLoopbackUpstream = upstreamHost == "127.0.0.1" || upstreamHost == "[::1]" || upstreamHost == "::1" || upstreamHost == "localhost";
+  trustedProxiesDefault =
+    if isLoopbackUpstream then "127.0.0.1,::1"
+    else "127.0.0.1,::1,${homestead.harbordesk.host}";
   trustedIfaces = homestead.samba.trustedInterfaces;
 in
 lib.mkIf cfg.enable {
@@ -17,6 +22,10 @@ lib.mkIf cfg.enable {
     {
       assertion = cfg.domain != "" && !(lib.hasInfix " " cfg.domain);
       message = "homestead.httpsProxy.domain must be a valid hostname (e.g. nas.example.com) when httpsProxy.enable = true.";
+    }
+    {
+      assertion = (!homestead.harbordesk.enable) || (hdPort != 80 && hdPort != 443);
+      message = "homestead.harbordesk.port (${hdPortStr}) conflicts with Caddy HTTP/HTTPS ports 80/443 when httpsProxy.enable = true. Set homestead.harbordesk.port to e.g. 8080 (and host = \"127.0.0.1\").";
     }
     {
       assertion = !cfg.ddns.enable || (cfg.ddns.protocol != "" && cfg.ddns.passwordFile != null && lib.hasPrefix "/" cfg.ddns.passwordFile);
@@ -28,9 +37,9 @@ lib.mkIf cfg.enable {
     }
   ];
 
-  # Enforce Cookie Secure and loopback trusted proxy automatically when HTTPS proxy is active.
+  # Enforce Cookie Secure and matching trusted proxy automatically when HTTPS proxy is active.
   homestead.harbordesk.cookieSecure = lib.mkDefault true;
-  homestead.harbordesk.trustedProxies = lib.mkDefault "127.0.0.1,::1";
+  homestead.harbordesk.trustedProxies = lib.mkDefault trustedProxiesDefault;
 
   services.caddy = {
     enable = true;
@@ -40,26 +49,32 @@ lib.mkIf cfg.enable {
         ${lib.optionalString cfg.internalTLS "tls internal"}
         encode zstd gzip
         header {
-          Strict-Transport-Security "max-age=31536000; includeSubDomains"
+          ${lib.optionalString (!cfg.internalTLS) ''Strict-Transport-Security "max-age=31536000; includeSubDomains"''}
           X-Content-Type-Options "nosniff"
           Referrer-Policy "strict-origin-when-cross-origin"
         }
-        reverse_proxy ${upstreamHost}:${hdPort} {
-          header_up X-Real-IP {remote_host}
-        }
+        reverse_proxy ${upstreamHost}:${hdPortStr}
         ${cfg.extraConfig}
       '';
     };
   };
 
-  networking.firewall = lib.mkIf cfg.openFirewall {
-    allowedTCPPorts = [ 80 443 ];
-  };
+  networking.firewall = lib.mkMerge [
+    (lib.mkIf cfg.openFirewall {
+      allowedTCPPorts = [ 80 443 ];
+    })
+    (lib.mkIf (!cfg.openFirewall && trustedIfaces != [ ]) {
+      interfaces = lib.genAttrs trustedIfaces (_: {
+        allowedTCPPorts = [ 80 443 ];
+      });
+    })
+  ];
 
   services.ddclient = lib.mkIf cfg.ddns.enable {
     enable = true;
     protocol = cfg.ddns.protocol;
     server = lib.mkIf (cfg.ddns.server != "") cfg.ddns.server;
+    zone = lib.mkIf (cfg.ddns.zone != "") cfg.ddns.zone;
     username = lib.mkIf (cfg.ddns.username != "") cfg.ddns.username;
     passwordFile = cfg.ddns.passwordFile;
     domains = [ cfg.domain ];

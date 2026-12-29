@@ -44,7 +44,7 @@ func dockerRead(ctx context.Context, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(out.buf.String()), nil
 }
-func (s *Server) dockerOverview(r *http.Request, action string) (any, error) {
+func (s *Server) dockerOverview(w http.ResponseWriter, r *http.Request, action string) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	switch action {
@@ -82,7 +82,7 @@ func (s *Server) dockerOverview(r *http.Request, action string) (any, error) {
 			ID, Host, Mode string
 			Port           int
 		}
-		if nasBody(r, &p) != nil || !dockerID.MatchString(p.ID) || (!dnsName.MatchString(p.Host) && net.ParseIP(p.Host) == nil) {
+		if nasBody(w, r, &p) != nil || !dockerID.MatchString(p.ID) || (!dnsName.MatchString(p.Host) && net.ParseIP(p.Host) == nil) {
 			return nil, errors.New("容器或目标地址无效")
 		}
 		args := []string{"exec", p.ID}

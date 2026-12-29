@@ -24,3 +24,6 @@ id_rsa
 *.vmem
 *.vmss
 *.nvram
+
+# Leftover isolated git worktrees
+.cindy-worktrees/

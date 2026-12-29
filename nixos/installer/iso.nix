@@ -164,8 +164,15 @@ in
       echo "1. Install NixOS Homestead    2. Recover existing NAS"
       read -r -p "Choose [1/2, default 1]: " hd_mode
       if [ "$hd_mode" = 2 ]; then
-        read -r -p "Trusted backup ZIP (absolute path on mounted USB): " hd_zip
-        sudo homelab-install --recover "$hd_zip" || echo "Recovery stopped. Check the error above."
+        while true; do
+          read -r -p "Trusted backup ZIP (absolute path on mounted USB, empty to cancel): " hd_zip
+          [ -z "$hd_zip" ] && break
+          if [ -f "$hd_zip" ]; then
+            sudo homelab-install --recover "$hd_zip" && break || echo "Recovery stopped. Check the error above."
+          else
+            echo "File not found: $hd_zip"
+          fi
+        done
       else
         sudo homelab-install || echo "[homelab-install] Exited. Run 'sudo homelab-install' to retry."
       fi

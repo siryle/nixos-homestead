@@ -62,6 +62,7 @@
 
 - **默认挂载**：HarborDesk 默认挂载整块主盘 `storage:/srv/storage:rw`（无需预建 `data`/`media`/`public` 子目录），可通过 `harbordesk.defaultMounts` 覆盖。
 - **自动排除**：FileShelf 搜索索引会自动跳过 `appdata`、`system`、`cache`、`backups`、`lost+found`、`@eaDir`、`$RECYCLE.BIN`、`syshelper` 和 `harbordesk.dataDir`；Samba 同样禁止导出 `system/` 与 HarborDesk 数据目录。
+- **共享告警队列**：所有宿主机告警生产者（`smartd`、systemd `OnFailure`、UPS `nutmon`、SnapRAID、NixOS 升级脚本）统一写入 `/srv/storage/system/harbordesk-alerts`（`2770 admin:harbordesk-alert`），脱离 `0770` 的 HarborDesk 数据目录；HarborDesk 同时兼容读取旧路径 `runtime/alert-queue/`。
 - **权限策略**：服务仅创建缺失的必要目录，不对整块数据盘递归执行 `chown` / `chmod`。
 
 ## 5. 管理入口与权限模型
@@ -91,6 +92,6 @@
 
 - **系统分支**：跟踪 `github:NixOS/nixpkgs/nixos-26.11`，精确提交锁定在 `nixos/flake.lock`；`system.stateVersion` 保持首次安装值（`"26.11"`），不随普通升级改动。
 - **应用源码**：HarborDesk 源码直接位于 `nixos/packages/harbordesk/src/`，随 Nix 构建（详见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
-- **验证状态**：实机 `10.10.10.10`（`system-74-link`）与 VMware 离线 ISO / 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
+- **验证状态**：实机 `10.10.10.10`（`system-77-link`，HarborDesk `v1.3.9`）与 VMware 离线 ISO / 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
 
 参考：[NixOS 官方下载](https://nixos.org/download/) · [NixOS 官方手册](https://nixos.org/manual/nixos/stable/) · [NixOS 26.11 Samba 模块](https://github.com/NixOS/nixpkgs/blob/nixos-26.11/nixos/modules/services/network-filesystems/samba.nix)

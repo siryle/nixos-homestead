@@ -211,6 +211,7 @@ func (s *Server) handleLocalTerminalWS(w http.ResponseWriter, r *http.Request) {
 			}
 			if readErr != nil {
 				_ = sendJSON(map[string]string{"type": "exit"})
+				_ = conn.Close()
 				return
 			}
 		}

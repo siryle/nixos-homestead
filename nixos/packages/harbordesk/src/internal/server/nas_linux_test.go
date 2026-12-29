@@ -122,7 +122,7 @@ func TestStorageVerificationAndResources(t *testing.T) {
 	if _, e = s.fsDB.SQL.Exec("INSERT INTO volume_samples VALUES(?,?,?,?)", m.ID, time.Now().Unix()/86400-7, 1, "{}"); e != nil {
 		t.Fatal(e)
 	}
-	report, e := s.storageInsights(httptest.NewRequest("GET", fmt.Sprintf("/?mountId=%d", m.ID), nil))
+	report, e := s.storageInsights(httptest.NewRecorder(), httptest.NewRequest("GET", fmt.Sprintf("/?mountId=%d", m.ID), nil))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -137,10 +137,10 @@ func TestStorageVerificationAndResources(t *testing.T) {
 			t.Fatalf("%s %d", p, w.Code)
 		}
 	}
-	if _, e = resourceSnapshot(httptest.NewRequest("POST", "/", strings.NewReader(`{"PID":1}`))); e == nil {
+	if _, e = resourceSnapshot(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(`{"PID":1}`))); e == nil {
 		t.Fatal("accepted init")
 	}
-	if _, e = resourceSnapshot(httptest.NewRequest("GET", "/", nil)); e != nil {
+	if _, e = resourceSnapshot(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)); e != nil {
 		t.Fatal(e)
 	}
 }
@@ -199,7 +199,7 @@ func TestOfflineShareDoesNotHideOtherTrash(t *testing.T) {
 	}
 	offline := "/mnt/hd-0123456789abcdef01234567/photos"
 	shares := []syshelper.SMBShare{{Path: offline}, {Path: dir}}
-	result, err := recycleShares(httptest.NewRequest("GET", "/", nil), bin, shares)
+	result, err := recycleShares(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), bin, shares)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestOfflineShareDoesNotHideOtherTrash(t *testing.T) {
 		t.Fatal(items)
 	}
 	body := fmt.Sprintf(`{"action":"restore","item":{"root":%q}}`, offline)
-	if _, err = recycleShares(httptest.NewRequest("POST", "/", strings.NewReader(body)), bin, shares); err == nil || !strings.Contains(err.Error(), "离线") {
+	if _, err = recycleShares(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(body)), bin, shares); err == nil || !strings.Contains(err.Error(), "离线") {
 		t.Fatal(err)
 	}
 }

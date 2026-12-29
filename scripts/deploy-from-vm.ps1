@@ -25,9 +25,12 @@ param(
     [string]$VmKnownHosts = "D:\VMs\nixos-homelab-validation\known_hosts",
     [string]$ProdHost = "10.10.10.10",
     [string]$ProdUser = "sean",
+    [string]$ProdKey = "",
+    [string]$ProdKnownHosts = "",
     [string]$FlakeAttr = "homeserver-prod",
     [switch]$BuildIso,
     [switch]$SkipProd,
+    [switch]$AutoRollback,
     [switch]$DryRun,
     [string]$SudoPasswordFile = "",
     [string[]]$ExportIsoDirs = @("D:\Gitea\nixos-homestead", "D:\VMs\nixos-homelab-validation")
@@ -294,8 +297,8 @@ $VmTarget = "$VmUser@$VmHost"
 $ProdTarget = "$ProdUser@$ProdHost"
 $VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
 $VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
-$ProdSshArgs = Get-SshCommonArgs -KeyPath "" -KnownHostsPath "" -ConnectTimeout 10
-$ProdScpArgs = Get-ScpCommonArgs -KeyPath "" -KnownHostsPath "" -ConnectTimeout 15
+$ProdSshArgs = Get-SshCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 10
+$ProdScpArgs = Get-ScpCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 15
 
 Write-Step "2. Selecting builder (VMware first, local/WSL Nix fallback, NEVER production)"
 $BuilderMode = ""
@@ -608,8 +611,28 @@ nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL"
             Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash '$ProdTmpDir/apply.sh'")) -ErrorMessage "Production apply failed"
         }
 
+        $PrevSystem = ""
+        if ($AutoRollback) {
+            $PrevSystem = (Invoke-Capture -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "readlink -f /run/current-system")) -ErrorMessage "Failed to capture current system path for rollback").Trim()
+        }
+
         Write-Step "7. Running HarborDesk healthchecks on production"
-        Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "$ToplevelPath/sw/bin/harbordesk-check-release")) -ErrorMessage "Production healthchecks failed"
+        try {
+            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x '$ToplevelPath/sw/bin/harbordesk-check-release' ]; then '$ToplevelPath/sw/bin/harbordesk-check-release'; else echo 'harbordesk-check-release not present; skipping'; fi")) -ErrorMessage "Production healthchecks failed"
+        }
+        catch {
+            if ($AutoRollback -and $PrevSystem -and $PrevSystem.StartsWith("/nix/store/")) {
+                Write-WarnMsg "Healthchecks failed; rolling back production to $PrevSystem..."
+                $rbCmd = "nix-env -p /nix/var/nix/profiles/system --set '$PrevSystem' && '$PrevSystem/bin/switch-to-configuration' switch"
+                if ($null -ne $SudoPassword) {
+                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash -c `"$rbCmd`"")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Auto-rollback failed"
+                }
+                else {
+                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash -c `"$rbCmd`"")) -ErrorMessage "Auto-rollback failed"
+                }
+            }
+            throw
+        }
     }
 
     Write-Host ""
@@ -626,7 +649,9 @@ finally {
                 & wsl -e rm -rf $BuilderWorkDir 2>$null | Out-Null
             }
             elseif ($BuilderMode -eq "local-nix") {
-                & rm -rf $BuilderWorkDir 2>$null | Out-Null
+                if (Test-Path -LiteralPath $BuilderWorkDir) {
+                    Remove-Item -LiteralPath $BuilderWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         catch {

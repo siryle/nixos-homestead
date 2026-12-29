@@ -18,6 +18,7 @@ jobs:
           bash -n nixos/installer/homelab-install.sh
           bash -n scripts/deploy-from-vm.sh
           bash -n nixos/tests/installer-target.sh
+          bash -n nixos/tests/media-vm.sh
           bash -n .githooks/pre-commit
 
       - name: ShellCheck scripts
@@ -26,7 +27,7 @@ jobs:
             echo "ERROR: shellcheck is required on the runner but was not found." >&2
             exit 1
           fi
-          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh .githooks/pre-commit
+          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh .githooks/pre-commit
 
       - name: Run Docker published firewall unit tests
         run: python3 nixos/tests/docker-published-firewall.py
@@ -122,32 +123,67 @@ jobs:
           nix eval --no-write-lock-file --impure --expr '
             let
               flake = builtins.getFlake "path:./nixos";
-              base = flake.nixosConfigurations.homeserver-prod;
-              extended = base.extendModules {
-                modules = [{
-                  homestead.ups = {
-                    enable = true;
-                    mode = "standalone";
-                    driver = "usbhid-ups";
-                    passwordFile = "/run/secrets/upsmon";
+              nixpkgs = flake.inputs.nixpkgs;
+              baseHost = import ./nixos/hosts/homeserver-prod/settings.nix;
+              hw = import ./nixos/hosts/homeserver-prod/hardware-configuration.nix;
+              extended = nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                specialArgs = {
+                  host = baseHost // {
+                    harbordesk = baseHost.harbordesk // {
+                      host = "127.0.0.1";
+                      port = 8080;
+                    };
+                    ups = {
+                      enable = true;
+                      mode = "standalone";
+                      driver = "usbhid-ups";
+                      passwordFile = "/run/secrets/upsmon";
+                    };
+                    snapraid = {
+                      enable = true;
+                      parityFiles = [ "/mnt/parity/snapraid.parity" ];
+                      contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
+                      dataDisks = { d1 = "/srv/storage"; };
+                    };
+                    httpsProxy = {
+                      enable = true;
+                      domain = "nas.example.com";
+                      internalTLS = true;
+                      ddns = {
+                        enable = true;
+                        protocol = "cloudflare";
+                        zone = "example.com";
+                        passwordFile = "/run/secrets/ddns-token";
+                      };
+                    };
                   };
-                  homestead.snapraid = {
-                    enable = true;
-                    parityFiles = [ "/mnt/parity/snapraid.parity" ];
-                    contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
-                    dataDisks = { d1 = "/srv/storage"; };
-                  };
-                  homestead.httpsProxy = {
-                    enable = true;
-                    domain = "nas.example.com";
-                    internalTLS = true;
-                  };
-                }];
+                };
+                modules = [ hw ./nixos/modules ];
+              };
+              upsOnly = nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                specialArgs = { host = null; };
+                modules = [
+                  ./nixos/modules
+                  {
+                    networking.hostName = "ups-only-test";
+                    homestead.storage.enable = false;
+                    homestead.harbordesk.enable = false;
+                    homestead.ups = {
+                      enable = true;
+                      mode = "netclient";
+                      host = "10.10.10.2";
+                      passwordFile = "/run/secrets/upsmon";
+                    };
+                  }
+                ];
               };
             in {
               upsMode = extended.config.power.ups.mode;
               snapraid = extended.config.services.snapraid.enable;
               caddy = extended.config.services.caddy.enable;
               cookieSecure = extended.config.homestead.harbordesk.cookieSecure;
+              upsOnlyGroup = upsOnly.config.users.users.nutmon.extraGroups;
             }
           '

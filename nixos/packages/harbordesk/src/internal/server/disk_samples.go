@@ -93,7 +93,7 @@ func (s *Server) diskTrends(r *http.Request) (any, error) {
 	}
 	series := map[string][]point{}
 	for _, d := range ov.Disks {
-		rows, e := s.fsDB.SQL.QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", d.Model+"/"+d.Serial+"/"+d.Path)
+		rows, e := s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", d.Model+"/"+d.Serial+"/"+d.Path)
 		if e != nil {
 			return nil, e
 		}

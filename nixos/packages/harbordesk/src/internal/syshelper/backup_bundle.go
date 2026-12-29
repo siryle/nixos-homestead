@@ -46,8 +46,21 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 		StateDir:   stateDir,
 		Files:      map[string]string{},
 	}
+	readRegular := func(p string) ([]byte, error) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("备份源不是常规文件: %s", p)
+		}
+		if info.Size() > MaxBackupBundleBytes {
+			return nil, fmt.Errorf("%s 超过最大允许大小 (%d 字节)", filepath.Base(p), MaxBackupBundleBytes)
+		}
+		return os.ReadFile(p)
+	}
 	storagePath := filepath.Join(stateDir, filepath.FromSlash(StorageStateRel))
-	if raw, err := os.ReadFile(storagePath); err == nil {
+	if raw, err := readRegular(storagePath); err == nil {
 		if int64(len(raw)) > MaxBackupBundleBytes {
 			return nil, nil, fmt.Errorf("storage.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 		}
@@ -60,7 +73,7 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 		return nil, nil, fmt.Errorf("读取 %s 失败: %w", storagePath, err)
 	}
 	smbPath := filepath.Join(stateDir, filepath.FromSlash(ManagedSMBConfRel))
-	if raw, err := os.ReadFile(smbPath); err == nil {
+	if raw, err := readRegular(smbPath); err == nil {
 		if int64(len(raw)) > MaxBackupBundleBytes {
 			return nil, nil, fmt.Errorf("smb.conf 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 		}
@@ -70,7 +83,7 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 		return nil, nil, fmt.Errorf("读取 %s 失败: %w", smbPath, err)
 	}
 	macvlanPath := filepath.Join(stateDir, filepath.FromSlash(MacvlanStateRel))
-	if raw, err := os.ReadFile(macvlanPath); err == nil {
+	if raw, err := readRegular(macvlanPath); err == nil {
 		if int64(len(raw)) > MaxBackupBundleBytes {
 			return nil, nil, fmt.Errorf("macvlan.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 		}
@@ -82,7 +95,7 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 		return nil, nil, fmt.Errorf("读取 %s 失败: %w", macvlanPath, err)
 	}
 	standbyPath := filepath.Join(stateDir, filepath.FromSlash(StandbyStateRel))
-	if raw, err := os.ReadFile(standbyPath); err == nil {
+	if raw, err := readRegular(standbyPath); err == nil {
 		if int64(len(raw)) > MaxBackupBundleBytes {
 			return nil, nil, fmt.Errorf("standby.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 		}
@@ -165,8 +178,16 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 
 	mvRaw := []byte(bundle.Files[MacvlanStateRel])
 	var mv *MacvlanState
-	if len(mvRaw) > 0 && (json.Unmarshal(mvRaw, &mv) != nil || mv == nil) {
-		return fmt.Errorf("macvlan.json 配置无效")
+	if len(mvRaw) > 0 {
+		if len(mvRaw) > MaxBackupBundleBytes {
+			return fmt.Errorf("macvlan.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
+		}
+		if json.Unmarshal(mvRaw, &mv) != nil || mv == nil {
+			return fmt.Errorf("macvlan.json 配置无效")
+		}
+		if err := ValidateMacvlanState(mv); err != nil {
+			return err
+		}
 	}
 
 	standbyRaw := []byte(bundle.Files[StandbyStateRel])

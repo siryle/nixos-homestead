@@ -11,6 +11,11 @@ interface State {
   error: Error | null;
 }
 
+function isChunkLoadError(err: Error): boolean {
+  const msg = `${err.name} ${err.message}`;
+  return /ChunkLoadError|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg);
+}
+
 export class TabErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
 
@@ -24,7 +29,10 @@ export class TabErrorBoundary extends Component<Props, State> {
 
   render() {
     if (!this.state.error) return this.props.children;
-    const message = this.state.error.message || '模块加载失败';
+    const chunkErr = isChunkLoadError(this.state.error);
+    const message = chunkErr
+      ? '前端资源可能已更新，请刷新页面加载最新版本。'
+      : this.state.error.message || '模块加载失败';
     return (
       <div
         role="alert"
@@ -35,19 +43,21 @@ export class TabErrorBoundary extends Component<Props, State> {
         </div>
         <div className="break-words opacity-90">{message}</div>
         <div className="flex items-center gap-2">
+          {!chunkErr && (
+            <button
+              type="button"
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+              onClick={() => this.setState({ error: null })}
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> 重试
+            </button>
+          )}
           <button
             type="button"
             className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
-            onClick={() => this.setState({ error: null })}
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> 重试
-          </button>
-          <button
-            type="button"
-            className={`h-8 ${buttonClass}`}
             onClick={() => window.location.reload()}
           >
-            刷新页面
+            {chunkErr && <RefreshCw className="w-3.5 h-3.5" />} 刷新页面
           </button>
         </div>
       </div>

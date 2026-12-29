@@ -819,6 +819,16 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 			action, actionLabel = "setup", "初始化管理员"
 		} else if strings.Contains(cleanPath, "/password") {
 			action, actionLabel = "password", "修改密码"
+		} else if strings.Contains(cleanPath, "/totp/setup") {
+			action, actionLabel = "totp_setup", "生成两步验证密钥"
+		} else if strings.Contains(cleanPath, "/totp/enable") {
+			action, actionLabel = "totp_enable", "启用两步验证"
+		} else if strings.Contains(cleanPath, "/totp/disable") {
+			action, actionLabel = "totp_disable", "停用两步验证"
+		} else if strings.Contains(cleanPath, "/totp/recovery") {
+			action, actionLabel = "totp_recovery", "重置恢复码"
+		} else if strings.Contains(cleanPath, "/webdav-passwords") {
+			action, actionLabel = "webdav_password", "管理 WebDAV 应用密码"
 		}
 	case strings.HasPrefix(cleanPath, "/api/harbordesk/avatar"):
 		component, resource, resLabel = "auth", "avatar", "用户头像"

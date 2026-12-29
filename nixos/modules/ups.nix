@@ -8,8 +8,10 @@ let
     if homestead.harbordesk.dataDir != null
     then homestead.harbordesk.dataDir
     else "${storageMount}/system/harbordesk";
-  alertQueuePath = "${dataPath}/runtime/alert-queue";
-  adminName = homestead.admin.name;
+  alertQueuePath =
+    if homestead.harbordesk.dataDir != null
+    then "${builtins.dirOf dataPath}/harbordesk-alerts"
+    else "${storageMount}/system/harbordesk-alerts";
   nutMonUser = config.power.ups.upsmon.user or "nutmon";
 
   monitorHost =
@@ -60,7 +62,7 @@ let
           title="UPS 电量告急：正在执行自动安全关机"
           ;;
         COMMBAD|NOCOMM)
-          severity="critical"
+          severity="warning"
           dedup="ups:comm"
           title="UPS 通信中断"
           ;;
@@ -102,6 +104,27 @@ let
         else
           rm -f "$tmp"
         fi
+        # When power returns to ONLINE, also resolve any lingering low-battery alert.
+        if [ "$NOTIFY_TYPE" = "ONLINE" ]; then
+          tmp_bat="$(mktemp "$queue_dir/.ups-bat-XXXXXX.tmp" 2>/dev/null || true)"
+          if [ -n "$tmp_bat" ]; then
+            if jq -n \
+              --arg event "ups" \
+              --arg severity "info" \
+              --arg title "市电恢复，低电量告警已解除" \
+              --arg body "设备：''${UPS_NAME}；''${MSG}" \
+              --arg at "$now_iso" \
+              --arg dedup "ups:battery" \
+              '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:true}' > "$tmp_bat"; then
+              chmod 0660 "$tmp_bat" || true
+              mv -f "$tmp_bat" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-bat-$$.json"
+            else
+              rm -f "$tmp_bat"
+            fi
+          fi
+        fi
+      else
+        echo "WARNING: UPS alert queue $queue_dir is unavailable or not writable (can_queue=$can_queue); dropped event=$NOTIFY_TYPE ($title)" >&2
       fi
     '';
   };

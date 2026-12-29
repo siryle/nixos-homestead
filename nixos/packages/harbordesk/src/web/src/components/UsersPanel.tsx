@@ -49,13 +49,29 @@ export function UsersPanel({
   const [totpRemaining, setTotpRemaining] = useState(0);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [totpDisableOpen, setTotpDisableOpen] = useState(false);
+  const [totpRegenOpen, setTotpRegenOpen] = useState(false);
   const [totpPassword, setTotpPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [totpBusy, setTotpBusy] = useState(false);
+  const [totpStatusError, setTotpStatusError] = useState('');
+  const [qrFailed, setQrFailed] = useState(false);
+  const [webdavItems, setWebdavItems] = useState<Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }>>([]);
+  const [webdavLabel, setWebdavLabel] = useState('');
+  const [webdavPw, setWebdavPw] = useState('');
+  const [webdavNewOpen, setWebdavNewOpen] = useState(false);
+  const [webdavNewPlain, setWebdavNewPlain] = useState('');
+  const [copiedNote, setCopiedNote] = useState('');
+
+  const loadWebdavPasswords = () => {
+    void request<{ items: Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }> }>('/api/auth/webdav-passwords')
+      .then((res) => setWebdavItems(Array.isArray(res?.items) ? res.items : []))
+      .catch(() => {});
+  };
 
   useEffect(() => {
     let active = true;
+    setTotpStatusError('');
     void request<{ enabled: boolean; remainingRecoveryCodes: number }>('/api/auth/totp/status')
       .then((res) => {
         if (active && res && typeof res.enabled === 'boolean') {
@@ -63,16 +79,75 @@ export function UsersPanel({
           setTotpRemaining(res.remainingRecoveryCodes ?? 0);
         }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (active) setTotpStatusError((e as Error).message || '读取两步验证状态失败');
+      });
+    loadWebdavPasswords();
     return () => {
       active = false;
     };
   }, [currentUser?.id]);
 
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedNote(`已复制${label}`);
+      window.setTimeout(() => setCopiedNote(''), 2000);
+    } catch {
+      setError(`复制${label}失败，请手动选中复制`);
+    }
+  }
+
+  function downloadRecoveryCodes(codes: string[]) {
+    const blob = new Blob([`HarborDesk 两步验证恢复码（每个仅可使用一次）\n\n${codes.join('\n')}\n`], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'harbordesk-recovery-codes.txt';
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function confirmRegenRecovery() {
+    const res = await request<{ recoveryCodes: string[] }>('/api/auth/totp/recovery/regenerate', {
+      method: 'POST',
+      body: JSON.stringify({ password: totpPassword, code: totpCode.trim() }),
+    });
+    setTotpRegenOpen(false);
+    setTotpPassword('');
+    setTotpCode('');
+    setTotpRemaining(res.recoveryCodes?.length ?? 0);
+    setRecoveryCodes(res.recoveryCodes ?? []);
+  }
+
+  async function createWebdavPassword() {
+    const res = await request<{ password: string }>('/api/auth/webdav-passwords', {
+      method: 'POST',
+      body: JSON.stringify({ label: webdavLabel.trim(), password: webdavPw }),
+    });
+    setWebdavNewOpen(false);
+    setWebdavLabel('');
+    setWebdavPw('');
+    setWebdavNewPlain(res.password || '');
+    loadWebdavPasswords();
+  }
+
+  async function deleteWebdavPassword(id: number) {
+    try {
+      await request(`/api/auth/webdav-passwords/${id}`, { method: 'DELETE' });
+      loadWebdavPasswords();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   async function startTotpSetup() {
     if (totpBusy) return;
     setTotpBusy(true);
     setError('');
+    setQrFailed(false);
     try {
       const res = await request<{ secret: string; otpauthUrl: string }>('/api/auth/totp/setup', {
         method: 'POST',
@@ -160,6 +235,9 @@ export function UsersPanel({
         credentials: 'same-origin',
         body: fd,
       });
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('harbordesk:session-expired'));
+      }
       const data = (await res.json().catch(() => ({}))) as { error?: string; updatedAt?: string };
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       const ver = Date.now();
@@ -270,6 +348,30 @@ export function UsersPanel({
             <ShieldCheck className="w-3.5 h-3.5" />
             {totpEnabled ? `两步验证已启用（剩余 ${totpRemaining} 个恢复码）` : '开启两步验证'}
           </button>
+          {totpEnabled && (
+            <button
+              type="button"
+              className={`h-8 ${buttonClass}`}
+              onClick={() => {
+                setTotpPassword('');
+                setTotpCode('');
+                setTotpRegenOpen(true);
+              }}
+            >
+              重置恢复码
+            </button>
+          )}
+          <button
+            type="button"
+            className={`h-8 ${buttonClass}`}
+            onClick={() => {
+              setWebdavLabel('');
+              setWebdavPw('');
+              setWebdavNewOpen(true);
+            }}
+          >
+            新建 WebDAV 应用密码
+          </button>
           <button
             type="button"
             className={`h-8 ${buttonClass}`}
@@ -283,10 +385,64 @@ export function UsersPanel({
           </button>
         </div>
       </section>
+      {totpStatusError && (
+        <p role="alert" className="text-[var(--danger)] text-xs m-0">
+          两步验证状态加载失败：{totpStatusError}
+        </p>
+      )}
+      {copiedNote && (
+        <p role="status" className="text-[var(--success)] text-xs m-0">
+          {copiedNote}
+        </p>
+      )}
+      {webdavNewPlain && (
+        <section className="rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] p-4 space-y-2 text-xs">
+          <div className="font-semibold text-[var(--warning)]">
+            已创建 WebDAV 应用密码（仅显示一次，请立即保存）：
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] font-mono-num select-all">
+              {webdavNewPlain}
+            </code>
+            <button type="button" className={`h-7 px-3 ${buttonClass}`} onClick={() => void copyText(webdavNewPlain, '应用密码')}>
+              复制
+            </button>
+            <button type="button" className={`h-7 px-3 ${buttonClass}`} onClick={() => setWebdavNewPlain('')}>
+              我已保存
+            </button>
+          </div>
+        </section>
+      )}
+      {webdavItems.length > 0 && (
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2 text-xs">
+          <div className="font-semibold text-[var(--fg)]">
+            WebDAV 应用密码（开启两步验证后，/dav 仅接受应用密码）
+          </div>
+          <div className="divide-y divide-[var(--border)]">
+            {webdavItems.map((it) => (
+              <div key={it.id} className="flex items-center justify-between gap-3 py-2">
+                <div>
+                  <span className="font-medium text-[var(--fg)]">{it.label}</span>
+                  {it.lastUsedAt && (
+                    <span className="ml-2 text-[var(--fg-3)]">最近使用：{it.lastUsedAt.slice(0, 19).replace('T', ' ')}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={`h-7 px-2.5 text-[var(--danger)] ${buttonClass}`}
+                  onClick={() => void deleteWebdavPassword(it.id)}
+                >
+                  撤销
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {recoveryCodes && recoveryCodes.length > 0 && (
         <section className="rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] p-4 space-y-2.5 text-xs">
           <div className="font-semibold text-[var(--warning)]">
-            两步验证已启用！请立即保存以下一次性恢复码（仅显示一次）：
+            请立即保存以下一次性恢复码（仅显示一次）：
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-num text-[var(--fg)]">
             {recoveryCodes.map((code) => (
@@ -298,11 +454,29 @@ export function UsersPanel({
               </code>
             ))}
           </div>
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               className={`h-7 px-3 ${buttonClass}`}
-              onClick={() => setRecoveryCodes(null)}
+              onClick={() => void copyText(recoveryCodes.join('\n'), '恢复码')}
+            >
+              复制全部
+            </button>
+            <button
+              type="button"
+              className={`h-7 px-3 ${buttonClass}`}
+              onClick={() => downloadRecoveryCodes(recoveryCodes)}
+            >
+              下载 .txt
+            </button>
+            <button
+              type="button"
+              className={`h-7 px-3 ${buttonClass}`}
+              onClick={() => {
+                if (window.confirm('关闭后无法再次查看这些恢复码，确认已妥善保存？')) {
+                  setRecoveryCodes(null);
+                }
+              }}
             >
               我已妥善保存
             </button>
@@ -322,10 +496,25 @@ export function UsersPanel({
           onSubmit={confirmTotpEnable}
         >
           <p className="text-xs text-[var(--fg-2)] m-0">
-            在验证器应用（Google Authenticator / Bitwarden / 1Password）中添加以下密钥：
+            在验证器应用（Google Authenticator / Bitwarden / 1Password）中扫码或手动添加密钥：
           </p>
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5 font-mono-num text-xs break-all select-all">
-            {totpSetup.secret}
+          {!qrFailed && (
+            <div className="flex justify-center py-2">
+              <img
+                src={`/api/auth/totp/qr?t=${encodeURIComponent(totpSetup.secret.slice(0, 6))}`}
+                alt="TOTP 二维码"
+                className="w-40 h-40 rounded-lg border border-[var(--border)] bg-white p-2"
+                onError={() => setQrFailed(true)}
+              />
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <div className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5 font-mono-num text-xs break-all select-all">
+              {totpSetup.secret}
+            </div>
+            <button type="button" className={`h-8 px-3 shrink-0 ${buttonClass}`} onClick={() => void copyText(totpSetup.secret, '密钥')}>
+              复制
+            </button>
           </div>
           <p className="text-[11px] text-[var(--fg-3)] break-all m-0">
             {totpSetup.otpauthUrl}
@@ -347,10 +536,78 @@ export function UsersPanel({
               required
               type="text"
               inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
               placeholder="123456"
               className={`${fieldClass} font-mono-num`}
               value={totpCode}
               onChange={(e) => setTotpCode(e.target.value)}
+            />
+          </label>
+        </ActionDialog>
+      )}
+      {totpRegenOpen && (
+        <ActionDialog
+          title="重置两步验证恢复码"
+          label="生成新恢复码"
+          onClose={() => setTotpRegenOpen(false)}
+          onSubmit={confirmRegenRecovery}
+        >
+          <p className="text-xs text-[var(--fg-2)] m-0">重置后所有旧恢复码将立即失效。</p>
+          <label className="flex flex-col gap-1.5">
+            <span>当前登录密码</span>
+            <input
+              required
+              type="password"
+              autoComplete="current-password"
+              className={fieldClass}
+              value={totpPassword}
+              onChange={(e) => setTotpPassword(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span>6 位动态验证码或旧恢复码</span>
+            <input
+              required
+              type="text"
+              inputMode="text"
+              autoComplete="one-time-code"
+              placeholder="123456 或 XXXX-XXXX"
+              className={`${fieldClass} font-mono-num`}
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value)}
+            />
+          </label>
+        </ActionDialog>
+      )}
+      {webdavNewOpen && (
+        <ActionDialog
+          title="新建 WebDAV 应用密码"
+          label="生成密码"
+          onClose={() => setWebdavNewOpen(false)}
+          onSubmit={createWebdavPassword}
+        >
+          <label className="flex flex-col gap-1.5">
+            <span>备注名称（例如 iPhone 文件 / 坚果云）</span>
+            <input
+              required
+              type="text"
+              maxLength={64}
+              placeholder="例如 iPhone 文件"
+              className={fieldClass}
+              value={webdavLabel}
+              onChange={(e) => setWebdavLabel(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span>当前登录密码</span>
+            <input
+              required
+              type="password"
+              autoComplete="current-password"
+              className={fieldClass}
+              value={webdavPw}
+              onChange={(e) => setWebdavPw(e.target.value)}
             />
           </label>
         </ActionDialog>
@@ -379,6 +636,9 @@ export function UsersPanel({
             <input
               required
               type="text"
+              inputMode="text"
+              autoComplete="one-time-code"
+              placeholder="123456 或 XXXX-XXXX"
               className={`${fieldClass} font-mono-num`}
               value={totpCode}
               onChange={(e) => setTotpCode(e.target.value)}

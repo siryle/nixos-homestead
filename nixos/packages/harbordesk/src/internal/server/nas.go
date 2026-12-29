@@ -21,9 +21,9 @@ func (s *Server) handleNAS(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method + " " + action {
 	case "GET recycle", "POST recycle":
-		out, err = s.recycle(r)
+		out, err = s.recycle(w, r)
 	case "GET insights", "POST verify":
-		out, err = s.storageInsights(r)
+		out, err = s.storageInsights(w, r)
 	case "GET disks":
 		out, err = s.diskTrends(r)
 	case "POST sleep":
@@ -31,18 +31,18 @@ func (s *Server) handleNAS(w http.ResponseWriter, r *http.Request) {
 			Device, Serial string
 			Minutes        int
 		}
-		if err = nasBody(r, &p); err == nil {
+		if err = nasBody(w, r, &p); err == nil {
 			var ok bool
 			err = s.hostMgr().helper.Call(r.Context(), "disks.sleep", s.hostActor(r), p, &ok)
 			out = ok
 		}
 	case "GET resources", "POST stop":
-		out, err = resourceSnapshot(r)
+		out, err = resourceSnapshot(w, r)
 	case "GET containers", "GET docker-network", "POST probe", "GET docker-space":
-		out, err = s.dockerOverview(r, action)
+		out, err = s.dockerOverview(w, r, action)
 	case "POST qr":
 		var req struct{ URL string }
-		if err = nasBody(r, &req); err == nil && len(req.URL) <= 2048 && (strings.HasPrefix(req.URL, "https://") || strings.HasPrefix(req.URL, "http://")) {
+		if err = nasBody(w, r, &req); err == nil && len(req.URL) <= 2048 && (strings.HasPrefix(req.URL, "https://") || strings.HasPrefix(req.URL, "http://")) {
 			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "qrencode", "-t", "PNG", "-s", "6", "-o", "-")
@@ -65,6 +65,6 @@ func (s *Server) handleNAS(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, out)
 }
-func nasBody(r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v)
+func nasBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v)
 }

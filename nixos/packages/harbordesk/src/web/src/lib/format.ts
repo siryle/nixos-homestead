@@ -42,7 +42,7 @@ export function formatSpeed(bps?: number | null): { value: string; unit: string 
     idx++;
   }
   if (idx === 0 && n < 1024) {
-    return { value: (n / 1024).toFixed(1), unit: 'KB/s' };
+    return { value: String(Math.round(n)), unit: 'B/s' };
   }
   return {
     value: n >= 100 ? n.toFixed(0) : n.toFixed(1),
@@ -74,7 +74,7 @@ export function formatDuration(ms?: number | null): string {
 }
 
 export function formatTime(raw?: unknown, fallback = '—'): string {
-  if (raw == null || raw === '') return fallback;
+  if (raw == null || raw === '' || raw === 0) return fallback;
   const d =
     typeof raw === 'number'
       ? new Date(raw * (raw > 1e12 ? 1 : 1000))

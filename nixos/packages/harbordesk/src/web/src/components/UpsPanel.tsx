@@ -101,6 +101,13 @@ function stateBadge(state: string) {
           通信中断
         </span>
       );
+    case 'unknown':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--warning)] text-[11px] font-medium">
+          <AlertTriangle className="w-3 h-3" />
+          状态未知
+        </span>
+      );
     default:
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--surface-2)] border border-[var(--border)] text-[var(--fg-2)] text-[11px] font-medium">
@@ -116,12 +123,20 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
   const [draft, setDraft] = useState<UPSSettings>(DEFAULT_UPS);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const dirtyRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!dirty) return;
@@ -133,10 +148,15 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
 
-  const load = useCallback(async (force = false) => {
+  const load = useCallback(async (force = false, manual = false) => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     if (force) setLoading(true);
+    if (manual) setRefreshing(true);
     try {
-      const res = await request<UPSStatusView>('/api/harbordesk/ups/status');
+      const res = await request<UPSStatusView>('/api/harbordesk/ups/status', { signal: ac.signal });
+      if (ac.signal.aborted) return;
       setView(res);
       if (force || !dirtyRef.current) {
         setDraft(res.settings);
@@ -145,9 +165,13 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
       }
       setError('');
     } catch (e) {
+      if (ac.signal.aborted || (e as Error)?.name === 'AbortError') return;
       setError((e as Error).message);
     } finally {
-      if (force) setLoading(false);
+      if (!ac.signal.aborted) {
+        if (force) setLoading(false);
+        if (manual) setRefreshing(false);
+      }
     }
   }, []);
 
@@ -170,13 +194,38 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
     dirtyRef.current = true;
     setDirty(true);
     setSaveError('');
+    setTestResult(null);
     setDraft((prev) => ({ ...prev, ...patch }));
   }
 
   async function handleSave() {
     if (saving) return;
+    if (!draft.upsName.trim() || !draft.host.trim()) {
+      setSaveError('UPS 名称与主机地址不能为空');
+      return;
+    }
+    if (!Number.isFinite(draft.port) || draft.port < 1 || draft.port > 65535) {
+      setSaveError('端口必须在 1–65535 之间');
+      return;
+    }
+    if (!Number.isFinite(draft.pollSeconds) || draft.pollSeconds < 5 || draft.pollSeconds > 300) {
+      setSaveError('轮询间隔必须在 5–300 秒之间');
+      return;
+    }
+    if (!Number.isFinite(draft.lowBatteryPct) || draft.lowBatteryPct < 5 || draft.lowBatteryPct > 90) {
+      setSaveError('低电量告警阈值必须在 5%–90% 之间');
+      return;
+    }
+    if (!Number.isFinite(draft.criticalBatteryPct) || draft.criticalBatteryPct < 3 || draft.criticalBatteryPct > 80) {
+      setSaveError('自动关机电量阈值必须在 3%–80% 之间');
+      return;
+    }
     if (draft.criticalBatteryPct >= draft.lowBatteryPct) {
       setSaveError('自动关机电量阈值必须低于低电量告警阈值');
+      return;
+    }
+    if (!Number.isFinite(draft.shutdownDelaySec) || draft.shutdownDelaySec < 10 || draft.shutdownDelaySec > 600) {
+      setSaveError('关机缓冲时间必须在 10–600 秒之间');
       return;
     }
     setSaving(true);
@@ -290,11 +339,11 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
           </div>
           <button
             type="button"
-            disabled={loading}
-            onClick={() => void load(false)}
+            disabled={loading || refreshing}
+            onClick={() => void load(false, true)}
             className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} /> 刷新
           </button>
         </div>
 

@@ -22,7 +22,20 @@ type User struct {
 	TOTPEnabled        bool      `json:"totpEnabled"`
 	TOTPSecret         string    `json:"-"`
 	TOTPRecoveryHashes string    `json:"-"`
+	TOTPLastStep       int64     `json:"-"`
+	TOTPPendingSecret  string    `json:"-"`
+	TOTPPendingExpires int64     `json:"-"`
 	CreatedAt          time.Time `json:"createdAt"`
+}
+
+// WebDAVAppPassword represents a revocable app-specific password for /dav/*.
+type WebDAVAppPassword struct {
+	ID         int64     `json:"id"`
+	UserID     int64     `json:"userId"`
+	Label      string    `json:"label"`
+	Hash       string    `json:"-"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastUsedAt string    `json:"lastUsedAt,omitempty"`
 }
 
 const (
@@ -300,6 +313,18 @@ CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id,
 	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`)
 	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_pending_secret TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_pending_expires INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.SQL.Exec(`CREATE TABLE IF NOT EXISTS webdav_app_passwords (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		label TEXT NOT NULL,
+		password_hash TEXT NOT NULL,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		last_used_at TEXT NOT NULL DEFAULT ''
+	)`)
+	_, _ = db.SQL.Exec(`CREATE INDEX IF NOT EXISTS idx_webdav_app_pw_user ON webdav_app_passwords(user_id)`)
 
 	// Drop legacy search index tables moved to disposable cache/search-index.db.
 	var legacyExists int
@@ -340,8 +365,8 @@ func (db *DB) CreateUser(username, passwordHash, role string) (*User, error) {
 func (db *DB) GetUserByUsername(username string) (*User, error) {
 	u := &User{}
 	var totpInt int
-	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, created_at FROM users WHERE username = ?`, username).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.CreatedAt)
+	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, totp_last_step, totp_pending_secret, totp_pending_expires, created_at FROM users WHERE username = ?`, username).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.TOTPLastStep, &u.TOTPPendingSecret, &u.TOTPPendingExpires, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -352,8 +377,8 @@ func (db *DB) GetUserByUsername(username string) (*User, error) {
 func (db *DB) GetUserByID(id int64) (*User, error) {
 	u := &User{}
 	var totpInt int
-	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, created_at FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.CreatedAt)
+	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, totp_last_step, totp_pending_secret, totp_pending_expires, created_at FROM users WHERE id = ?`, id).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.TOTPLastStep, &u.TOTPPendingSecret, &u.TOTPPendingExpires, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -361,18 +386,106 @@ func (db *DB) GetUserByID(id int64) (*User, error) {
 	return u, err
 }
 
+func (db *DB) SetUserTOTPPending(id int64, secretEnc string, expiresUnix int64) error {
+	_, err := db.SQL.Exec(`UPDATE users SET totp_pending_secret = ?, totp_pending_expires = ? WHERE id = ?`, secretEnc, expiresUnix, id)
+	return err
+}
+
 func (db *DB) SetUserTOTP(id int64, enabled bool, secretEnc, recoveryHashesJSON string) error {
 	flag := 0
 	if enabled {
 		flag = 1
 	}
-	_, err := db.SQL.Exec(`UPDATE users SET totp_enabled = ?, totp_secret = ?, totp_recovery_hashes = ? WHERE id = ?`, flag, secretEnc, recoveryHashesJSON, id)
+	_, err := db.SQL.Exec(`UPDATE users SET totp_enabled = ?, totp_secret = ?, totp_recovery_hashes = ?, totp_last_step = 0, totp_pending_secret = '', totp_pending_expires = 0, token_version = token_version + 1 WHERE id = ?`, flag, secretEnc, recoveryHashesJSON, id)
 	return err
+}
+
+func (db *DB) ConsumeUserTOTPStep(id, step int64) (bool, error) {
+	res, err := db.SQL.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`, step, id, step)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+func (db *DB) ConsumeUserTOTPRecovery(id int64, oldJSON, newJSON string) (bool, error) {
+	res, err := db.SQL.Exec(`UPDATE users SET totp_recovery_hashes = ? WHERE id = ? AND totp_recovery_hashes = ?`, newJSON, id, oldJSON)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 func (db *DB) UpdateUserTOTPRecovery(id int64, recoveryHashesJSON string) error {
 	_, err := db.SQL.Exec(`UPDATE users SET totp_recovery_hashes = ? WHERE id = ?`, recoveryHashesJSON, id)
 	return err
+}
+
+func (db *DB) CreateWebDAVAppPassword(userID int64, label, hash string) (*WebDAVAppPassword, error) {
+	res, err := db.SQL.Exec(`INSERT INTO webdav_app_passwords(user_id, label, password_hash) VALUES(?, ?, ?)`, userID, label, hash)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &WebDAVAppPassword{ID: id, UserID: userID, Label: label, CreatedAt: time.Now().UTC()}, nil
+}
+
+func (db *DB) ListWebDAVAppPasswords(userID int64) ([]WebDAVAppPassword, error) {
+	rows, err := db.Reader().Query(`SELECT id, user_id, label, created_at, last_used_at FROM webdav_app_passwords WHERE user_id = ? ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WebDAVAppPassword, 0)
+	for rows.Next() {
+		var p WebDAVAppPassword
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Label, &p.CreatedAt, &p.LastUsedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) DeleteWebDAVAppPassword(userID, id int64) (bool, error) {
+	res, err := db.SQL.Exec(`DELETE FROM webdav_app_passwords WHERE id = ? AND user_id = ?`, id, userID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+func (db *DB) ListWebDAVAppPasswordHashes(userID int64) ([]struct {
+	ID   int64
+	Hash string
+}, error) {
+	rows, err := db.Reader().Query(`SELECT id, password_hash FROM webdav_app_passwords WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []struct {
+		ID   int64
+		Hash string
+	}
+	for rows.Next() {
+		var row struct {
+			ID   int64
+			Hash string
+		}
+		if err := rows.Scan(&row.ID, &row.Hash); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) TouchWebDAVAppPassword(id int64) {
+	_, _ = db.SQL.Exec(`UPDATE webdav_app_passwords SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), id)
 }
 
 func (db *DB) ListUsers() ([]User, error) {

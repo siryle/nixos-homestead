@@ -514,7 +514,7 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	points, err := queryMetricsHistory(r.Context(), s.fsDB.SQL, hours, now)
+	points, err := queryMetricsHistory(r.Context(), s.fsDB.Reader(), hours, now)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
