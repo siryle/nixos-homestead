@@ -3,16 +3,7 @@
 {
   imports = [
     ./hardware-configuration.nix
-    ../../modules/options.nix
-    ../../modules/base.nix
-    ../../modules/net-fallback.nix
-    ../../modules/storage.nix
-    ../../modules/samba.nix
-    ../../modules/containers.nix
-    ../../modules/harbordesk.nix
-    ../../modules/harbordesk-syshelper.nix
-    ../../modules/lecoo-ec-hwmon.nix
-    ../../modules/maintenance.nix
+    ../../modules
   ];
 
   boot.loader.systemd-boot.enable = true;

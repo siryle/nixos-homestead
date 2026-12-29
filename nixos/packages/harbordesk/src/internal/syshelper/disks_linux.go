@@ -127,23 +127,49 @@ func (s *Service) invalidateDisksCache() {
 }
 
 func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error) {
-	s.disksCacheMu.Lock()
-	if !s.disksCacheAt.IsZero() && time.Since(s.disksCacheAt) < disksOverviewCacheTTL {
-		ov := s.disksCacheVal
+	for {
+		s.disksCacheMu.Lock()
+		if !s.disksCacheAt.IsZero() && time.Since(s.disksCacheAt) < disksOverviewCacheTTL {
+			ov := s.disksCacheVal
+			s.disksCacheMu.Unlock()
+			return ov, nil
+		}
+		if wait := s.disksCacheWait; wait != nil {
+			s.disksCacheMu.Unlock()
+			select {
+			case <-wait:
+				s.disksCacheMu.Lock()
+				ov, err := s.disksCacheVal, s.disksCacheErr
+				valid := !s.disksCacheAt.IsZero()
+				s.disksCacheMu.Unlock()
+				if err != nil {
+					return ov, err
+				}
+				if valid {
+					return ov, nil
+				}
+				continue
+			case <-ctx.Done():
+				return DiskOverview{}, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		s.disksCacheWait = done
 		s.disksCacheMu.Unlock()
-		return ov, nil
-	}
-	s.disksCacheMu.Unlock()
 
-	ov, err := s.disksOverview(ctx)
-	if err != nil {
+		ov, err := s.disksOverview(ctx)
+
+		s.disksCacheMu.Lock()
+		s.disksCacheErr = err
+		if err == nil {
+			s.disksCacheVal = ov
+			s.disksCacheAt = time.Now()
+		}
+		s.disksCacheWait = nil
+		close(done)
+		s.disksCacheMu.Unlock()
 		return ov, err
 	}
-	s.disksCacheMu.Lock()
-	s.disksCacheVal = ov
-	s.disksCacheAt = time.Now()
-	s.disksCacheMu.Unlock()
-	return ov, nil
 }
 
 func (s *Service) disksOverview(ctx context.Context) (DiskOverview, error) {
@@ -594,6 +620,20 @@ func (s *Service) diskInit(ctx context.Context, req DiskInitRequest) (any, error
 }
 
 func (s *Service) mountFS(ctx context.Context, fsType, uuid, fallbackPart, mp string, useSystemd bool) error {
+	if err := ValidateFSType(fsType); err != nil {
+		return err
+	}
+	if err := ValidateDeviceUUID(uuid); err != nil {
+		return err
+	}
+	if err := ValidateMountPoint(mp); err != nil {
+		return err
+	}
+	if strings.TrimSpace(fallbackPart) != "" {
+		if err := ValidatePartitionPath(fallbackPart); err != nil {
+			return err
+		}
+	}
 	if useSystemd && findTool("systemd-mount") != "" {
 		src := "/dev/disk/by-uuid/" + uuid
 		if _, err := os.Stat(src); err != nil {
@@ -628,6 +668,9 @@ func (s *Service) diskMountByID(ctx context.Context, id string) (ManagedMount, e
 	for i := range st.Mounts {
 		if st.Mounts[i].ID == id {
 			mm := st.Mounts[i]
+			if err := ValidateMountPoint(mm.MountPoint); err != nil {
+				return mm, err
+			}
 			if err := os.MkdirAll(mm.MountPoint, 0o775); err != nil {
 				return mm, err
 			}

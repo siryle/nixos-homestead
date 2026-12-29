@@ -231,31 +231,80 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 	}
 
 	epoch := idx.nextEpoch()
+
+	// Snapshot existing indexed metadata into memory so unchanged files incur
+	// zero SQLite writes during periodic scans.
+	type existingMeta struct {
+		name  string
+		size  int64
+		isDir bool
+		mtime int64
+	}
+	existing := make(map[string]existingMeta)
+	if reader := idx.searchDB.Reader(); reader != nil {
+		rows, err := reader.QueryContext(ctx, `SELECT rel_path, name, size, is_dir, mtime FROM file_entries WHERE mount_id = ?`, m.ID)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var relPath, name string
+			var size, mtime int64
+			var isDirInt int
+			if err := rows.Scan(&relPath, &name, &size, &isDirInt, &mtime); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+			existing[relPath] = existingMeta{
+				name:  name,
+				size:  size,
+				isDir: isDirInt == 1,
+				mtime: mtime,
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		_ = rows.Close()
+	}
+
 	var batch []scannedEntry
 	var totalChanged int64
 	var seenCount int64
+	var pendingProgress int64
 
 	flushBatch := func() error {
-		if len(batch) == 0 {
-			return nil
+		if len(batch) > 0 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			changed, err := idx.applyScanBatch(ctx, m.ID, epoch, batch)
+			if err != nil {
+				return err
+			}
+			totalChanged += changed
+			batch = batch[:0]
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		changed, err := idx.applyScanBatch(ctx, m.ID, epoch, batch)
-		if err != nil {
-			return err
-		}
-		totalChanged += changed
-		n := int64(len(batch))
-		batch = batch[:0]
-		if onBatch != nil {
-			onBatch(n)
+		if pendingProgress > 0 && onBatch != nil {
+			onBatch(pendingProgress)
+			pendingProgress = 0
 		}
 		return nil
 	}
 
 	emit := func(rel, name string, isDir bool, size, mtime int64) error {
+		seenCount++
+		pendingProgress++
+		if ex, ok := existing[rel]; ok {
+			delete(existing, rel)
+			if ex.name == name && ex.size == size && ex.isDir == isDir && ex.mtime == mtime {
+				if pendingProgress >= reindexBatchSize && onBatch != nil {
+					onBatch(pendingProgress)
+					pendingProgress = 0
+				}
+				return nil
+			}
+		}
 		batch = append(batch, scannedEntry{
 			rel:   rel,
 			name:  name,
@@ -263,7 +312,6 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 			size:  size,
 			mtime: mtime,
 		})
-		seenCount++
 		if len(batch) >= reindexBatchSize {
 			return flushBatch()
 		}
@@ -290,16 +338,58 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 		return totalChanged, nil
 	}
 
-	// Sweep entries no longer present (scan_epoch < epoch preserves any concurrent
-	// UpsertMeta/UpsertLocalTree writes that received a newer epoch).
-	res, err := idx.searchDB.SQL.ExecContext(ctx, `DELETE FROM file_entries WHERE mount_id = ? AND scan_epoch < ?`, m.ID, epoch)
-	if err != nil {
-		return totalChanged, err
-	}
-	if n, err := res.RowsAffected(); err == nil {
-		totalChanged += n
+	// Delete only entries that disappeared since the scan started, preserving any
+	// concurrent UpsertMeta/UpsertLocalTree writes that received a newer epoch.
+	if len(existing) > 0 {
+		stale := make([]string, 0, len(existing))
+		for relPath := range existing {
+			stale = append(stale, relPath)
+		}
+		for i := 0; i < len(stale); i += reindexBatchSize {
+			end := i + reindexBatchSize
+			if end > len(stale) {
+				end = len(stale)
+			}
+			deleted, err := idx.deleteStaleBatch(ctx, m.ID, epoch, stale[i:end])
+			if err != nil {
+				return totalChanged, err
+			}
+			totalChanged += deleted
+		}
 	}
 	return totalChanged, nil
+}
+
+func (idx *Indexer) deleteStaleBatch(ctx context.Context, mountID, epoch int64, paths []string) (int64, error) {
+	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	delStmt, err := tx.PrepareContext(ctx, `DELETE FROM file_entries WHERE mount_id = ? AND rel_path = ? AND scan_epoch < ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer delStmt.Close()
+
+	var deleted int64
+	for _, relPath := range paths {
+		if ctx.Err() != nil {
+			return deleted, ctx.Err()
+		}
+		res, err := delStmt.ExecContext(ctx, mountID, relPath, epoch)
+		if err != nil {
+			return deleted, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			deleted += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
 }
 
 func (idx *Indexer) applyScanBatch(ctx context.Context, mountID, epoch int64, batch []scannedEntry) (int64, error) {
@@ -308,15 +398,6 @@ func (idx *Indexer) applyScanBatch(ctx context.Context, mountID, epoch int64, ba
 		return 0, err
 	}
 	defer tx.Rollback()
-
-	// Unchanged rows only bump scan_epoch (does not fire FTS5 update trigger).
-	touchStmt, err := tx.PrepareContext(ctx, `
-		UPDATE file_entries SET scan_epoch = MAX(scan_epoch, ?)
-		WHERE mount_id = ? AND rel_path = ? AND name = ? AND size = ? AND is_dir = ? AND mtime = ?`)
-	if err != nil {
-		return 0, err
-	}
-	defer touchStmt.Close()
 
 	upsertStmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
@@ -338,13 +419,6 @@ func (idx *Indexer) applyScanBatch(ctx context.Context, mountID, epoch int64, ba
 		d := 0
 		if e.isDir {
 			d = 1
-		}
-		res, err := touchStmt.ExecContext(ctx, epoch, mountID, e.rel, e.name, e.size, d, e.mtime)
-		if err != nil {
-			return changed, err
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			continue
 		}
 		kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
 		if _, err := upsertStmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime, epoch); err != nil {

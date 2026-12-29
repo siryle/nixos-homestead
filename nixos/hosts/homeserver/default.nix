@@ -5,16 +5,7 @@ let
 in
 {
   imports = [
-    ../../modules/options.nix
-    ../../modules/base.nix
-    ../../modules/net-fallback.nix
-    ../../modules/storage.nix
-    ../../modules/samba.nix
-    ../../modules/containers.nix
-    ../../modules/harbordesk.nix
-    ../../modules/harbordesk-syshelper.nix
-    ../../modules/lecoo-ec-hwmon.nix
-    ../../modules/maintenance.nix
+    ../../modules
   ] ++ lib.optional (builtins.pathExists hardwareFile) hardwareFile;
 
   assertions = [

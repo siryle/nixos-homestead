@@ -122,6 +122,11 @@ func (s *Server) handleLocalTerminalWS(w http.ResponseWriter, r *http.Request) {
 		for {
 			select {
 			case <-ticker.C:
+				if !s.validUnifiedAdmin(r) {
+					_ = sendJSON(map[string]string{"type": "error", "message": "登录会话已失效，终端连接已断开"})
+					_ = conn.Close()
+					return
+				}
 				if err := sendPing(); err != nil {
 					_ = conn.Close()
 					return

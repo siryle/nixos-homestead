@@ -186,15 +186,19 @@ let
     "smartd.service" = cfg.smartd.enable;
     "homelab-storage-ready.service" = homestead.storage.enable;
     "homelab-data-ssd-ready.service" = homestead.storage.enable && homestead.ssdData.enable;
+    "homelab-docker-host-fw.service" = homestead.storage.enable && config.networking.firewall.enable;
+    "homelab-docker-published-fw.service" = homestead.storage.enable && config.networking.firewall.enable;
+    "homelab-smb-recycle-cleanup.service" = homestead.storage.enable && homestead.samba.enable && homestead.samba.recycle.enable;
     "nix-gc.service" = cfg.gc.enable;
     "nix-optimise.service" = cfg.optimise.enable;
     "fstrim.service" = cfg.fstrim.enable;
     "harbordesk-storage-mount.service" = homestead.storage.enable && homestead.harbordesk.enable;
+    "harbordesk-syshelper.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk.service" = homestead.storage.enable && homestead.harbordesk.enable;
   };
   activeWatchedUnits =
     if cfg.unitAlerts.enable then
-      lib.filter (u: (watchedUnitConditions.${u} or false)) cfg.unitAlerts.units
+      lib.filter (u: (watchedUnitConditions.${u} or true)) cfg.unitAlerts.units
     else
       [ ];
 in

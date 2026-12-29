@@ -198,7 +198,7 @@ let
         local pid="$1"
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
         ss -H -ltnp | awk -v owner="pid=$pid," '
-          index($0,owner) && $4 !~ /^(127\.|\[::1\]:)/ && match($4,/:[0-9]+$/) {
+          index($0,owner) && $4 !~ /^\[?(::ffff:)?127\./ && $4 !~ /^\[?::1(\]|%|:[0-9]+$)/ && match($4,/:[0-9]+$/) {
             print substr($4,RSTART+1)
           }' | sort -un
       }
@@ -311,17 +311,19 @@ let
         tr_rules="$(expected_source_rules "$TR_CHAIN" "$tr_sources" "$ports_text" "$mv_tcp_ports" 0)"
         sig="pid=[$hd_pid]|ifaces=[$ifaces_text]|ports=[$lan_ports]|mv=[$mv_routes]|tr=[$tr_sources]|mvtcp=[$mv_tcp_ports]"
 
-        if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
-          chain_ok=0
-        elif ! chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
-          chain_ok=0
-        fi
-        if ip6tables -w -nL nixos-fw >/dev/null 2>&1; then
-          v6_present=1
-          if ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+        if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] || [ "$MANAGE_HD" = "1" ]; then
+          if ! iptables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
             chain_ok=0
-          elif ! chain_rules_match ip6tables 6 "$ifaces_text" "$lan_ports"; then
+          elif ! chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
             chain_ok=0
+          fi
+          if ip6tables -w -nL nixos-fw >/dev/null 2>&1; then
+            v6_present=1
+            if ! ip6tables -w -C nixos-fw -j "$CHAIN" >/dev/null 2>&1; then
+              chain_ok=0
+            elif ! chain_rules_match ip6tables 6 "$ifaces_text" "$lan_ports"; then
+              chain_ok=0
+            fi
           fi
         fi
         if ! iptables -w -C nixos-fw -j "$MV_CHAIN" >/dev/null 2>&1; then

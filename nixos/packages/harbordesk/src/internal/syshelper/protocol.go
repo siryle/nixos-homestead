@@ -9,6 +9,7 @@ const (
 	ManagedSMBBakRel   = "samba/smb.conf.bak"
 	StorageStateRel    = "storage.json"
 	MacvlanStateRel    = "macvlan.json"
+	StandbyStateRel    = "standby.json"
 	MacvlanRoutesFile  = "/run/harbordesk-macvlan/routes"
 	MacvlanPortsFile   = "/run/harbordesk-macvlan/ports"
 	NetworkBackupRel   = "network-backup"

@@ -168,6 +168,9 @@ let
       fallback_iface="''${active_ifaces[0]}"
       log "Single active wired interface detected: '$fallback_iface'. Applying runtime fallback."
 
+      # Clear any stale rules/state from an earlier fallback interface before binding the new one.
+      clear_fallback_state
+
       install -d -m 0755 -o root -g root "$STATE_DIR"
       printf '%s\n' "$fallback_iface" > "$ACTIVE_FILE"
 
@@ -234,7 +237,8 @@ lib.mkIf (configuredIfaces != [ ]) {
   systemd.services.homelab-net-fallback = {
     description = "Fallback network/Samba/firewall binding when configured NIC is missing";
     wantedBy = [ "multi-user.target" ];
-    after = [ "NetworkManager.service" "firewall.service" ];
+    after = [ "NetworkManager.service" "firewall.service" ]
+      ++ lib.optional cfg.storage.enable "homelab-storage-ready.service";
     wants = [ "NetworkManager.service" ];
     before = [ "samba-smbd.service" "harbordesk.service" ];
     serviceConfig = {

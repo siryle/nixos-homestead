@@ -136,6 +136,7 @@ END;
 
 CREATE INDEX IF NOT EXISTS idx_file_entries_dir_mtime_id ON file_entries(is_dir DESC, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_file_entries_mount_kind_dir_mtime_id ON file_entries(mount_id, kind, is_dir DESC, mtime DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_file_entries_mount_dir_size ON file_entries(mount_id, is_dir, size DESC);
 `
 	if _, err := s.SQL.Exec(schema); err != nil {
 		return err

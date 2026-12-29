@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Archive,
@@ -109,13 +109,6 @@ export function FilesView({
     setLocalPage(pageProp);
   }, [pageProp]);
   const page = localPage;
-  useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, [live]);
   const switchSection = (next: FilesSection) => {
     setLocalPage(next);
     setQuickLookId(null);
@@ -562,48 +555,52 @@ export function FilesView({
     </nav>
   );
 
-  const visibleFiles = files
-    .filter((f) => {
-      if (page === 'starred') {
-        if (!f.starred) return false;
-      } else if (page === 'recent') {
-        // show all as recent sample
-      } else if (page === 'shares' || page === 'trash' || page === 'storage') {
-        return false;
-      } else {
-        if (f.mount !== mount) return false;
-        if (f.folder !== subFolder) return false;
-      }
-      if (
-        query.trim() &&
-        !f.name.toLowerCase().includes(query.trim().toLowerCase())
-      )
-        return false;
-      return true;
-    })
-    .sort((a, b) => {
-      if ((a.kind === 'dir') !== (b.kind === 'dir'))
-        return a.kind === 'dir' ? -1 : 1;
-      const mul = sortDir === 'asc' ? 1 : -1;
-      if (sort === 'size')
-        return ((a.sizeBytes ?? 0) - (b.sizeBytes ?? 0)) * mul;
-      if (sort === 'time') {
-        const ta = Date.parse(a.modifiedAt ?? '');
-        const tb = Date.parse(b.modifiedAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      if (sort === 'ctime') {
-        const ta = Date.parse(a.createdAt ?? '');
-        const tb = Date.parse(b.createdAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      if (sort === 'atime') {
-        const ta = Date.parse(a.accessAt ?? '');
-        const tb = Date.parse(b.accessAt ?? '');
-        return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
-    });
+  const visibleFiles = useMemo(
+    () =>
+      files
+        .filter((f) => {
+          if (page === 'starred') {
+            if (!f.starred) return false;
+          } else if (page === 'recent') {
+            // show all as recent sample
+          } else if (page === 'shares' || page === 'trash' || page === 'storage') {
+            return false;
+          } else {
+            if (f.mount !== mount) return false;
+            if (f.folder !== subFolder) return false;
+          }
+          if (
+            query.trim() &&
+            !f.name.toLowerCase().includes(query.trim().toLowerCase())
+          )
+            return false;
+          return true;
+        })
+        .sort((a, b) => {
+          if ((a.kind === 'dir') !== (b.kind === 'dir'))
+            return a.kind === 'dir' ? -1 : 1;
+          const mul = sortDir === 'asc' ? 1 : -1;
+          if (sort === 'size')
+            return ((a.sizeBytes ?? 0) - (b.sizeBytes ?? 0)) * mul;
+          if (sort === 'time') {
+            const ta = Date.parse(a.modifiedAt ?? '');
+            const tb = Date.parse(b.modifiedAt ?? '');
+            return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+          }
+          if (sort === 'ctime') {
+            const ta = Date.parse(a.createdAt ?? '');
+            const tb = Date.parse(b.createdAt ?? '');
+            return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+          }
+          if (sort === 'atime') {
+            const ta = Date.parse(a.accessAt ?? '');
+            const tb = Date.parse(b.accessAt ?? '');
+            return ((Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb)) * mul;
+          }
+          return a.name.localeCompare(b.name, undefined, { numeric: true }) * mul;
+        }),
+    [files, page, mount, subFolder, query, sort, sortDir],
+  );
 
   // Keep all hooks above early returns for shares/trash views (Rules of Hooks).
   const listResetKey = `${mount}::${subFolder}::${page}::${query}::${sort}::${sortDir}::${viewMode}`;

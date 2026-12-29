@@ -17,6 +17,8 @@ const (
 	metricsHistoryRetentionSec = 30 * 24 * 3600
 	metricsHistoryMaxRows      = 45000
 	metricsHistoryStartDelay   = 2 * time.Second
+	metricsFlushBatchSize      = 5
+	metricsPruneIntervalSec    = 3600
 )
 
 type MetricsHistoryPoint struct {
@@ -158,6 +160,7 @@ func initMetricsHistorySchema(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS volume_samples(mount INTEGER,day INTEGER,used INTEGER,dirs TEXT,PRIMARY KEY(mount,day));
 CREATE TABLE IF NOT EXISTS disk_samples (ts INTEGER, identity TEXT, sample TEXT, PRIMARY KEY(ts,identity));
+CREATE INDEX IF NOT EXISTS idx_disk_samples_identity_ts ON disk_samples(identity, ts);
 CREATE TABLE IF NOT EXISTS system_metrics_history (
   ts INTEGER PRIMARY KEY,
   cpu_pct REAL NOT NULL,
@@ -196,45 +199,66 @@ func extractMetricsSensors(hw HardwareInfo) (cpuTempC, diskTempC *float64, fan1R
 	return cpuTempC, diskTempC, fan1RPM, fan2RPM
 }
 
-func recordMetricsPoint(ctx context.Context, db *sql.DB, p MetricsHistoryPoint) error {
-	if db == nil {
+func recordMetricsBatch(ctx context.Context, db *sql.DB, points []MetricsHistoryPoint, prune bool) error {
+	if db == nil || len(points) == 0 {
 		return nil
 	}
-	var cpuTemp, diskTemp sql.NullFloat64
-	var fan1, fan2 sql.NullInt64
-	if p.CPUTempC != nil {
-		cpuTemp = sql.NullFloat64{Float64: *p.CPUTempC, Valid: true}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	if p.DiskTempC != nil {
-		diskTemp = sql.NullFloat64{Float64: *p.DiskTempC, Valid: true}
-	}
-	if p.Fan1RPM != nil {
-		fan1 = sql.NullInt64{Int64: int64(*p.Fan1RPM), Valid: true}
-	}
-	if p.Fan2RPM != nil {
-		fan2 = sql.NullInt64{Int64: int64(*p.Fan2RPM), Valid: true}
-	}
+	defer tx.Rollback()
 
-	if _, err := db.ExecContext(ctx, `
+	stmt, err := tx.PrepareContext(ctx, `
 INSERT OR REPLACE INTO system_metrics_history (ts, cpu_pct, mem_pct, load1, cpu_temp_c, disk_temp_c, fan1_rpm, fan2_rpm)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.At, p.CPUPct, p.MemPct, p.Load1, cpuTemp, diskTemp, fan1, fan2,
-	); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
 		return err
+	}
+	defer stmt.Close()
+
+	var latestAt int64
+	for _, p := range points {
+		if p.At > latestAt {
+			latestAt = p.At
+		}
+		var cpuTemp, diskTemp sql.NullFloat64
+		var fan1, fan2 sql.NullInt64
+		if p.CPUTempC != nil {
+			cpuTemp = sql.NullFloat64{Float64: *p.CPUTempC, Valid: true}
+		}
+		if p.DiskTempC != nil {
+			diskTemp = sql.NullFloat64{Float64: *p.DiskTempC, Valid: true}
+		}
+		if p.Fan1RPM != nil {
+			fan1 = sql.NullInt64{Int64: int64(*p.Fan1RPM), Valid: true}
+		}
+		if p.Fan2RPM != nil {
+			fan2 = sql.NullInt64{Int64: int64(*p.Fan2RPM), Valid: true}
+		}
+		if _, err := stmt.ExecContext(ctx, p.At, p.CPUPct, p.MemPct, p.Load1, cpuTemp, diskTemp, fan1, fan2); err != nil {
+			return err
+		}
 	}
 
-	cutoff := p.At - metricsHistoryRetentionSec
-	if _, err := db.ExecContext(ctx, `DELETE FROM system_metrics_history WHERE ts < ?`, cutoff); err != nil {
-		return err
-	}
-	if _, err := db.ExecContext(ctx, `
+	if prune && latestAt > 0 {
+		cutoff := latestAt - metricsHistoryRetentionSec
+		if _, err := tx.ExecContext(ctx, `DELETE FROM system_metrics_history WHERE ts < ?`, cutoff); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 DELETE FROM system_metrics_history
 WHERE ts <= (SELECT ts FROM system_metrics_history ORDER BY ts DESC LIMIT 1 OFFSET ?)`,
-		metricsHistoryMaxRows,
-	); err != nil {
-		return err
+			metricsHistoryMaxRows,
+		); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
+}
+
+func recordMetricsPoint(ctx context.Context, db *sql.DB, p MetricsHistoryPoint) error {
+	return recordMetricsBatch(ctx, db, []MetricsHistoryPoint{p}, true)
 }
 
 func queryMetricsHistory(ctx context.Context, db *sql.DB, hours int, now time.Time) ([]MetricsHistoryPoint, error) {
@@ -351,10 +375,46 @@ func (s *Server) initMetricsHistory() error {
 	return initMetricsHistorySchema(s.fsDB.SQL)
 }
 
+func (s *Server) flushMetricsBuffer(ctx context.Context, forcePrune bool) {
+	if s.fsDB == nil || s.fsDB.SQL == nil {
+		return
+	}
+	s.metricsBufMu.Lock()
+	if len(s.metricsBuf) == 0 {
+		s.metricsBufMu.Unlock()
+		return
+	}
+	batch := make([]MetricsHistoryPoint, len(s.metricsBuf))
+	copy(batch, s.metricsBuf)
+	nowSec := time.Now().Unix()
+	prune := forcePrune || s.metricsLastTrim == 0 || nowSec-s.metricsLastTrim >= metricsPruneIntervalSec
+	s.metricsBufMu.Unlock()
+
+	if err := recordMetricsBatch(ctx, s.fsDB.SQL, batch, prune); err != nil {
+		return
+	}
+	s.metricsBufMu.Lock()
+	// Remove flushed prefix (preserving any newer samples appended concurrently).
+	if len(s.metricsBuf) >= len(batch) {
+		s.metricsBuf = append([]MetricsHistoryPoint(nil), s.metricsBuf[len(batch):]...)
+	} else {
+		s.metricsBuf = nil
+	}
+	if prune {
+		s.metricsLastTrim = nowSec
+	}
+	s.metricsBufMu.Unlock()
+}
+
 func (s *Server) runMetricsRecorder(ctx context.Context) {
 	if s.fsDB == nil || s.fsDB.SQL == nil {
 		return
 	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.flushMetricsBuffer(flushCtx, false)
+		cancel()
+	}()
 	select {
 	case <-ctx.Done():
 		return
@@ -370,7 +430,11 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	_ = recordMetricsPoint(ctx, s.fsDB.SQL, s.collectMetricsPoint(ctx, time.Now()))
+	first := s.collectMetricsPoint(ctx, time.Now())
+	_ = recordMetricsBatch(ctx, s.fsDB.SQL, []MetricsHistoryPoint{first}, true)
+	s.metricsBufMu.Lock()
+	s.metricsLastTrim = time.Now().Unix()
+	s.metricsBufMu.Unlock()
 	s.recordDisks(ctx)
 
 	ticker := time.NewTicker(metricsHistoryIntervalSec * time.Second)
@@ -380,7 +444,14 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			_ = recordMetricsPoint(ctx, s.fsDB.SQL, s.collectMetricsPoint(ctx, now))
+			pt := s.collectMetricsPoint(ctx, now)
+			s.metricsBufMu.Lock()
+			s.metricsBuf = append(s.metricsBuf, pt)
+			shouldFlush := len(s.metricsBuf) >= metricsFlushBatchSize
+			s.metricsBufMu.Unlock()
+			if shouldFlush {
+				s.flushMetricsBuffer(ctx, false)
+			}
 			if now.Minute()%15 == 0 {
 				s.recordDisks(ctx)
 			}
@@ -443,6 +514,32 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	// Merge any unflushed in-memory samples so charts always reflect the latest minute.
+	s.metricsBufMu.Lock()
+	pending := append([]MetricsHistoryPoint(nil), s.metricsBuf...)
+	s.metricsBufMu.Unlock()
+	if len(pending) > 0 {
+		cutoff := now.Unix() - int64(hours)*3600
+		interval := int64(historyInterval(hours))
+		for _, pt := range pending {
+			if pt.At < cutoff {
+				continue
+			}
+			if len(points) == 0 {
+				points = append(points, pt)
+				continue
+			}
+			last := points[len(points)-1]
+			if pt.At <= last.At {
+				continue
+			}
+			if pt.At/interval == last.At/interval {
+				points[len(points)-1] = pt
+			} else {
+				points = append(points, pt)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, MetricsHistoryResponse{
 		Hours:       hours,

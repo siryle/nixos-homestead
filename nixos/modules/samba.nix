@@ -33,7 +33,7 @@ let
     "directory mask" = "0770";
   } // recycleStanza) sharePaths;
   recycleCleanupScript = pkgs.writeShellScript "homelab-smb-recycle-cleanup" ''
-    set -eu
+    set -euo pipefail
     mount_point=${lib.escapeShellArg storageMount}
     if ! ${pkgs.util-linux}/bin/mountpoint --quiet -- "$mount_point"; then
       exit 0
@@ -43,12 +43,19 @@ let
       echo "Invalid recycle dirName: $dir_name" >&2
       exit 1
     fi
-    for share_path in ${lib.concatStringsSep " " (map lib.escapeShellArg (lib.attrValues sharePaths))}; do
+    share_paths=(${lib.concatStringsSep " " (map lib.escapeShellArg (lib.attrValues sharePaths))})
+    managed_cfg=${lib.escapeShellArg "${dataPath}/syshelper/samba/smb.conf"}
+    if [ -r "$managed_cfg" ]; then
+      while IFS= read -r dyn_path; do
+        [ -n "$dyn_path" ] && share_paths+=("$dyn_path")
+      done < <(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*(.+)$/\1/p' "$managed_cfg" | ${pkgs.gnused}/bin/sed 's/[[:space:]]*$//')
+    fi
+    for share_path in "''${share_paths[@]}"; do
       recycle_dir="$share_path/$dir_name"
       # Samba rename changes inode ctime, even when the original mtime is old.
       # Later metadata changes may extend retention, never shorten it.
       if [ -d "$recycle_dir" ] && [ ! -L "$recycle_dir" ]; then
-        ${pkgs.findutils}/bin/find "$recycle_dir" -xdev -type f -ctime +${toString recycleRetentionDays} -delete
+        ${pkgs.findutils}/bin/find "$recycle_dir" -xdev \( -type f -o -type l \) -ctime +${toString recycleRetentionDays} -delete
         ${pkgs.findutils}/bin/find "$recycle_dir" -xdev -mindepth 1 -type d -empty -delete
       fi
     done
@@ -93,6 +100,10 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     {
       assertion = lib.all validRelPath (builtins.attrValues shares);
       message = "Each path in samba.shares must be a relative directory under storage.mountPoint without leading/trailing slashes or '..'.";
+    }
+    {
+      assertion = lib.all (rel: rel != "system" && !(lib.hasPrefix "system/" rel) && rel != "syshelper" && !(lib.hasPrefix "syshelper/" rel)) (builtins.attrValues shares);
+      message = "samba.shares must not export reserved system/ or syshelper/ directories.";
     }
   ];
 

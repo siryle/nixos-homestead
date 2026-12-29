@@ -4,6 +4,7 @@ import { request } from '../api';
 import { fetchSMBStatus, saveSMBShare } from '../hostApi';
 import { formatBytes } from '../lib/format';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 
 interface Volume {
   id: string;
@@ -61,6 +62,7 @@ export function EjectMedia({ path, onToast }: { path: string; onToast: (msg:stri
 }
 
 export function MediaVolumes({ external, onToast }: { external: boolean; onToast: (msg:string) => void }) {
+  const visible = useWindowVisible();
   const [volumes, setVolumes] = useState<Volume[]>();
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<{volume: Volume; action: Action}>();
@@ -77,11 +79,12 @@ export function MediaVolumes({ external, onToast }: { external: boolean; onToast
     } catch (e) { setError((e as Error).message); }
   }, []);
   useEffect(() => {
+    if (!visible) return;
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
     window.addEventListener('harbordesk:media-refresh', load);
     return () => { window.clearInterval(timer); window.removeEventListener('harbordesk:media-refresh', load); };
-  }, [load]);
+  }, [load, visible]);
 
   async function open(volume:Volume, action:Action) {
     setName(volume.name);

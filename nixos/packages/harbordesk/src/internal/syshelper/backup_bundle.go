@@ -32,7 +32,7 @@ func isAllowedBundleKey(key string) bool {
 	if key == "" || key != path.Clean(key) || strings.ContainsAny(key, "\\:") || strings.HasPrefix(key, "/") || strings.HasPrefix(key, "../") || strings.Contains(key, "..") {
 		return false
 	}
-	return key == StorageStateRel || key == ManagedSMBConfRel || key == MacvlanStateRel
+	return key == StorageStateRel || key == ManagedSMBConfRel || key == MacvlanStateRel || key == StandbyStateRel
 }
 
 // ExportBackupBundle collects root-owned syshelper companion state (storage, SMB and macvlan).
@@ -80,6 +80,18 @@ func ExportBackupBundle(stateDir string) (*BackupBundle, []byte, error) {
 		bundle.Files[MacvlanStateRel] = string(raw)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, fmt.Errorf("读取 %s 失败: %w", macvlanPath, err)
+	}
+	standbyPath := filepath.Join(stateDir, filepath.FromSlash(StandbyStateRel))
+	if raw, err := os.ReadFile(standbyPath); err == nil {
+		if int64(len(raw)) > MaxBackupBundleBytes {
+			return nil, nil, fmt.Errorf("standby.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
+		}
+		if !json.Valid(raw) {
+			return nil, nil, fmt.Errorf("standby.json 不是有效 JSON: %s", standbyPath)
+		}
+		bundle.Files[StandbyStateRel] = string(raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("读取 %s 失败: %w", standbyPath, err)
 	}
 	data, err := json.MarshalIndent(bundle, "", "  ")
 	if err != nil {
@@ -131,6 +143,9 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 		if json.Unmarshal(storageRaw, &state) != nil || state == nil {
 			return fmt.Errorf("storage.json 配置无效")
 		}
+		if err := ValidateStorageState(state); err != nil {
+			return err
+		}
 	}
 
 	var smbRaw []byte
@@ -142,11 +157,30 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 	if len(smbRaw) > MaxBackupBundleBytes {
 		return fmt.Errorf("smb.conf 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
 	}
+	if len(smbRaw) > 0 {
+		if err := ValidateSMBConfRaw(string(smbRaw)); err != nil {
+			return err
+		}
+	}
 
 	mvRaw := []byte(bundle.Files[MacvlanStateRel])
 	var mv *MacvlanState
 	if len(mvRaw) > 0 && (json.Unmarshal(mvRaw, &mv) != nil || mv == nil) {
 		return fmt.Errorf("macvlan.json 配置无效")
+	}
+
+	standbyRaw := []byte(bundle.Files[StandbyStateRel])
+	if len(standbyRaw) > 0 {
+		if len(standbyRaw) > MaxBackupBundleBytes {
+			return fmt.Errorf("standby.json 超过最大允许大小 (%d 字节)", MaxBackupBundleBytes)
+		}
+		var policies map[string]int
+		if json.Unmarshal(standbyRaw, &policies) != nil {
+			return fmt.Errorf("standby.json 配置无效")
+		}
+		if err := ValidateStandbyPolicies(policies); err != nil {
+			return err
+		}
 	}
 	type member struct {
 		name, backup string
@@ -157,6 +191,7 @@ func ImportBackupBundle(stateDir string, data []byte) error {
 		{StorageStateRel, StorageStateRel + ".bak", storageRaw, 0600},
 		{ManagedSMBConfRel, ManagedSMBBakRel, smbRaw, 0644},
 		{MacvlanStateRel, MacvlanStateRel + ".bak", mvRaw, 0600},
+		{StandbyStateRel, StandbyStateRel + ".bak", standbyRaw, 0600},
 	}
 	originals := make([]*member, len(files))
 	for i, file := range files {

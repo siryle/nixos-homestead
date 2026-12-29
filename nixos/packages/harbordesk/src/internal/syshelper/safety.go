@@ -77,6 +77,8 @@ var (
 	reFSLabel    = regexp.MustCompile(`^[A-Za-z0-9_-]{0,16}$`)
 	reMinFree    = regexp.MustCompile(`^[0-9]{1,8}[KMGTP]?$`)
 	reBlockDev   = regexp.MustCompile(`^/dev/(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+)$`)
+	rePartDev    = regexp.MustCompile(`^/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|hd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+|mmcblk[0-9]+p[0-9]+)$`)
+	reDeviceUUID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
 	reNVMePart   = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+)p[0-9]+$`)
 	reMMCPart    = regexp.MustCompile(`^(mmcblk[0-9]+)p[0-9]+$`)
 	reSimplePart = regexp.MustCompile(`^([a-z]+)[0-9]+$`)
@@ -408,7 +410,7 @@ func ValidateMergerFSBranches(branches []string, mountPoint string) ([]string, e
 			if target == "/srv/data-ssd" || strings.HasPrefix(target, "/srv/data-ssd/") {
 				return nil, fmt.Errorf("禁止将 Docker / SSD 系统目录 %s 加入 mergerfs 池", target)
 			}
-			if target == "/srv/storage" || target == "/srv/storage/appdata" || strings.HasPrefix(target, "/srv/storage/appdata/") {
+			if target == "/srv/storage" || target == "/srv/storage/appdata" || strings.HasPrefix(target, "/srv/storage/appdata/") || target == "/srv/storage/system" || strings.HasPrefix(target, "/srv/storage/system/") {
 				return nil, fmt.Errorf("禁止将 %s 加入 mergerfs 池（仅允许 /srv/pools/*、/mnt/* 或 /srv/storage/<子目录>）", target)
 			}
 			if mediaRootPattern.MatchString(target) {
@@ -446,6 +448,185 @@ func ValidateBlockDevicePath(dev string) error {
 	dev = strings.TrimSpace(dev)
 	if !reBlockDev.MatchString(dev) {
 		return fmt.Errorf("仅允许指定整块物理磁盘设备（如 /dev/sda、/dev/nvme2n1）")
+	}
+	return nil
+}
+
+func ValidatePartitionPath(dev string) error {
+	dev = strings.TrimSpace(dev)
+	if !rePartDev.MatchString(dev) {
+		return fmt.Errorf("分区设备路径 %q 不合法", dev)
+	}
+	return nil
+}
+
+func ValidateDeviceUUID(uuid string) error {
+	u := strings.TrimSpace(uuid)
+	if !reDeviceUUID.MatchString(u) {
+		return fmt.Errorf("设备 UUID %q 格式无效", uuid)
+	}
+	return nil
+}
+
+var forbiddenSMBDirectives = map[string]bool{
+	"root preexec":             true,
+	"root postexec":            true,
+	"postexec":                 true,
+	"include":                  true,
+	"config file":              true,
+	"magic script":             true,
+	"add user script":          true,
+	"delete user script":       true,
+	"add group script":         true,
+	"delete group script":      true,
+	"add user to group script": true,
+	"delete user from group script": true,
+	"set primary group script": true,
+	"add machine script":       true,
+	"rename user script":       true,
+	"shutdown script":          true,
+	"abort shutdown script":    true,
+	"check password script":    true,
+	"add share command":        true,
+	"change share command":     true,
+	"delete share command":     true,
+	"message command":          true,
+	"dfree command":            true,
+	"get quota command":        true,
+	"set quota command":        true,
+	"panic action":             true,
+	"print command":            true,
+	"lpq command":              true,
+	"lprm command":             true,
+	"lppause command":          true,
+	"lpresume command":         true,
+	"queuepause command":       true,
+	"queueresume command":      true,
+}
+
+var allowedMediaPreexecPattern = regexp.MustCompile(`^/run/current-system/sw/bin/mountpoint -q (/mnt|/srv/pools)/hd-[0-9a-f]{24}$`)
+
+// ValidateSMBConfRaw checks a raw smb.conf for forbidden execution/include directives
+// and validates parsed global/share paths before restoring or applying it.
+func ValidateSMBConfRaw(content string) error {
+	if strings.ContainsRune(content, '\x00') {
+		return fmt.Errorf("smb.conf 包含非法空字符")
+	}
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(k)), " "))
+		val := strings.TrimSpace(v)
+		if forbiddenSMBDirectives[key] {
+			return fmt.Errorf("smb.conf 包含禁止的指令 %q", key)
+		}
+		if key == "preexec" && !allowedMediaPreexecPattern.MatchString(val) {
+			return fmt.Errorf("smb.conf 包含不受信任的 preexec 指令")
+		}
+		if key == "passwd program" {
+			allowed := false
+			for _, c := range append([]string{"/run/wrappers/bin/passwd", "/usr/bin/passwd", "/bin/passwd"}, defaultPasswdProgram()) {
+				if val == c+" %u" {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return fmt.Errorf("smb.conf 包含不受信任的 passwd program")
+			}
+		}
+	}
+	cfg := ParseSMBConf(content)
+	if wg := strings.TrimSpace(cfg.Global.Workgroup); wg != "" {
+		if err := ValidateWorkgroup(wg); err != nil {
+			return err
+		}
+	}
+	for _, iface := range cfg.Global.Interfaces {
+		if err := ValidateInterfaceName(iface); err != nil {
+			return fmt.Errorf("smb.conf interfaces 非法: %w", err)
+		}
+	}
+	for _, sh := range cfg.Shares {
+		if err := ValidateShareName(sh.Name); err != nil {
+			return err
+		}
+		if err := ValidateSharePath(sh.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateStorageState checks storage.json mounts and mergerfs pools before restore.
+func ValidateStorageState(st *StorageState) error {
+	if st == nil {
+		return fmt.Errorf("storage.json 配置为空")
+	}
+	for _, m := range st.Mounts {
+		if strings.TrimSpace(m.DeviceUUID) != "" {
+			if err := ValidateDeviceUUID(m.DeviceUUID); err != nil {
+				return fmt.Errorf("storage.json 挂载 %q: %w", m.ID, err)
+			}
+		}
+		if strings.TrimSpace(m.FSType) != "" {
+			if err := ValidateFSType(m.FSType); err != nil {
+				return fmt.Errorf("storage.json 挂载 %q: %w", m.ID, err)
+			}
+		}
+		if strings.TrimSpace(m.MountPoint) != "" {
+			if err := ValidateMountPoint(m.MountPoint); err != nil {
+				return fmt.Errorf("storage.json 挂载 %q: %w", m.ID, err)
+			}
+		}
+		if strings.TrimSpace(m.PartPath) != "" {
+			if err := ValidatePartitionPath(m.PartPath); err != nil {
+				return fmt.Errorf("storage.json 挂载 %q: %w", m.ID, err)
+			}
+		}
+	}
+	for _, p := range st.MergerFSPools {
+		if strings.TrimSpace(p.MountPoint) != "" {
+			if err := ValidateMountPoint(p.MountPoint); err != nil {
+				return fmt.Errorf("storage.json 联合池 %q: %w", p.Name, err)
+			}
+		}
+		if err := ValidateMergerFSPolicy(p.CreatePolicy); err != nil {
+			return fmt.Errorf("storage.json 联合池 %q: %w", p.Name, err)
+		}
+		if err := ValidateMergerFSMinFree(p.MinFreeSpace); err != nil {
+			return fmt.Errorf("storage.json 联合池 %q: %w", p.Name, err)
+		}
+		if len(p.Branches) > 0 {
+			if _, err := ValidateMergerFSBranches(p.Branches, p.MountPoint); err != nil {
+				return fmt.Errorf("storage.json 联合池 %q: %w", p.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateStandbyPolicies validates standby.json disk spindown policy entries.
+func ValidateStandbyPolicies(policies map[string]int) error {
+	if policies == nil {
+		return fmt.Errorf("standby.json 配置无效")
+	}
+	for serial, minutes := range policies {
+		s := strings.TrimSpace(serial)
+		if s == "" || len(s) > 128 || strings.ContainsAny(s, "\x00\r\n") {
+			return fmt.Errorf("standby.json 序列号 %q 无效", serial)
+		}
+		switch minutes {
+		case 0, 5, 10, 15, 20, 30, 60, 120:
+		default:
+			return fmt.Errorf("standby.json 休眠时长 %d 分钟不受支持", minutes)
+		}
 	}
 	return nil
 }

@@ -1,0 +1,491 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BatteryCharging,
+  BatteryWarning,
+  PlugZap,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  Zap,
+} from 'lucide-react';
+import { request } from '../api';
+import { formatTime } from '../lib/format';
+import { buttonClass, fieldClass } from './ManagementUI';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
+
+interface UPSSettings {
+  enabled: boolean;
+  upsName: string;
+  host: string;
+  port: number;
+  pollSeconds: number;
+  lowBatteryPct: number;
+  criticalBatteryPct: number;
+  autoShutdown: boolean;
+  shutdownDelaySec: number;
+}
+
+interface UPSReading {
+  state: 'online' | 'on_battery' | 'low_battery' | 'unreachable' | 'disabled' | string;
+  statusRaw?: string;
+  batteryCharge?: number | null;
+  batteryRuntimeSec?: number | null;
+  loadPct?: number | null;
+  inputVoltage?: number | null;
+  outputVoltage?: number | null;
+  batteryVoltage?: number | null;
+  temperatureC?: number | null;
+  manufacturer?: string;
+  model?: string;
+  target?: string;
+  checkedAt?: string;
+  error?: string;
+}
+
+interface UPSStatusView {
+  settings: UPSSettings;
+  reading: UPSReading;
+  upscReady: boolean;
+  autoShutdownArmed: boolean;
+  shutdownCountdownSec?: number;
+}
+
+const DEFAULT_UPS: UPSSettings = {
+  enabled: false,
+  upsName: 'ups',
+  host: '127.0.0.1',
+  port: 3493,
+  pollSeconds: 15,
+  lowBatteryPct: 25,
+  criticalBatteryPct: 15,
+  autoShutdown: false,
+  shutdownDelaySec: 60,
+};
+
+function formatRuntime(sec?: number | null): string {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '—';
+  const mins = Math.round(sec / 60);
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h} 小时 ${m} 分`;
+}
+
+function stateBadge(state: string) {
+  switch (state) {
+    case 'online':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--success-soft)] text-[var(--success)] text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+          市电在线
+        </span>
+      );
+    case 'on_battery':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--warning-soft)] text-[var(--warning)] text-[11px] font-medium">
+          <BatteryWarning className="w-3 h-3" />
+          电池供电中
+        </span>
+      );
+    case 'low_battery':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] text-[11px] font-medium">
+          <AlertTriangle className="w-3 h-3" />
+          电量告急
+        </span>
+      );
+    case 'unreachable':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] text-[11px] font-medium">
+          通信中断
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--surface-2)] border border-[var(--border)] text-[var(--fg-2)] text-[11px] font-medium">
+          未启用
+        </span>
+      );
+  }
+}
+
+export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
+  const visible = useWindowVisible();
+  const [view, setView] = useState<UPSStatusView | null>(null);
+  const [draft, setDraft] = useState<UPSSettings>(DEFAULT_UPS);
+  const [dirty, setDirty] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [error, setError] = useState('');
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async (force = false) => {
+    setLoading(true);
+    try {
+      const res = await request<UPSStatusView>('/api/harbordesk/ups/status');
+      setView(res);
+      if (force || !dirty) {
+        setDraft(res.settings);
+        setDirty(false);
+      }
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [dirty]);
+
+  useEffect(() => {
+    void load(true);
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !view?.settings.enabled) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load(false);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [visible, view?.settings.enabled, load]);
+
+  function update(patch: Partial<UPSSettings>) {
+    setDirty(true);
+    setDraft((prev) => ({ ...prev, ...patch }));
+  }
+
+  async function handleSave() {
+    if (saving) return;
+    setSaving(true);
+    setTestResult(null);
+    try {
+      const saved = await request<UPSStatusView>('/api/harbordesk/ups/settings', {
+        method: 'PUT',
+        body: JSON.stringify(draft),
+      });
+      setView(saved);
+      setDraft(saved.settings);
+      setDirty(false);
+      onToast('已保存 UPS 断电保护设置');
+    } catch (e) {
+      onToast(`保存失败：${(e as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTest() {
+    if (testing) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await request<{ ok: boolean; reading: UPSReading }>(
+        '/api/harbordesk/ups/test',
+        {
+          method: 'POST',
+          body: JSON.stringify(draft),
+        },
+      );
+      if (res.ok) {
+        const charge =
+          res.reading.batteryCharge != null ? `电量 ${res.reading.batteryCharge}%` : '';
+        const model = [res.reading.manufacturer, res.reading.model].filter(Boolean).join(' ');
+        const msg = `连接成功（${res.reading.statusRaw || res.reading.state}${charge ? ' · ' + charge : ''}${model ? ' · ' + model : ''}）`;
+        setTestResult({ ok: true, text: msg });
+        onToast(msg);
+      } else {
+        const msg = `连接失败：${res.reading.error || '无法读取 NUT 状态'}`;
+        setTestResult({ ok: false, text: msg });
+        onToast(msg);
+      }
+    } catch (e) {
+      const msg = `测试失败：${(e as Error).message}`;
+      setTestResult({ ok: false, text: msg });
+      onToast(msg);
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  const reading = view?.reading;
+
+  return (
+    <div className="space-y-5 text-xs">
+      {error && (
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[var(--danger)]">
+          读取 UPS 状态失败：{error}
+        </div>
+      )}
+
+      {view?.autoShutdownArmed && (
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/50 bg-[var(--danger-soft)] p-4 text-[var(--danger)] flex items-center gap-3">
+          <ShieldAlert className="w-5 h-5 shrink-0" />
+          <div>
+            <div className="font-semibold">市电中断且电量达到临界阈值，自动安全关机已倒计时！</div>
+            <div className="mt-0.5">
+              剩余缓冲约 {view.shutdownCountdownSec ?? 0} 秒。如市电恢复将自动取消。
+            </div>
+          </div>
+        </div>
+      )}
+
+      {testResult && (
+        <div
+          role="status"
+          className={`rounded-xl border px-3.5 py-2.5 ${
+            testResult.ok
+              ? 'border-[var(--success)]/35 bg-[var(--success-soft)] text-[var(--success)]'
+              : 'border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)]'
+          }`}
+        >
+          {testResult.text}
+        </div>
+      )}
+
+      {/* Live Status Card */}
+      <section className="rounded-[14px] hd-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Zap className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold m-0">UPS 实时状态（NUT）</h2>
+            {stateBadge(reading?.state ?? 'disabled')}
+            {view && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]">
+                {view.upscReady ? 'NUT 客户端已就绪' : 'upsc 未安装'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void load(false)}
+            className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">电池电量</div>
+              <div className="text-sm font-semibold font-mono-num mt-0.5">
+                {reading?.batteryCharge != null ? `${reading.batteryCharge}%` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">预计续航</div>
+              <div className="text-sm font-semibold font-mono-num mt-0.5">
+                {formatRuntime(reading?.batteryRuntimeSec)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">当前负载</div>
+              <div className="text-sm font-semibold font-mono-num mt-0.5">
+                {reading?.loadPct != null ? `${reading.loadPct}%` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">输入电压</div>
+              <div className="text-sm font-semibold font-mono-num mt-0.5">
+                {reading?.inputVoltage != null ? `${reading.inputVoltage} V` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">输出电压</div>
+              <div className="text-sm font-semibold font-mono-num mt-0.5">
+                {reading?.outputVoltage != null ? `${reading.outputVoltage} V` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-[var(--fg-3)]">设备型号</div>
+              <div
+                className="text-xs font-medium mt-1 truncate"
+                title={[reading?.manufacturer, reading?.model].filter(Boolean).join(' ')}
+              >
+                {[reading?.manufacturer, reading?.model].filter(Boolean).join(' ') || '—'}
+              </div>
+            </div>
+          </div>
+
+          {reading?.error && reading.state === 'unreachable' && (
+            <div className="rounded-xl border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-3.5 py-2.5 text-[var(--warning)]">
+              最近一次检测失败（{reading.target}）：{reading.error}
+            </div>
+          )}
+          {reading?.checkedAt && (
+            <div className="text-[11px] text-[var(--fg-3)] font-mono-num">
+              目标：{reading.target || `${draft.upsName}@${draft.host}:${draft.port}`} · 最近采样：{formatTime(reading.checkedAt)}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Settings Card */}
+      <section className="rounded-[14px] hd-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
+          <div className="flex items-center gap-2">
+            <BatteryCharging className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold m-0">断电保护与自动关机策略</h2>
+            {dirty && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--warning-soft)] text-[var(--warning)]">
+                有未保存修改
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={testing || saving}
+              onClick={() => void handleTest()}
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+            >
+              <PlugZap className="w-3.5 h-3.5" /> {testing ? '检测中…' : '测试连接'}
+            </button>
+            <button
+              type="button"
+              disabled={saving || testing}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" /> {saving ? '保存中…' : '保存设置'}
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-4 py-3 cursor-pointer">
+            <div>
+              <div className="font-semibold text-[var(--fg)]">启用 UPS 实时监控与断电告警</div>
+              <div className="text-[11px] text-[var(--fg-3)] mt-0.5">
+                定时通过 NUT（upsc）监控市电、电池电量与续航，异常时联动通知通道发送告警
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="启用 UPS 监控"
+              checked={draft.enabled}
+              onChange={(e) => update({ enabled: e.target.checked })}
+              className="w-4 h-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">UPS 名称</span>
+              <input
+                type="text"
+                aria-label="UPS 名称"
+                value={draft.upsName}
+                onChange={(e) => update({ upsName: e.target.value })}
+                placeholder="ups"
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">NUT 服务器地址</span>
+              <input
+                type="text"
+                aria-label="NUT 服务器地址"
+                value={draft.host}
+                onChange={(e) => update({ host: e.target.value })}
+                placeholder="127.0.0.1"
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">NUT 端口</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                aria-label="NUT 端口"
+                value={draft.port}
+                onChange={(e) => update({ port: Number(e.target.value) })}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">轮询间隔（秒）</span>
+              <input
+                type="number"
+                min={5}
+                max={300}
+                aria-label="UPS 轮询间隔"
+                value={draft.pollSeconds}
+                onChange={(e) => update({ pollSeconds: Number(e.target.value) })}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">低电量告警阈值（%）</span>
+              <input
+                type="number"
+                min={5}
+                max={90}
+                aria-label="低电量告警阈值"
+                value={draft.lowBatteryPct}
+                onChange={(e) => update({ lowBatteryPct: Number(e.target.value) })}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">自动关机电量阈值（%）</span>
+              <input
+                type="number"
+                min={3}
+                max={80}
+                aria-label="自动关机电量阈值"
+                value={draft.criticalBatteryPct}
+                onChange={(e) => update({ criticalBatteryPct: Number(e.target.value) })}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">关机缓冲时间（秒）</span>
+              <input
+                type="number"
+                min={10}
+                max={600}
+                aria-label="关机缓冲时间"
+                value={draft.shutdownDelaySec}
+                onChange={(e) => update({ shutdownDelaySec: Number(e.target.value) })}
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+          </div>
+
+          <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-4 py-3 cursor-pointer">
+            <div>
+              <div className="font-semibold text-[var(--fg)]">电量达到临界阈值时自动安全关机</div>
+              <div className="text-[11px] text-[var(--fg-3)] mt-0.5">
+                市电中断且电量持续低于自动关机阈值（或 UPS 上报 LB）超过缓冲时间后，通过宿主机助手执行安全关机，防止数据盘异常断电损坏
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="启用低电量自动关机"
+              checked={draft.autoShutdown}
+              onChange={(e) => update({ autoShutdown: e.target.checked })}
+              className="w-4 h-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/45 p-3.5 text-[11px] text-[var(--fg-2)] space-y-1">
+            <div className="font-semibold text-[var(--fg)]">NixOS 本地 USB UPS 接入提示</div>
+            <div>
+              若 UPS 通过 USB 直连本机，可在主机配置 <span className="font-mono-num">settings.nix</span> 中设置{' '}
+              <span className="font-mono-num">ups = &#123; enable = true; driver = &quot;usbhid-ups&quot;; &#125;</span>
+              （或网络 NUT 服务器 <span className="font-mono-num">mode = &quot;netclient&quot;; host = &quot;10.10.10.x&quot;;</span>）。
+              若仅监听局域网中其他主机（如路由器/群晖）的 NUT 服务，直接在此填写服务器 IP 与名称即可。
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

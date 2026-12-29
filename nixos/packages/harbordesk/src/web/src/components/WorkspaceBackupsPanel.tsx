@@ -3,6 +3,7 @@ import { request } from '../api';
 import { formatBytes, formatTime } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { ActionDialog, buttonClass } from './ManagementUI';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { Modal } from './Modal';
 
 interface Backup {
@@ -13,6 +14,7 @@ interface Backup {
 }
 
 export function WorkspaceBackupsPanel() {
+  const visible = useWindowVisible();
   const [items, setItems] = useState<Backup[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -47,7 +49,7 @@ export function WorkspaceBackupsPanel() {
     };
   }, [load]);
 
-  useVisibilityPoll(load, 15000, true);
+  useVisibilityPoll(load, 15000, visible);
 
   async function createBackup() {
     setBusy(true);

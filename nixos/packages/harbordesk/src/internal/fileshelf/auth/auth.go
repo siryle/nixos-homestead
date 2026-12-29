@@ -296,3 +296,19 @@ func (a Access) AllowTree(m *store.Mount, rel string, write bool) bool {
 
 func CanRead(level string) bool  { return level == LevelRO || level == LevelRW }
 func CanWrite(level string) bool { return level == LevelRW }
+
+// HasReadableSubtree reports whether the user can read the mount root or any descendant path under m.
+func (a Access) HasReadableSubtree(m *store.Mount) bool {
+	if m == nil {
+		return false
+	}
+	if CanRead(a.Level(m, "")) {
+		return true
+	}
+	for _, rule := range a.rules {
+		if rule.MountID == m.ID && CanRead(rule.Level) {
+			return true
+		}
+	}
+	return false
+}

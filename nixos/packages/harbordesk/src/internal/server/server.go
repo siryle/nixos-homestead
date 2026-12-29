@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.7"
+const Version = "1.3.8"
 
 type Config struct {
 	Host             string
@@ -144,6 +144,8 @@ type Server struct {
 	managementDoc          *workspace.Document
 	sharingDoc             *workspace.Document
 	notifications          *notificationManager
+	dataBackups            *dataBackupManager
+	ups                    *upsManager
 	managementMu           sync.Mutex
 	terminalsMu            sync.Mutex
 	terminals              map[*websocket.Conn]struct{}
@@ -157,6 +159,9 @@ type Server struct {
 	hostMu                 sync.Mutex
 	host                   *hostRuntime
 	metricsCPU             cpuSampleState
+	metricsBufMu           sync.Mutex
+	metricsBuf             []MetricsHistoryPoint
+	metricsLastTrim        int64
 }
 
 func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
@@ -216,6 +221,14 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initNotifications(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化通知系统：%w", err)
+	}
+	if err := s.initDataBackups(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化用户数据备份：%w", err)
+	}
+	if err := s.initUPS(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化 UPS 断电保护：%w", err)
 	}
 	if err := s.initMetricsHistory(); err != nil {
 		s.Close()
@@ -421,7 +434,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(5)
+		s.backgroundWG.Add(7)
 		go func() { defer s.backgroundWG.Done(); s.watchMedia(ctx) }()
 		go func() {
 			defer s.backgroundWG.Done()
@@ -438,6 +451,14 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runMetricsRecorder(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runDataBackupScheduler(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runUPSMonitor(ctx)
 		}()
 	}
 }
@@ -509,6 +530,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/harbordesk/tasks/{id}/{action}", s.workspaceTasks)
 	mux.Handle("/api/harbordesk/backups", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceBackups)))
 	mux.Handle("/api/harbordesk/backups/{id}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceBackups)))
+	mux.Handle("/api/harbordesk/data-backups", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDataBackups)))
+	mux.Handle("/api/harbordesk/data-backups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDataBackups)))
+	mux.Handle("/api/harbordesk/ups", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
+	mux.Handle("/api/harbordesk/ups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
 	mux.Handle("/api/harbordesk/scripts", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))
 	mux.Handle("/api/harbordesk/scripts/{id}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))
 	mux.Handle("/api/harbordesk/scripts/{id}/{action}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceScripts)))

@@ -202,12 +202,29 @@ func openLocalPTY(preferredShell, workDir string, cols, rows int) (*localPTY, st
 	return &localPTY{master: master, cmd: cmd, rcFile: rcFile}, shellPath, nil
 }
 
+func (p *localPTY) masterFile() *os.File {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	return p.master
+}
+
 func (p *localPTY) Read(buf []byte) (int, error) {
-	return p.master.Read(buf)
+	f := p.masterFile()
+	if f == nil {
+		return 0, os.ErrClosed
+	}
+	return f.Read(buf)
 }
 
 func (p *localPTY) Write(buf []byte) (int, error) {
-	return p.master.Write(buf)
+	f := p.masterFile()
+	if f == nil {
+		return 0, os.ErrClosed
+	}
+	return f.Write(buf)
 }
 
 func (p *localPTY) Resize(cols, rows int) error {

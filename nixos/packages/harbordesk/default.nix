@@ -2,14 +2,18 @@
 
 let
   version = lib.strings.trim (builtins.readFile ./src/VERSION);
-  # go.mod requires this patch release; the project-pinned Nixpkgs has 1.27.4.
-  compiler = go.overrideAttrs (_: {
-    version = "1.27.5";
-    src = fetchurl {
-      url = "https://go.dev/dl/go1.27.5.src.tar.gz";
-      sha256 = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779";
-    };
-  });
+  # go.mod requires Go >= 1.27.5; only override if nixpkgs provides an older Go.
+  compiler =
+    if lib.versionOlder go.version "1.27.5" then
+      go.overrideAttrs (_: {
+        version = "1.27.5";
+        src = fetchurl {
+          url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+          sha256 = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779";
+        };
+      })
+    else
+      go;
   source = lib.cleanSourceWith {
     name = "source";
     src = ./src;

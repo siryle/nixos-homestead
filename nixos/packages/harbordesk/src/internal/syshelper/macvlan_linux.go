@@ -603,9 +603,7 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 			for _, line := range strings.Split(string(raw), "\n") {
 				fields := strings.Fields(line)
 				if len(fields) == 2 && IsManagedMacvlanShim(fields[0]) {
-					if _, managed := prevEffective[fields[0]]; managed {
-						prevEffective[fields[0]] = append(prevEffective[fields[0]], fields[1])
-					}
+					prevEffective[fields[0]] = append(prevEffective[fields[0]], fields[1])
 				}
 			}
 		}
@@ -654,7 +652,17 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 			continue
 		}
 		parent := entries[0].Parent
-		hostIP := entries[0].HostIP
+		wantAddrs := map[string]bool{}
+		wantAddrList := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if ip := strings.TrimSpace(e.HostIP); ip != "" {
+				cidr := ip + "/32"
+				if !wantAddrs[cidr] {
+					wantAddrs[cidr] = true
+					wantAddrList = append(wantAddrList, cidr)
+				}
+			}
+		}
 		if err := s.isValidMacvlanParent(parent); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -688,30 +696,44 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 			}
 		}
 
-		// Sync hostIP/32 onto the shim, removing stale addresses if parent IP changed.
-		wantAddr := hostIP + "/32"
+		// Sync all desired hostIP/32 addresses onto the shim, removing stale addresses if parent IP changed.
 		if curCIDRs, err := s.interfaceIPv4CIDRs(ctx, shim); err == nil {
-			hasWant := false
+			haveAddrs := map[string]bool{}
 			for _, c := range curCIDRs {
-				if c == wantAddr {
-					hasWant = true
+				if wantAddrs[c] {
+					haveAddrs[c] = true
 					continue
 				}
 				_, _ = runTool(ctx, 5*time.Second, "ip", "addr", "del", c, "dev", shim)
 			}
-			if !hasWant {
+			addrFailed := false
+			for _, wantAddr := range wantAddrList {
+				if haveAddrs[wantAddr] {
+					continue
+				}
 				if _, err := runTool(ctx, 5*time.Second, "ip", "addr", "replace", wantAddr, "dev", shim); err != nil {
 					if firstErr == nil {
 						firstErr = err
 					}
-					continue
+					addrFailed = true
 				}
 			}
-		} else if _, err := runTool(ctx, 5*time.Second, "ip", "addr", "replace", wantAddr, "dev", shim); err != nil {
-			if firstErr == nil {
-				firstErr = err
+			if addrFailed {
+				continue
 			}
-			continue
+		} else {
+			addrFailed := false
+			for _, wantAddr := range wantAddrList {
+				if _, err := runTool(ctx, 5*time.Second, "ip", "addr", "replace", wantAddr, "dev", shim); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					addrFailed = true
+				}
+			}
+			if addrFailed {
+				continue
+			}
 		}
 
 		if _, err := runTool(ctx, 5*time.Second, "ip", "link", "set", shim, "up"); err != nil {

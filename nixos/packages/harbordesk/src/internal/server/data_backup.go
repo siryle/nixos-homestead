@@ -1,0 +1,1526 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"harbordesk/internal/cron"
+	fsstore "harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/syshelper"
+	"harbordesk/internal/workspace"
+)
+
+const (
+	maxDataBackupJobs       = 64
+	maxDataBackupHistory    = 100
+	maxDataBackupOutputBytes = 16 * 1024
+	dataBackupRunTimeout    = 4 * time.Hour
+	dataBackupQuickTimeout  = 45 * time.Second
+)
+
+var (
+	reBackupSnapshotID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
+	reUSBSubDir        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	reRcloneRemote     = regexp.MustCompile(`^[A-Za-z0-9._-]+:`)
+)
+
+type DataBackupJobStored struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"` // restic | rclone
+	Enabled           bool     `json:"enabled"`
+	SourcePaths       []string `json:"sourcePaths"`
+	Target            string   `json:"target"`
+	Schedule          string   `json:"schedule"` // off | daily | weekly | 5-field cron
+	Excludes          []string `json:"excludes,omitempty"`
+	ResticPassword    string   `json:"resticPassword,omitempty"`
+	ResticKeepDaily   int      `json:"resticKeepDaily,omitempty"`
+	ResticKeepWeekly  int      `json:"resticKeepWeekly,omitempty"`
+	ResticKeepMonthly int      `json:"resticKeepMonthly,omitempty"`
+	RcloneMode        string   `json:"rcloneMode,omitempty"` // copy | sync
+	RcloneConfig      string   `json:"rcloneConfig,omitempty"`
+	NotifyOnSuccess   bool     `json:"notifyOnSuccess,omitempty"`
+	NotifyOnFailure   bool     `json:"notifyOnFailure"`
+	CreatedAt         string   `json:"createdAt"`
+	UpdatedAt         string   `json:"updatedAt"`
+	LastRunAt         string   `json:"lastRunAt,omitempty"`
+	LastStatus        string   `json:"lastStatus,omitempty"` // ok | error | running
+	LastSummary       string   `json:"lastSummary,omitempty"`
+	LastError         string   `json:"lastError,omitempty"`
+	LastDurationMs    int64    `json:"lastDurationMs,omitempty"`
+}
+
+type DataBackupJobView struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"`
+	Enabled           bool     `json:"enabled"`
+	SourcePaths       []string `json:"sourcePaths"`
+	Target            string   `json:"target"`
+	Schedule          string   `json:"schedule"`
+	NextRunAt         string   `json:"nextRunAt,omitempty"`
+	Excludes          []string `json:"excludes"`
+	HasPassword       bool     `json:"hasPassword"`
+	ResticKeepDaily   int      `json:"resticKeepDaily"`
+	ResticKeepWeekly  int      `json:"resticKeepWeekly"`
+	ResticKeepMonthly int      `json:"resticKeepMonthly"`
+	RcloneMode        string   `json:"rcloneMode"`
+	HasRcloneConfig   bool     `json:"hasRcloneConfig"`
+	NotifyOnSuccess   bool     `json:"notifyOnSuccess"`
+	NotifyOnFailure   bool     `json:"notifyOnFailure"`
+	Running           bool     `json:"running"`
+	CreatedAt         string   `json:"createdAt"`
+	UpdatedAt         string   `json:"updatedAt"`
+	LastRunAt         string   `json:"lastRunAt,omitempty"`
+	LastStatus        string   `json:"lastStatus,omitempty"`
+	LastSummary       string   `json:"lastSummary,omitempty"`
+	LastError         string   `json:"lastError,omitempty"`
+	LastDurationMs    int64    `json:"lastDurationMs,omitempty"`
+}
+
+type DataBackupJobInput struct {
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"`
+	Enabled           *bool    `json:"enabled,omitempty"`
+	SourcePaths       []string `json:"sourcePaths"`
+	Target            string   `json:"target"`
+	Schedule          string   `json:"schedule"`
+	Excludes          []string `json:"excludes,omitempty"`
+	ResticPassword    string   `json:"resticPassword,omitempty"`
+	ClearPassword     bool     `json:"clearPassword,omitempty"`
+	ResticKeepDaily   int      `json:"resticKeepDaily,omitempty"`
+	ResticKeepWeekly  int      `json:"resticKeepWeekly,omitempty"`
+	ResticKeepMonthly int      `json:"resticKeepMonthly,omitempty"`
+	RcloneMode        string   `json:"rcloneMode,omitempty"`
+	RcloneConfig      string   `json:"rcloneConfig,omitempty"`
+	ClearRcloneConfig bool     `json:"clearRcloneConfig,omitempty"`
+	NotifyOnSuccess   *bool    `json:"notifyOnSuccess,omitempty"`
+	NotifyOnFailure   *bool    `json:"notifyOnFailure,omitempty"`
+}
+
+type DataBackupRunRecord struct {
+	ID         string   `json:"id"`
+	JobID      string   `json:"jobId"`
+	JobName    string   `json:"jobName"`
+	Kind       string   `json:"kind"` // restic | rclone | usb
+	Trigger    string   `json:"trigger"` // manual | schedule | usb
+	DryRun     bool     `json:"dryRun,omitempty"`
+	StartedAt  string   `json:"startedAt"`
+	FinishedAt string   `json:"finishedAt"`
+	DurationMs int64    `json:"durationMs"`
+	Status     string   `json:"status"` // ok | error
+	Summary    string   `json:"summary,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	Output     string   `json:"output,omitempty"`
+	Sources    []string `json:"sources,omitempty"`
+	Target     string   `json:"target,omitempty"`
+}
+
+type DataBackupStatus struct {
+	ResticReady   bool     `json:"resticReady"`
+	ResticVersion string   `json:"resticVersion,omitempty"`
+	RcloneReady   bool     `json:"rcloneReady"`
+	RcloneVersion string   `json:"rcloneVersion,omitempty"`
+	JobCount      int      `json:"jobCount"`
+	EnabledCount  int      `json:"enabledCount"`
+	RunningJobIDs []string `json:"runningJobIds"`
+}
+
+type ResticSnapshot struct {
+	ID       string   `json:"id"`
+	ShortID  string   `json:"short_id"`
+	Time     string   `json:"time"`
+	Hostname string   `json:"hostname"`
+	Paths    []string `json:"paths"`
+	Tags     []string `json:"tags,omitempty"`
+}
+
+type USBBackupRequest struct {
+	TargetMount    string   `json:"targetMount"`
+	SubDir         string   `json:"subDir,omitempty"`
+	SourcePaths    []string `json:"sourcePaths"`
+	Engine         string   `json:"engine,omitempty"` // rclone | restic
+	ResticPassword string   `json:"resticPassword,omitempty"`
+	Excludes       []string `json:"excludes,omitempty"`
+	DryRun         bool     `json:"dryRun,omitempty"`
+}
+
+type dataBackupCmdFunc func(ctx context.Context, name string, args []string, extraEnv []string) (string, error)
+
+type dataBackupManager struct {
+	mu          sync.Mutex
+	jobsDoc     *workspace.Document
+	historyDoc  *workspace.Document
+	jobs        []DataBackupJobStored
+	history     []DataBackupRunRecord
+	running     map[string]bool
+	nowFn       func() time.Time
+	runCmd      dataBackupCmdFunc
+	lookPath    func(string) (string, error)
+	notifyFn    func(event, severity, dedupKey, title, body string)
+}
+
+func defaultDataBackupRunCmd(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	var buf bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &buf, max: maxDataBackupOutputBytes}
+	cmd.Stderr = &limitedBuffer{buf: &buf, max: maxDataBackupOutputBytes}
+	err := cmd.Run()
+	return strings.TrimSpace(buf.String()), err
+}
+
+type limitedBuffer struct {
+	buf *bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	remain := l.max - l.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			p = p[:remain]
+		}
+		_, _ = l.buf.Write(p)
+	}
+	return origLen, nil
+}
+
+func newDataBackupManager(jobsDoc, historyDoc *workspace.Document, notifyFn func(event, severity, dedupKey, title, body string)) (*dataBackupManager, error) {
+	m := &dataBackupManager{
+		jobsDoc:    jobsDoc,
+		historyDoc: historyDoc,
+		jobs:       []DataBackupJobStored{},
+		history:    []DataBackupRunRecord{},
+		running:    map[string]bool{},
+		nowFn:      time.Now,
+		runCmd:     defaultDataBackupRunCmd,
+		lookPath:   exec.LookPath,
+		notifyFn:   notifyFn,
+	}
+	if jobsDoc != nil {
+		if raw, err := jobsDoc.Load(); err == nil && len(raw) > 0 {
+			var list []DataBackupJobStored
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return nil, fmt.Errorf("解析数据备份任务失败：%w", err)
+			}
+			for i := range list {
+				if list[i].ResticPassword != "" {
+					if plain, err := fsstore.UnprotectConfigJSON(list[i].ResticPassword); err == nil {
+						list[i].ResticPassword = plain
+					} else {
+						log.Printf("[data-backup] warning: decrypt resticPassword for job %s failed: %v", list[i].ID, err)
+						list[i].ResticPassword = ""
+					}
+				}
+				if list[i].RcloneConfig != "" {
+					if plain, err := fsstore.UnprotectConfigJSON(list[i].RcloneConfig); err == nil {
+						list[i].RcloneConfig = plain
+					} else {
+						log.Printf("[data-backup] warning: decrypt rcloneConfig for job %s failed: %v", list[i].ID, err)
+						list[i].RcloneConfig = ""
+					}
+				}
+				if list[i].LastStatus == "running" {
+					list[i].LastStatus = "error"
+					list[i].LastError = "服务重启导致上次备份中断"
+				}
+			}
+			m.jobs = list
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if historyDoc != nil {
+		if raw, err := historyDoc.Load(); err == nil && len(raw) > 0 {
+			var list []DataBackupRunRecord
+			if err := json.Unmarshal(raw, &list); err == nil {
+				if len(list) > maxDataBackupHistory {
+					list = list[:maxDataBackupHistory]
+				}
+				m.history = list
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (s *Server) initDataBackups() error {
+	jobsDoc, err := workspace.NewDocument(s.fsDB.SQL, "data_backup_jobs", "")
+	if err != nil {
+		return err
+	}
+	historyDoc, err := workspace.NewDocument(s.fsDB.SQL, "data_backup_history", "")
+	if err != nil {
+		return err
+	}
+	notifyFn := func(event, severity, dedupKey, title, body string) {
+		if s.notifications != nil {
+			s.handleEngineAlert(event, severity, dedupKey, title, body)
+		}
+	}
+	mgr, err := newDataBackupManager(jobsDoc, historyDoc, notifyFn)
+	if err != nil {
+		return err
+	}
+	s.dataBackups = mgr
+	return nil
+}
+
+func newDataBackupID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "bk-" + hex.EncodeToString(b[:])
+}
+
+func isAllowedBackupSourcePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\x00\r\n") {
+		return "", fmt.Errorf("源路径 %q 必须是合法的绝对路径", raw)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("源路径 %q 不能包含 '..'", raw)
+		}
+	}
+	cleaned := path.Clean(p)
+	for _, prefix := range []string{"/srv/storage", "/srv/pools", "/mnt", "/srv/data-ssd"} {
+		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+			return cleaned, nil
+		}
+	}
+	return "", fmt.Errorf("源路径 %q 必须位于 /srv/storage、/srv/pools、/mnt 或 /srv/data-ssd 下", cleaned)
+}
+
+func validateBackupTarget(kind, raw string) (string, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" || len(t) > 1024 || strings.ContainsAny(t, "\x00\r\n") {
+		return "", errors.New("备份目标地址不能为空且不能包含换行符")
+	}
+	if strings.HasPrefix(t, "-") {
+		return "", errors.New("备份目标地址不能以 '-' 开头")
+	}
+	if strings.HasPrefix(t, "/") {
+		for _, seg := range strings.Split(t, "/") {
+			if seg == ".." {
+				return "", errors.New("本地备份目标不能包含 '..'")
+			}
+		}
+		cleaned := path.Clean(t)
+		for _, prefix := range []string{"/mnt/", "/srv/pools/", "/srv/storage/"} {
+			if strings.HasPrefix(cleaned, prefix) {
+				return cleaned, nil
+			}
+		}
+		return "", errors.New("本地备份目标必须位于 /mnt/、/srv/pools/ 或 /srv/storage/ 子目录下")
+	}
+	if kind == "restic" {
+		for _, scheme := range []string{"sftp:", "s3:", "b2:", "azure:", "gs:", "rest:", "rclone:"} {
+			if strings.HasPrefix(t, scheme) && len(t) > len(scheme) {
+				return t, nil
+			}
+		}
+		return "", errors.New("Restic 仓库地址必须是受允许的本地路径或 sftp:/s3:/rest:/rclone:/b2:/azure:/gs: 远端仓库")
+	}
+	// rclone remote:path
+	if !reRcloneRemote.MatchString(t) {
+		return "", errors.New("Rclone 目标必须是本地路径或 remote:路径 格式（例如 aliyun:nas-backup）")
+	}
+	return t, nil
+}
+
+func validateRestoreTargetDir(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\x00\r\n") {
+		return "", errors.New("恢复目标目录必须是合法的绝对路径")
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", errors.New("恢复目标目录不能包含 '..'")
+		}
+	}
+	cleaned := path.Clean(p)
+	for _, prefix := range []string{"/srv/storage/", "/srv/pools/", "/mnt/"} {
+		if strings.HasPrefix(cleaned, prefix) {
+			if cleaned == "/srv/storage/system" || strings.HasPrefix(cleaned, "/srv/storage/system/") ||
+				cleaned == "/srv/storage/appdata/harbordesk" || strings.HasPrefix(cleaned, "/srv/storage/appdata/harbordesk/") {
+				return "", errors.New("禁止直接恢复到 HarborDesk 系统目录")
+			}
+			return cleaned, nil
+		}
+	}
+	return "", errors.New("恢复目标目录必须位于 /srv/storage/、/srv/pools/ 或 /mnt/ 子目录下")
+}
+
+func normalizeBackupPaths(paths []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		cleaned, err := isAllowedBackupSourcePath(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[cleaned] {
+			seen[cleaned] = true
+			out = append(out, cleaned)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("请至少选择一个备份源目录")
+	}
+	return out, nil
+}
+
+func normalizeExcludes(excludes []string) ([]string, error) {
+	out := make([]string, 0, len(excludes))
+	seen := map[string]bool{}
+	for _, raw := range excludes {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.ContainsAny(s, "\x00\r\n") || len(s) > 256 {
+			return nil, fmt.Errorf("排除规则 %q 无效", s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func scrubBackupOutput(out string, secrets ...string) string {
+	for _, sec := range secrets {
+		if sec != "" && len(sec) >= 4 {
+			out = strings.ReplaceAll(out, sec, "***")
+		}
+	}
+	return out
+}
+
+func (m *dataBackupManager) saveJobsLocked() error {
+	if m.jobsDoc == nil {
+		return nil
+	}
+	enc := make([]DataBackupJobStored, len(m.jobs))
+	for i, j := range m.jobs {
+		cp := j
+		var err error
+		if cp.ResticPassword != "" {
+			if cp.ResticPassword, err = fsstore.ProtectConfigJSON(cp.ResticPassword); err != nil {
+				return err
+			}
+		}
+		if cp.RcloneConfig != "" {
+			if cp.RcloneConfig, err = fsstore.ProtectConfigJSON(cp.RcloneConfig); err != nil {
+				return err
+			}
+		}
+		enc[i] = cp
+	}
+	data, err := json.Marshal(enc)
+	if err != nil {
+		return err
+	}
+	return m.jobsDoc.Save(data)
+}
+
+func (m *dataBackupManager) appendHistory(rec DataBackupRunRecord) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.history = append([]DataBackupRunRecord{rec}, m.history...)
+	if len(m.history) > maxDataBackupHistory {
+		m.history = m.history[:maxDataBackupHistory]
+	}
+	if m.historyDoc != nil {
+		if data, err := json.Marshal(m.history); err == nil {
+			_ = m.historyDoc.Save(data)
+		}
+	}
+}
+
+func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobView {
+	nextRun := ""
+	if j.Enabled && j.Schedule != "" && j.Schedule != "off" {
+		switch j.Schedule {
+		case "daily":
+			nextRun = "每 24 小时"
+		case "weekly":
+			nextRun = "每 7 天"
+		default:
+			if nr, err := cron.NextRun(j.Schedule, m.nowFn()); err == nil {
+				nextRun = nr
+			}
+		}
+	}
+	ex := j.Excludes
+	if ex == nil {
+		ex = []string{}
+	}
+	rcMode := j.RcloneMode
+	if rcMode == "" {
+		rcMode = "copy"
+	}
+	return DataBackupJobView{
+		ID:                j.ID,
+		Name:              j.Name,
+		Kind:              j.Kind,
+		Enabled:           j.Enabled,
+		SourcePaths:       append([]string(nil), j.SourcePaths...),
+		Target:            j.Target,
+		Schedule:          j.Schedule,
+		NextRunAt:         nextRun,
+		Excludes:          append([]string(nil), ex...),
+		HasPassword:       j.ResticPassword != "",
+		ResticKeepDaily:   j.ResticKeepDaily,
+		ResticKeepWeekly:  j.ResticKeepWeekly,
+		ResticKeepMonthly: j.ResticKeepMonthly,
+		RcloneMode:        rcMode,
+		HasRcloneConfig:   j.RcloneConfig != "",
+		NotifyOnSuccess:   j.NotifyOnSuccess,
+		NotifyOnFailure:   j.NotifyOnFailure,
+		Running:           m.running[j.ID],
+		CreatedAt:         j.CreatedAt,
+		UpdatedAt:         j.UpdatedAt,
+		LastRunAt:         j.LastRunAt,
+		LastStatus:        j.LastStatus,
+		LastSummary:       j.LastSummary,
+		LastError:         j.LastError,
+		LastDurationMs:    j.LastDurationMs,
+	}
+}
+
+func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
+	st := DataBackupStatus{RunningJobIDs: []string{}}
+	if _, err := m.lookPath("restic"); err == nil {
+		st.ResticReady = true
+		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if out, err := m.runCmd(qCtx, "restic", []string{"version"}, nil); err == nil {
+			if line, _, _ := strings.Cut(out, "\n"); line != "" {
+				st.ResticVersion = strings.TrimSpace(line)
+			}
+		}
+		cancel()
+	}
+	if _, err := m.lookPath("rclone"); err == nil {
+		st.RcloneReady = true
+		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if out, err := m.runCmd(qCtx, "rclone", []string{"version"}, nil); err == nil {
+			if line, _, _ := strings.Cut(out, "\n"); line != "" {
+				st.RcloneVersion = strings.TrimSpace(line)
+			}
+		}
+		cancel()
+	}
+	m.mu.Lock()
+	st.JobCount = len(m.jobs)
+	for _, j := range m.jobs {
+		if j.Enabled {
+			st.EnabledCount++
+		}
+	}
+	for id, busy := range m.running {
+		if busy {
+			st.RunningJobIDs = append(st.RunningJobIDs, id)
+		}
+	}
+	m.mu.Unlock()
+	return st
+}
+
+func applyDataBackupJobInput(base DataBackupJobStored, in DataBackupJobInput, isNew bool, now string) (DataBackupJobStored, error) {
+	j := base
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len(name) > 80 || strings.ContainsAny(name, "\x00\r\n") {
+		return base, errors.New("任务名称不能为空（最多 80 字符）")
+	}
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind != "restic" && kind != "rclone" {
+		return base, errors.New("备份引擎仅支持 restic 或 rclone")
+	}
+	sources, err := normalizeBackupPaths(in.SourcePaths)
+	if err != nil {
+		return base, err
+	}
+	target, err := validateBackupTarget(kind, in.Target)
+	if err != nil {
+		return base, err
+	}
+	schedRaw := strings.TrimSpace(in.Schedule)
+	if schedRaw == "" {
+		schedRaw = "off"
+	}
+	sched, err := cron.NormalizeSchedule(schedRaw)
+	if err != nil {
+		return base, fmt.Errorf("定时计划无效：%w", err)
+	}
+	excludes, err := normalizeExcludes(in.Excludes)
+	if err != nil {
+		return base, err
+	}
+	if in.ResticKeepDaily < 0 || in.ResticKeepDaily > 365 ||
+		in.ResticKeepWeekly < 0 || in.ResticKeepWeekly > 104 ||
+		in.ResticKeepMonthly < 0 || in.ResticKeepMonthly > 120 {
+		return base, errors.New("版本保留份数超出合理范围")
+	}
+	rcloneMode := strings.ToLower(strings.TrimSpace(in.RcloneMode))
+	if rcloneMode == "" {
+		rcloneMode = "copy"
+	}
+	if rcloneMode != "copy" && rcloneMode != "sync" {
+		return base, errors.New("Rclone 模式仅支持 copy 或 sync")
+	}
+
+	j.Name = name
+	j.Kind = kind
+	j.SourcePaths = sources
+	j.Target = target
+	j.Schedule = sched
+	j.Excludes = excludes
+	j.ResticKeepDaily = in.ResticKeepDaily
+	j.ResticKeepWeekly = in.ResticKeepWeekly
+	j.ResticKeepMonthly = in.ResticKeepMonthly
+	j.RcloneMode = rcloneMode
+
+	if in.Enabled != nil {
+		j.Enabled = *in.Enabled
+	} else if isNew {
+		j.Enabled = true
+	}
+	if in.NotifyOnSuccess != nil {
+		j.NotifyOnSuccess = *in.NotifyOnSuccess
+	}
+	if in.NotifyOnFailure != nil {
+		j.NotifyOnFailure = *in.NotifyOnFailure
+	} else if isNew {
+		j.NotifyOnFailure = true
+	}
+
+	if in.ClearPassword {
+		j.ResticPassword = ""
+	} else if in.ResticPassword != "" {
+		if strings.ContainsAny(in.ResticPassword, "\x00\r\n") {
+			return base, errors.New("仓库密码不能包含换行符")
+		}
+		j.ResticPassword = in.ResticPassword
+	}
+	if kind == "restic" && j.ResticPassword == "" {
+		return base, errors.New("Restic 加密仓库必须设置仓库密码")
+	}
+
+	if in.ClearRcloneConfig {
+		j.RcloneConfig = ""
+	} else if strings.TrimSpace(in.RcloneConfig) != "" {
+		if len(in.RcloneConfig) > 128*1024 || strings.ContainsRune(in.RcloneConfig, '\x00') {
+			return base, errors.New("rclone.conf 内容无效或过大")
+		}
+		j.RcloneConfig = in.RcloneConfig
+	}
+
+	if isNew {
+		j.ID = newDataBackupID()
+		j.CreatedAt = now
+	}
+	j.UpdatedAt = now
+	return j, nil
+}
+
+func writeTempRcloneConfig(content string) (string, func(), error) {
+	if strings.TrimSpace(content) == "" {
+		return "", func() {}, nil
+	}
+	f, err := os.CreateTemp("", "hd-rclone-*.conf")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("创建临时 rclone 配置失败：%w", err)
+	}
+	name := f.Name()
+	_ = f.Chmod(0o600)
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", func() {}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", func() {}, err
+	}
+	return name, func() { _ = os.Remove(name) }, nil
+}
+
+func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryRun bool) (DataBackupRunRecord, error) {
+	m.mu.Lock()
+	idx := -1
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return DataBackupRunRecord{}, os.ErrNotExist
+	}
+	if m.running[id] {
+		m.mu.Unlock()
+		return DataBackupRunRecord{}, errors.New("该备份任务正在执行中，请勿重复启动")
+	}
+	job := m.jobs[idx]
+	m.running[id] = true
+	m.jobs[idx].LastStatus = "running"
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, id)
+		m.mu.Unlock()
+	}()
+
+	started := m.nowFn().UTC()
+	runCtx, cancel := context.WithTimeout(ctx, dataBackupRunTimeout)
+	defer cancel()
+
+	var output string
+	var runErr error
+	var summary string
+
+	switch job.Kind {
+	case "restic":
+		output, summary, runErr = m.execResticBackup(runCtx, job, dryRun)
+	case "rclone":
+		output, summary, runErr = m.execRcloneBackup(runCtx, job, dryRun)
+	default:
+		runErr = fmt.Errorf("不支持的备份类型：%s", job.Kind)
+	}
+
+	finished := m.nowFn().UTC()
+	rec := DataBackupRunRecord{
+		ID:         newDataBackupID(),
+		JobID:      job.ID,
+		JobName:    job.Name,
+		Kind:       job.Kind,
+		Trigger:    trigger,
+		DryRun:     dryRun,
+		StartedAt:  started.Format(time.RFC3339),
+		FinishedAt: finished.Format(time.RFC3339),
+		DurationMs: finished.Sub(started).Milliseconds(),
+		Status:     "ok",
+		Summary:    summary,
+		Output:     scrubBackupOutput(output, job.ResticPassword),
+		Sources:    append([]string(nil), job.SourcePaths...),
+		Target:     job.Target,
+	}
+	if runErr != nil {
+		rec.Status = "error"
+		rec.Error = scrubBackupOutput(runErr.Error(), job.ResticPassword)
+	}
+
+	m.mu.Lock()
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			m.jobs[i].LastRunAt = finished.Format(time.RFC3339)
+			m.jobs[i].LastStatus = rec.Status
+			m.jobs[i].LastSummary = rec.Summary
+			m.jobs[i].LastError = rec.Error
+			m.jobs[i].LastDurationMs = rec.DurationMs
+			_ = m.saveJobsLocked()
+			break
+		}
+	}
+	m.mu.Unlock()
+	m.appendHistory(rec)
+
+	if m.notifyFn != nil && !dryRun {
+		if runErr != nil && job.NotifyOnFailure {
+			m.notifyFn("backup", "critical", "data-backup:"+job.ID,
+				fmt.Sprintf("数据备份失败：%s", job.Name),
+				fmt.Sprintf("引擎：%s\n目标：%s\n错误：%s", job.Kind, job.Target, rec.Error))
+		} else if runErr == nil && job.NotifyOnSuccess {
+			m.notifyFn("backup", "info", "data-backup-ok:"+job.ID,
+				fmt.Sprintf("数据备份完成：%s", job.Name),
+				fmt.Sprintf("引擎：%s\n目标：%s\n%s", job.Kind, job.Target, rec.Summary))
+		}
+	}
+
+	return rec, runErr
+}
+
+func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackupJobStored, dryRun bool) (string, string, error) {
+	if _, err := m.lookPath("restic"); err != nil {
+		return "", "", errors.New("宿主机未安装 restic（请确认 homestead.dataBackup.enable = true）")
+	}
+	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return "", "", err
+	}
+	defer cleanupCfg()
+
+	env := []string{
+		"RESTIC_REPOSITORY=" + job.Target,
+		"RESTIC_PASSWORD=" + job.ResticPassword,
+	}
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+	if !dryRun && strings.HasPrefix(job.Target, "/") {
+		if err := os.MkdirAll(job.Target, 0o750); err != nil {
+			return "", "", fmt.Errorf("创建本地 Restic 仓库目录失败：%w", err)
+		}
+	}
+
+	var logs []string
+	// Probe repository; auto-init if uninitialized.
+	if _, err := m.runCmd(ctx, "restic", []string{"cat", "config"}, env); err != nil {
+		initOut, initErr := m.runCmd(ctx, "restic", []string{"init"}, env)
+		if initOut != "" {
+			logs = append(logs, initOut)
+		}
+		if initErr != nil {
+			return strings.Join(logs, "\n"), "", fmt.Errorf("初始化 Restic 仓库失败：%w", initErr)
+		}
+	}
+
+	args := []string{"backup", "--tag", "harbordesk", "--tag", job.ID}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	for _, ex := range job.Excludes {
+		args = append(args, "--exclude", ex)
+	}
+	args = append(args, "--")
+	args = append(args, job.SourcePaths...)
+
+	out, err := m.runCmd(ctx, "restic", args, env)
+	if out != "" {
+		logs = append(logs, out)
+	}
+	if err != nil {
+		return strings.Join(logs, "\n"), "", fmt.Errorf("Restic 备份失败：%w", err)
+	}
+
+	// Optional retention policy forget --prune.
+	if !dryRun && (job.ResticKeepDaily > 0 || job.ResticKeepWeekly > 0 || job.ResticKeepMonthly > 0) {
+		forgetArgs := []string{"forget", "--tag", job.ID, "--prune"}
+		if job.ResticKeepDaily > 0 {
+			forgetArgs = append(forgetArgs, "--keep-daily", fmt.Sprintf("%d", job.ResticKeepDaily))
+		}
+		if job.ResticKeepWeekly > 0 {
+			forgetArgs = append(forgetArgs, "--keep-weekly", fmt.Sprintf("%d", job.ResticKeepWeekly))
+		}
+		if job.ResticKeepMonthly > 0 {
+			forgetArgs = append(forgetArgs, "--keep-monthly", fmt.Sprintf("%d", job.ResticKeepMonthly))
+		}
+		fOut, fErr := m.runCmd(ctx, "restic", forgetArgs, env)
+		if fOut != "" {
+			logs = append(logs, fOut)
+		}
+		if fErr != nil {
+			return strings.Join(logs, "\n"), "", fmt.Errorf("备份已生成但清理旧快照失败：%w", fErr)
+		}
+	}
+
+	summary := fmt.Sprintf("已完成 %d 个目录的加密版本快照", len(job.SourcePaths))
+	if dryRun {
+		summary = "演练完成（Dry-Run，未写入仓库）"
+	}
+	return strings.Join(logs, "\n"), summary, nil
+}
+
+func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackupJobStored, dryRun bool) (string, string, error) {
+	if _, err := m.lookPath("rclone"); err != nil {
+		return "", "", errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
+	}
+	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return "", "", err
+	}
+	defer cleanupCfg()
+
+	mode := job.RcloneMode
+	if mode != "sync" {
+		mode = "copy"
+	}
+	var env []string
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+
+	var logs []string
+	multi := len(job.SourcePaths) > 1
+	for _, src := range job.SourcePaths {
+		dst := job.Target
+		if multi {
+			sub := filepath.Base(src)
+			if strings.HasPrefix(dst, "/") {
+				dst = path.Join(dst, sub)
+			} else {
+				dst = strings.TrimRight(dst, "/") + "/" + sub
+			}
+		}
+		if !dryRun && strings.HasPrefix(dst, "/") {
+			if err := os.MkdirAll(dst, 0o750); err != nil {
+				return strings.Join(logs, "\n"), "", fmt.Errorf("创建目标目录 %s 失败：%w", dst, err)
+			}
+		}
+		args := []string{mode, src, dst, "--stats-one-line", "--stats=0"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		for _, ex := range job.Excludes {
+			args = append(args, "--exclude", ex)
+		}
+		out, err := m.runCmd(ctx, "rclone", args, env)
+		if out != "" {
+			logs = append(logs, fmt.Sprintf("[%s -> %s]\n%s", src, dst, out))
+		}
+		if err != nil {
+			return strings.Join(logs, "\n"), "", fmt.Errorf("Rclone %s %s 失败：%w", mode, src, err)
+		}
+	}
+
+	summary := fmt.Sprintf("已通过 rclone %s 同步 %d 个目录", mode, len(job.SourcePaths))
+	if dryRun {
+		summary = fmt.Sprintf("演练完成（rclone %s --dry-run，未写入目标）", mode)
+	}
+	return strings.Join(logs, "\n"), summary, nil
+}
+
+func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) ([]ResticSnapshot, error) {
+	m.mu.Lock()
+	var job *DataBackupJobStored
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			cp := m.jobs[i]
+			job = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if job == nil {
+		return nil, os.ErrNotExist
+	}
+	if job.Kind != "restic" {
+		return nil, errors.New("仅 Restic 任务支持快照列表")
+	}
+	if _, err := m.lookPath("restic"); err != nil {
+		return nil, errors.New("宿主机未安装 restic")
+	}
+	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupCfg()
+	env := []string{
+		"RESTIC_REPOSITORY=" + job.Target,
+		"RESTIC_PASSWORD=" + job.ResticPassword,
+	}
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
+	defer cancel()
+	out, err := m.runCmd(qCtx, "restic", []string{"snapshots", "--json"}, env)
+	if err != nil {
+		return nil, fmt.Errorf("读取 Restic 快照失败：%w", err)
+	}
+	if strings.TrimSpace(out) == "" || strings.TrimSpace(out) == "null" {
+		return []ResticSnapshot{}, nil
+	}
+	var snaps []ResticSnapshot
+	if err := json.Unmarshal([]byte(out), &snaps); err != nil {
+		return nil, fmt.Errorf("解析 Restic 快照列表失败：%w", err)
+	}
+	return snaps, nil
+}
+
+func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snapshotID, targetDir string) (string, error) {
+	snapshotID = strings.TrimSpace(snapshotID)
+	if snapshotID != "latest" && !reBackupSnapshotID.MatchString(snapshotID) {
+		return "", errors.New("快照 ID 格式无效")
+	}
+	cleanTarget, err := validateRestoreTargetDir(targetDir)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	var job *DataBackupJobStored
+	for i := range m.jobs {
+		if m.jobs[i].ID == id {
+			cp := m.jobs[i]
+			job = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if job == nil {
+		return "", os.ErrNotExist
+	}
+	if job.Kind != "restic" {
+		return "", errors.New("仅 Restic 任务支持快照恢复")
+	}
+	if _, err := m.lookPath("restic"); err != nil {
+		return "", errors.New("宿主机未安装 restic")
+	}
+	if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
+		return "", fmt.Errorf("创建恢复目录失败：%w", err)
+	}
+	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	if err != nil {
+		return "", err
+	}
+	defer cleanupCfg()
+	env := []string{
+		"RESTIC_REPOSITORY=" + job.Target,
+		"RESTIC_PASSWORD=" + job.ResticPassword,
+	}
+	if cfgPath != "" {
+		env = append(env, "RCLONE_CONFIG="+cfgPath)
+	}
+	rCtx, cancel := context.WithTimeout(ctx, dataBackupRunTimeout)
+	defer cancel()
+	out, err := m.runCmd(rCtx, "restic", []string{"restore", snapshotID, "--target", cleanTarget}, env)
+	out = scrubBackupOutput(out, job.ResticPassword)
+	if err != nil {
+		return out, fmt.Errorf("恢复 Restic 快照失败：%w", err)
+	}
+	return out, nil
+}
+
+func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupRequest) (DataBackupRunRecord, error) {
+	mount := path.Clean(strings.TrimSpace(req.TargetMount))
+	if syshelper.MediaRoot(mount) != mount {
+		return DataBackupRunRecord{}, errors.New("USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）")
+	}
+	sources, err := normalizeBackupPaths(req.SourcePaths)
+	if err != nil {
+		return DataBackupRunRecord{}, err
+	}
+	excludes, err := normalizeExcludes(req.Excludes)
+	if err != nil {
+		return DataBackupRunRecord{}, err
+	}
+	subDir := strings.TrimSpace(req.SubDir)
+	if subDir == "" {
+		subDir = "harbordesk-usb-backup"
+	}
+	if !reUSBSubDir.MatchString(subDir) || subDir == "." || subDir == ".." {
+		return DataBackupRunRecord{}, errors.New("USB 备份子目录名仅支持字母、数字、点、下划线和连字符")
+	}
+	engine := strings.ToLower(strings.TrimSpace(req.Engine))
+	if engine == "" {
+		engine = "rclone"
+	}
+	if engine != "rclone" && engine != "restic" {
+		return DataBackupRunRecord{}, errors.New("USB 备份引擎仅支持 rclone 或 restic")
+	}
+	if engine == "restic" && strings.TrimSpace(req.ResticPassword) == "" {
+		return DataBackupRunRecord{}, errors.New("使用 Restic 加密备份到 USB 时请填写仓库密码")
+	}
+
+	target := path.Join(mount, subDir)
+	usbLockKey := "usb:" + mount
+	m.mu.Lock()
+	if m.running[usbLockKey] {
+		m.mu.Unlock()
+		return DataBackupRunRecord{}, errors.New("该外接存储设备正在执行一键备份，请稍候")
+	}
+	m.running[usbLockKey] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, usbLockKey)
+		m.mu.Unlock()
+	}()
+
+	started := m.nowFn().UTC()
+	runCtx, cancel := context.WithTimeout(ctx, dataBackupRunTimeout)
+	defer cancel()
+
+	tempJob := DataBackupJobStored{
+		ID:             "usb-oneshot",
+		Name:           "USB 一键备份",
+		Kind:           engine,
+		SourcePaths:    sources,
+		Target:         target,
+		Excludes:       excludes,
+		ResticPassword: req.ResticPassword,
+		RcloneMode:     "copy",
+	}
+	var output, summary string
+	var runErr error
+	if engine == "restic" {
+		output, summary, runErr = m.execResticBackup(runCtx, tempJob, req.DryRun)
+	} else {
+		output, summary, runErr = m.execRcloneBackup(runCtx, tempJob, req.DryRun)
+	}
+	if runErr == nil && !req.DryRun && runtime.GOOS == "linux" {
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, _ = m.runCmd(syncCtx, "sync", nil, nil)
+		syncCancel()
+	}
+
+	finished := m.nowFn().UTC()
+	rec := DataBackupRunRecord{
+		ID:         newDataBackupID(),
+		JobID:      usbLockKey,
+		JobName:    "USB 一键备份 (" + filepath.Base(mount) + ")",
+		Kind:       "usb",
+		Trigger:    "usb",
+		DryRun:     req.DryRun,
+		StartedAt:  started.Format(time.RFC3339),
+		FinishedAt: finished.Format(time.RFC3339),
+		DurationMs: finished.Sub(started).Milliseconds(),
+		Status:     "ok",
+		Summary:    summary,
+		Output:     scrubBackupOutput(output, req.ResticPassword),
+		Sources:    sources,
+		Target:     target,
+	}
+	if runErr != nil {
+		rec.Status = "error"
+		rec.Error = scrubBackupOutput(runErr.Error(), req.ResticPassword)
+	}
+	m.appendHistory(rec)
+
+	if m.notifyFn != nil && !req.DryRun {
+		if runErr != nil {
+			m.notifyFn("backup", "critical", usbLockKey, "USB 一键备份失败", fmt.Sprintf("目标：%s\n错误：%s", target, rec.Error))
+		} else {
+			m.notifyFn("backup", "info", usbLockKey+":ok", "USB 一键备份完成", fmt.Sprintf("目标：%s\n%s（磁盘缓存已落盘，可安全弹出）", target, rec.Summary))
+		}
+	}
+	return rec, runErr
+}
+
+func (s *Server) runDataBackupScheduler(ctx context.Context) {
+	if s.dataBackups == nil || s.cfg.Demo {
+		return
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			m := s.dataBackups
+			m.mu.Lock()
+			var due []string
+			for _, j := range m.jobs {
+				if !j.Enabled || j.Schedule == "" || j.Schedule == "off" || m.running[j.ID] {
+					continue
+				}
+				if cron.Due(j.Schedule, j.LastRunAt, now) {
+					due = append(due, j.ID)
+				}
+			}
+			m.mu.Unlock()
+			for _, id := range due {
+				go func(jobID string) {
+					if _, err := m.runJob(ctx, jobID, "schedule", false); err != nil {
+						log.Printf("[data-backup] scheduled job %s failed: %v", jobID, err)
+					}
+				}(id)
+			}
+		}
+	}
+}
+
+func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.cfg.Demo {
+		s.handleDataBackupsDemo(w, r)
+		return
+	}
+	if s.dataBackups == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "数据备份服务尚未就绪"})
+		return
+	}
+	m := s.dataBackups
+	sub := strings.TrimPrefix(r.URL.Path, "/api/harbordesk/data-backups")
+	sub = strings.Trim(sub, "/")
+
+	switch {
+	case sub == "status":
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
+			return
+		}
+		writeJSON(w, http.StatusOK, m.status(r.Context()))
+		return
+
+	case sub == "history":
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
+			return
+		}
+		m.mu.Lock()
+		items := append([]DataBackupRunRecord(nil), m.history...)
+		m.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		return
+
+	case sub == "usb-backup":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+			return
+		}
+		if !managementOriginOK(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源执行备份"})
+			return
+		}
+		var req USBBackupRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数格式无效"})
+			return
+		}
+		rec, err := m.runUSBBackup(r.Context(), req)
+		if err != nil {
+			status := http.StatusBadRequest
+			if rec.ID != "" {
+				status = http.StatusInternalServerError
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error(), "record": rec})
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+		return
+
+	case sub == "jobs" || sub == "":
+		switch r.Method {
+		case http.MethodGet:
+			m.mu.Lock()
+			views := make([]DataBackupJobView, 0, len(m.jobs))
+			for _, j := range m.jobs {
+				views = append(views, m.jobViewLocked(j))
+			}
+			m.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"items": views})
+		case http.MethodPost:
+			if !managementOriginOK(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源创建备份任务"})
+				return
+			}
+			var in DataBackupJobInput
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&in); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "任务参数格式无效"})
+				return
+			}
+			m.mu.Lock()
+			if len(m.jobs) >= maxDataBackupJobs {
+				m.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "备份任务数量已达上限"})
+				return
+			}
+			job, err := applyDataBackupJobInput(DataBackupJobStored{}, in, true, m.nowFn().UTC().Format(time.RFC3339))
+			if err != nil {
+				m.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			m.jobs = append(m.jobs, job)
+			if err := m.saveJobsLocked(); err != nil {
+				m.jobs = m.jobs[:len(m.jobs)-1]
+				m.mu.Unlock()
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存备份任务失败：" + err.Error()})
+				return
+			}
+			view := m.jobViewLocked(job)
+			m.mu.Unlock()
+			writeJSON(w, http.StatusCreated, view)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET 和 POST"})
+		}
+		return
+	}
+
+	// Routes under jobs/{id}[/{action}]
+	if strings.HasPrefix(sub, "jobs/") {
+		rest := strings.TrimPrefix(sub, "jobs/")
+		id, action, _ := strings.Cut(rest, "/")
+		id = strings.TrimSpace(id)
+		if id == "" {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+			return
+		}
+		switch action {
+		case "":
+			switch r.Method {
+			case http.MethodPut:
+				if !managementOriginOK(r) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源修改备份任务"})
+					return
+				}
+				var in DataBackupJobInput
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&in); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "任务参数格式无效"})
+					return
+				}
+				m.mu.Lock()
+				idx := -1
+				for i := range m.jobs {
+					if m.jobs[i].ID == id {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				prev := m.jobs[idx]
+				updated, err := applyDataBackupJobInput(prev, in, false, m.nowFn().UTC().Format(time.RFC3339))
+				if err != nil {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				m.jobs[idx] = updated
+				if err := m.saveJobsLocked(); err != nil {
+					m.jobs[idx] = prev
+					m.mu.Unlock()
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存备份任务失败：" + err.Error()})
+					return
+				}
+				view := m.jobViewLocked(updated)
+				m.mu.Unlock()
+				writeJSON(w, http.StatusOK, view)
+			case http.MethodDelete:
+				if !managementOriginOK(r) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源删除备份任务"})
+					return
+				}
+				m.mu.Lock()
+				if m.running[id] {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "任务正在执行中，无法删除"})
+					return
+				}
+				idx := -1
+				for i := range m.jobs {
+					if m.jobs[i].ID == id {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				prev := append([]DataBackupJobStored(nil), m.jobs...)
+				m.jobs = append(m.jobs[:idx], m.jobs[idx+1:]...)
+				if err := m.saveJobsLocked(); err != nil {
+					m.jobs = prev
+					m.mu.Unlock()
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "删除备份任务失败：" + err.Error()})
+					return
+				}
+				m.mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			default:
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 PUT 和 DELETE"})
+			}
+			return
+
+		case "run":
+			if r.Method != http.MethodPost {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+				return
+			}
+			if !managementOriginOK(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源触发备份"})
+				return
+			}
+			var req struct {
+				DryRun bool `json:"dryRun"`
+			}
+			if r.Body != nil {
+				_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+			}
+			rec, err := m.runJob(r.Context(), id, "manual", req.DryRun)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "record": rec})
+				return
+			}
+			writeJSON(w, http.StatusOK, rec)
+			return
+
+		case "snapshots":
+			if r.Method != http.MethodGet {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 GET"})
+				return
+			}
+			snaps, err := m.listResticSnapshots(r.Context(), id)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": snaps})
+			return
+
+		case "restore":
+			if r.Method != http.MethodPost {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+				return
+			}
+			if !managementOriginOK(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源执行恢复"})
+				return
+			}
+			var req struct {
+				SnapshotID string `json:"snapshotId"`
+				TargetDir  string `json:"targetDir"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "恢复参数格式无效"})
+				return
+			}
+			out, err := m.restoreResticSnapshot(r.Context(), id, req.SnapshotID, req.TargetDir)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "output": out})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "未知的数据备份接口"})
+}
+
+func (s *Server) handleDataBackupsDemo(w http.ResponseWriter, r *http.Request) {
+	sub := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/harbordesk/data-backups"), "/")
+	now := time.Now().UTC().Format(time.RFC3339)
+	switch {
+	case sub == "status":
+		writeJSON(w, http.StatusOK, DataBackupStatus{
+			ResticReady:   true,
+			ResticVersion: "restic 0.17.3 (demo)",
+			RcloneReady:   true,
+			RcloneVersion: "rclone v1.68.2 (demo)",
+			JobCount:      2,
+			EnabledCount:  2,
+			RunningJobIDs: []string{},
+		})
+	case sub == "jobs" || sub == "":
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items": []DataBackupJobView{
+					{
+						ID:                "demo-restic-1",
+						Name:              "重要文档与照片加密快照",
+						Kind:              "restic",
+						Enabled:           true,
+						SourcePaths:       []string{"/srv/storage/Documents", "/srv/storage/Photos"},
+						Target:            "/mnt/hd-demo/restic-repo",
+						Schedule:          "0 3 * * *",
+						NextRunAt:         "次日 03:00",
+						Excludes:          []string{".DS_Store", "@eaDir"},
+						HasPassword:       true,
+						ResticKeepDaily:   7,
+						ResticKeepWeekly:  4,
+						ResticKeepMonthly: 6,
+						NotifyOnFailure:   true,
+						CreatedAt:         now,
+						UpdatedAt:         now,
+						LastRunAt:         now,
+						LastStatus:        "ok",
+						LastSummary:       "已完成 2 个目录的加密版本快照",
+						LastDurationMs:    4200,
+					},
+					{
+						ID:              "demo-rclone-1",
+						Name:            "对象存储异地同步",
+						Kind:            "rclone",
+						Enabled:         true,
+						SourcePaths:     []string{"/srv/storage/Backups"},
+						Target:          "s3:homelab-offsite/backups",
+						Schedule:        "weekly",
+						NextRunAt:       "每 7 天",
+						Excludes:        []string{"*.tmp"},
+						RcloneMode:      "copy",
+						HasRcloneConfig: true,
+						NotifyOnFailure: true,
+						CreatedAt:       now,
+						UpdatedAt:       now,
+						LastRunAt:       now,
+						LastStatus:      "ok",
+						LastSummary:     "已通过 rclone copy 同步 1 个目录",
+						LastDurationMs:  9800,
+					},
+				},
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "demo": true})
+	case sub == "history":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": []DataBackupRunRecord{
+				{
+					ID:         "demo-run-1",
+					JobID:      "demo-restic-1",
+					JobName:    "重要文档与照片加密快照",
+					Kind:       "restic",
+					Trigger:    "schedule",
+					StartedAt:  now,
+					FinishedAt: now,
+					DurationMs: 4200,
+					Status:     "ok",
+					Summary:    "已完成 2 个目录的加密版本快照",
+					Target:     "/mnt/hd-demo/restic-repo",
+				},
+			},
+		})
+	case strings.HasSuffix(sub, "/snapshots"):
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": []ResticSnapshot{
+				{
+					ID:       "a1b2c3d4e5f60001",
+					ShortID:  "a1b2c3d4",
+					Time:     now,
+					Hostname: "harbordesk-demo",
+					Paths:    []string{"/srv/storage/Documents", "/srv/storage/Photos"},
+					Tags:     []string{"harbordesk"},
+				},
+			},
+		})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "demo": true, "summary": "演示模式已模拟执行"})
+	}
+}

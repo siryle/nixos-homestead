@@ -356,14 +356,22 @@ func (s *Service) writeAndApplySMBConfig(ctx context.Context, cfg SMBConfig) (SM
 		}
 	}
 	// Backup existing managed config if present.
-	if prev, err := os.ReadFile(s.managedSMBPath()); err == nil {
+	prev, prevErr := os.ReadFile(s.managedSMBPath())
+	hadPrev := prevErr == nil
+	if hadPrev {
 		_ = atomicWriteFile(s.managedSMBBakPath(), prev, 0o640)
 	}
 	if err := atomicWriteFile(s.managedSMBPath(), []byte(rendered), 0o644); err != nil {
 		return SMBStatus{}, fmt.Errorf("写入托管 smb.conf 失败: %w", err)
 	}
 	if _, err := s.smbReload(ctx); err != nil {
-		return SMBStatus{}, fmt.Errorf("SMB 配置已写入，但重载服务失败: %w", err)
+		if hadPrev {
+			_ = atomicWriteFile(s.managedSMBPath(), prev, 0o644)
+			_, _ = s.smbReload(ctx)
+			return SMBStatus{}, fmt.Errorf("重载 SMB 服务失败，已回滚至上一份配置: %w", err)
+		}
+		_ = os.Remove(s.managedSMBPath())
+		return SMBStatus{}, fmt.Errorf("重载 SMB 服务失败，已移除未生效的配置: %w", err)
 	}
 	return s.smbStatus(ctx)
 }

@@ -73,6 +73,21 @@ let
     hardware = [
       "lecooEcHwmon"
     ];
+    dataBackup = [
+      "enable"
+    ];
+    ups = [
+      "enable"
+      "installClient"
+      "mode"
+      "upsName"
+      "driver"
+      "port"
+      "host"
+      "description"
+      "username"
+      "passwordFile"
+    ];
     maintenance = {
       gc = [
         "enable"
@@ -424,6 +439,76 @@ in
       };
     };
 
+    dataBackup = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Install restic and rclone for HarborDesk encrypted data backups, cloud sync, and USB one-click backups.";
+      };
+    };
+
+    ups = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Enable declarative NUT (Network UPS Tools) daemon and automatic power-loss shutdown.";
+      };
+
+      installClient = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Install NUT client utilities (upsc) so HarborDesk can monitor local or remote NUT UPS servers.";
+      };
+
+      mode = mkOption {
+        type = types.enum [ "standalone" "netclient" ];
+        default = "standalone";
+        description = "NUT operation mode: standalone (USB/serial UPS attached locally) or netclient (remote NUT server).";
+      };
+
+      upsName = mkOption {
+        type = types.strMatching "^[A-Za-z0-9._-]+$";
+        default = "ups";
+        description = "NUT UPS device identifier.";
+      };
+
+      driver = mkOption {
+        type = types.str;
+        default = "usbhid-ups";
+        description = "NUT driver name when mode = \"standalone\" (e.g., usbhid-ups, nutdrv_qx, blazer_usb).";
+      };
+
+      port = mkOption {
+        type = types.str;
+        default = "auto";
+        description = "NUT UPS port when mode = \"standalone\" (usually \"auto\" for USB).";
+      };
+
+      host = mkOption {
+        type = types.str;
+        default = "";
+        description = "Remote NUT server host[:port] when mode = \"netclient\".";
+      };
+
+      description = mkOption {
+        type = types.str;
+        default = "Homestead UPS";
+        description = "Human-readable UPS description for NUT.";
+      };
+
+      username = mkOption {
+        type = types.str;
+        default = "upsmon";
+        description = "NUT upsmon username.";
+      };
+
+      passwordFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Path to a runtime file containing the NUT upsmon password (required when ups.enable = true).";
+      };
+    };
+
     maintenance = {
       gc = {
         enable = mkOption {
@@ -546,10 +631,14 @@ in
             "smartd.service"
             "homelab-storage-ready.service"
             "homelab-data-ssd-ready.service"
+            "homelab-docker-host-fw.service"
+            "homelab-docker-published-fw.service"
+            "homelab-smb-recycle-cleanup.service"
             "nix-gc.service"
             "nix-optimise.service"
             "fstrim.service"
             "harbordesk-storage-mount.service"
+            "harbordesk-syshelper.service"
             "harbordesk.service"
           ];
           description = "Systemd unit names to attach harbordesk-unit-alert@%n.service to via unitConfig.OnFailure (built-in conditional guards apply to the standard Homestead services so disabled units are never created as stubs).";
@@ -667,6 +756,23 @@ in
 
       hardware = {
         lecooEcHwmon = mapHost [ "hardware" "lecooEcHwmon" ];
+      };
+
+      dataBackup = {
+        enable = mapHost [ "dataBackup" "enable" ];
+      };
+
+      ups = {
+        enable = mapHost [ "ups" "enable" ];
+        installClient = mapHost [ "ups" "installClient" ];
+        mode = mapHost [ "ups" "mode" ];
+        upsName = mapHost [ "ups" "upsName" ];
+        driver = mapHost [ "ups" "driver" ];
+        port = mapHost [ "ups" "port" ];
+        host = mapHost [ "ups" "host" ];
+        description = mapHost [ "ups" "description" ];
+        username = mapHost [ "ups" "username" ];
+        passwordFile = mapHost [ "ups" "passwordFile" ];
       };
 
       maintenance = {

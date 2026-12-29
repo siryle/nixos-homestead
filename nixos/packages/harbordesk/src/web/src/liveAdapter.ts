@@ -111,24 +111,31 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
   const warnings: string[] = [];
   const isAdmin = user.role === 'admin';
 
-  // 1. FileShelf (available to all authenticated users)
+  // Fetch FileShelf & StackPier endpoints in parallel to cut initial/refresh latency.
   let mounts: DemoMount[] = [];
   let files: DemoFile[] = [];
   let shares: DemoShare[] = [];
   let trash: DemoTrashItem[] = [];
 
-  try {
-    const res = await apiReq<{ mounts: Array<Record<string, unknown>> }>(
-      '/api/mounts',
-    );
-    const adminMounts = isAdmin
-      ? await apiReq<{ mounts: Array<Record<string, unknown>> }>(
-          '/api/admin/mounts',
-        )
-      : { mounts: [] };
-    const rawMounts = (res.mounts ?? []).map((m) => ({
+  const [mountsRes, adminMountsRes, sharesRes, trashRes, spRes] =
+    await Promise.allSettled([
+      apiReq<{ mounts: Array<Record<string, unknown>> }>('/api/mounts'),
+      isAdmin
+        ? apiReq<{ mounts: Array<Record<string, unknown>> }>('/api/admin/mounts')
+        : Promise.resolve({ mounts: [] as Array<Record<string, unknown>> }),
+      apiReq<{ shares: Array<Record<string, unknown>> }>('/api/shares'),
+      apiReq<{ items: Array<Record<string, unknown>> }>('/api/trash'),
+      isAdmin
+        ? apiReq<Record<string, unknown>>('/api/docker/state')
+        : Promise.resolve(null),
+    ]);
+
+  if (mountsRes.status === 'fulfilled') {
+    const adminList =
+      adminMountsRes.status === 'fulfilled' ? adminMountsRes.value.mounts ?? [] : [];
+    const rawMounts = (mountsRes.value.mounts ?? []).map((m) => ({
       ...m,
-      ...adminMounts.mounts.find((a) => a.id === m.id),
+      ...adminList.find((a) => a.id === m.id),
     }));
     mounts = rawMounts.map((m) => {
       const id = String(m.id ?? '');
@@ -177,15 +184,13 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
             : String(meta.accountName ?? meta.host ?? ''),
       };
     });
-  } catch (e) {
-    warnings.push(`文件空间：${e instanceof Error ? e.message : String(e)}`);
+  } else {
+    const err = mountsRes.reason;
+    warnings.push(`文件空间：${err instanceof Error ? err.message : String(err)}`);
   }
 
-  try {
-    const res = await apiReq<{ shares: Array<Record<string, unknown>> }>(
-      '/api/shares',
-    );
-    shares = (res.shares ?? []).map((s) => {
+  if (sharesRes.status === 'fulfilled') {
+    shares = (sharesRes.value.shares ?? []).map((s) => {
       const token = String(s.token ?? '');
       return {
         id: String(s.id ?? ''),
@@ -197,15 +202,12 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
         url: resolveShareURL({ token, url: typeof s.url === 'string' ? s.url : undefined }),
       };
     });
-  } catch (e) {
-    console.warn('Failed to load shares:', e);
+  } else {
+    console.warn('Failed to load shares:', sharesRes.reason);
   }
 
-  try {
-    const res = await apiReq<{ items: Array<Record<string, unknown>> }>(
-      '/api/trash',
-    );
-    trash = (res.items ?? []).map((t) => ({
+  if (trashRes.status === 'fulfilled') {
+    trash = (trashRes.value.items ?? []).map((t) => ({
       id: String(t.id ?? ''),
       name: String(t.name ?? t.origPath ?? ''),
       mount: String(t.mountName || t.mountId || ''),
@@ -213,8 +215,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
       size: formatBytes(Number(t.size ?? 0), { zero: '—' }),
       deleted: formatTime(t.deletedAt),
     }));
-  } catch (e) {
-    console.warn('Failed to load trash:', e);
+  } else {
+    console.warn('Failed to load trash:', trashRes.reason);
   }
 
   // 2. StackPier (admin only)
@@ -230,7 +232,8 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
 
   if (isAdmin) {
     try {
-      const sp = await apiReq<Record<string, unknown>>('/api/docker/state');
+      if (spRes.status === 'rejected') throw spRes.reason;
+      const sp = spRes.value as Record<string, unknown>;
       workspace = {
         hostIp: String(sp.hostIp ?? ''),
         info: {

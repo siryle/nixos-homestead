@@ -119,6 +119,12 @@ func buildMountFilter(mountID int64, allowedMounts []int64) (clause string, args
 // not present in allowedMounts). When allowedMounts is nil, access is treated
 // as unrestricted (admin).
 func (idx *Indexer) AnalyzeStorage(ctx context.Context, mountID int64, allowedMounts []int64) (*StorageAnalysis, error) {
+	return idx.AnalyzeStorageWithFilter(ctx, mountID, allowedMounts, nil)
+}
+
+// AnalyzeStorageWithFilter runs AnalyzeStorage while enforcing an optional per-entry
+// visibility predicate (used for non-admin subtree permission rules).
+func (idx *Indexer) AnalyzeStorageWithFilter(ctx context.Context, mountID int64, allowedMounts []int64, visible func(mountID int64, relPath string) bool) (*StorageAnalysis, error) {
 	res := emptyStorageAnalysis(mountID)
 	if idx == nil || idx.searchDB == nil || idx.searchDB.Reader() == nil {
 		return res, nil
@@ -132,7 +138,9 @@ func (idx *Indexer) AnalyzeStorage(ctx context.Context, mountID int64, allowedMo
 	reader := idx.searchDB.Reader()
 
 	// 1. Single streaming pass for totals, category stats, and top-level / 2nd-level dir sums.
-	scanSQL := "SELECT mount_id, rel_path, kind, size, is_dir FROM file_entries"
+	// When visible != nil, also compute largest files & duplicate candidates in the same pass
+	// so denied subtrees never leak via secondary SQL queries.
+	scanSQL := "SELECT mount_id, rel_path, name, kind, size, mtime, is_dir FROM file_entries"
 	if filterClause != "" {
 		scanSQL += " WHERE " + filterClause
 	}
@@ -147,14 +155,24 @@ func (idx *Indexer) AnalyzeStorage(ctx context.Context, mountID int64, allowedMo
 	}
 	kindTotals := make(map[string]*StorageKindStat)
 	dirTotals := make(map[dirKey]*StorageDirStat)
+	var filteredLargest []StorageFileStat
+	var filteredDupCounts map[int64]int64
+	var filteredDupSamples map[int64][]StorageDupFile
+	if visible != nil {
+		filteredDupCounts = make(map[int64]int64)
+		filteredDupSamples = make(map[int64][]StorageDupFile)
+	}
 
 	for rows.Next() {
-		var rowMountID, size int64
-		var relPath, kind string
+		var rowMountID, size, mtime int64
+		var relPath, name, kind string
 		var isDir int
-		if err := rows.Scan(&rowMountID, &relPath, &kind, &size, &isDir); err != nil {
+		if err := rows.Scan(&rowMountID, &relPath, &name, &kind, &size, &mtime, &isDir); err != nil {
 			_ = rows.Close()
 			return nil, err
+		}
+		if visible != nil && !visible(rowMountID, relPath) {
+			continue
 		}
 		if isDir == 1 {
 			res.IndexedDirs++
@@ -207,6 +225,27 @@ func (idx *Indexer) AnalyzeStorage(ctx context.Context, mountID int64, allowedMo
 				}
 			}
 		}
+
+		if visible != nil {
+			filteredLargest = append(filteredLargest, StorageFileStat{
+				MountID: rowMountID,
+				RelPath: relPath,
+				Name:    name,
+				Kind:    kind,
+				Size:    size,
+				Mtime:   mtime,
+			})
+			if size >= storageDupMinBytes {
+				filteredDupCounts[size]++
+				if len(filteredDupSamples[size]) < storageDupSampleMax {
+					filteredDupSamples[size] = append(filteredDupSamples[size], StorageDupFile{
+						MountID: rowMountID,
+						RelPath: relPath,
+						Name:    name,
+					})
+				}
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -244,6 +283,54 @@ func (idx *Indexer) AnalyzeStorage(ctx context.Context, mountID int64, allowedMo
 	})
 	if len(res.TopDirs) > storageTopDirsLimit {
 		res.TopDirs = res.TopDirs[:storageTopDirsLimit]
+	}
+
+	if visible != nil {
+		sort.Slice(filteredLargest, func(i, j int) bool {
+			if filteredLargest[i].Size != filteredLargest[j].Size {
+				return filteredLargest[i].Size > filteredLargest[j].Size
+			}
+			if filteredLargest[i].Mtime != filteredLargest[j].Mtime {
+				return filteredLargest[i].Mtime > filteredLargest[j].Mtime
+			}
+			if filteredLargest[i].MountID != filteredLargest[j].MountID {
+				return filteredLargest[i].MountID < filteredLargest[j].MountID
+			}
+			return filteredLargest[i].RelPath < filteredLargest[j].RelPath
+		})
+		if len(filteredLargest) > storageLargestLimit {
+			filteredLargest = filteredLargest[:storageLargestLimit]
+		}
+		res.LargestFiles = filteredLargest
+
+		for sz, cnt := range filteredDupCounts {
+			if cnt <= 1 {
+				continue
+			}
+			files := filteredDupSamples[sz]
+			sort.Slice(files, func(i, j int) bool {
+				if files[i].MountID != files[j].MountID {
+					return files[i].MountID < files[j].MountID
+				}
+				return files[i].RelPath < files[j].RelPath
+			})
+			res.DuplicateCandidates = append(res.DuplicateCandidates, StorageDupGroup{
+				Size:             sz,
+				Count:            cnt,
+				ReclaimableBytes: sz * (cnt - 1),
+				Files:            files,
+			})
+		}
+		sort.Slice(res.DuplicateCandidates, func(i, j int) bool {
+			if res.DuplicateCandidates[i].ReclaimableBytes != res.DuplicateCandidates[j].ReclaimableBytes {
+				return res.DuplicateCandidates[i].ReclaimableBytes > res.DuplicateCandidates[j].ReclaimableBytes
+			}
+			return res.DuplicateCandidates[i].Size > res.DuplicateCandidates[j].Size
+		})
+		if len(res.DuplicateCandidates) > storageDupGroupLimit {
+			res.DuplicateCandidates = res.DuplicateCandidates[:storageDupGroupLimit]
+		}
+		return res, nil
 	}
 
 	// 2. Top 50 largest files.

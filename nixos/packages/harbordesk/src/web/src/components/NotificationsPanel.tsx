@@ -28,6 +28,7 @@ export interface NotificationEvents {
   imageUpdate: boolean;
   shareExpiry: boolean;
   nixosUpgrade: boolean;
+  ups: boolean;
 }
 
 export interface NotificationWebhookConfig {
@@ -165,6 +166,7 @@ const DEFAULT_SETTINGS: NotificationSettings = {
     imageUpdate: true,
     shareExpiry: false,
     nixosUpgrade: true,
+    ups: true,
   },
   webhook: { enabled: false, url: '', hasSecret: false },
   wecom: {
@@ -197,8 +199,9 @@ const EVENT_ITEMS: readonly (readonly [keyof NotificationEvents, string])[] = [
   ['container', '容器崩溃/不健康'],
   ['backup', '备份失败'],
   ['imageUpdate', '镜像更新失败'],
-  ['shareExpiry','外链分享即将到期（24 小时内）'],
+  ['shareExpiry', '外链分享即将到期（24 小时内）'],
   ['nixosUpgrade', 'NixOS 升级/回滚完成'],
+  ['ups', 'UPS 断电与电量告警'],
 ];
 
 const compactFilterBaseClass =
@@ -214,7 +217,14 @@ const EVENT_SHORT_LABELS: Record<keyof NotificationEvents, string> = {
   imageUpdate: '镜像更新',
   shareExpiry: '分享到期',
   nixosUpgrade: 'NixOS 升级',
+  ups: 'UPS 告警',
 };
+
+function formatEventLabel(event: string): string {
+  if (event === 'test') return '测试通知';
+  if (event === 'nixos') return EVENT_SHORT_LABELS.nixosUpgrade;
+  return (EVENT_SHORT_LABELS as Record<string, string>)[event] ?? event;
+}
 
 function normalizeWecomMsgType(raw?: string): NotificationWecomConfig['msgType'] {
   return raw === 'markdown' ? 'markdown' : 'text';
@@ -391,7 +401,6 @@ function SecretField({
         value={value}
         onChange={(e) => {
           onChange(e.target.value);
-          if (e.target.value && clearChecked) onToggleClear(false);
         }}
         placeholder={hasSaved ? '已保存（留空保持不变）' : placeholder}
         className={`${fieldClass} h-9 font-mono-num disabled:opacity-55`}
@@ -414,14 +423,15 @@ export function NotificationsPanel({
   const [secrets, setSecrets] = useState<SecretDrafts>(EMPTY_SECRETS);
   const [history, setHistory] = useState<NotificationHistoryRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [historyError, setHistoryError] = useState('');
   const [saving, setSaving] = useState(false);
   const [testingChannel, setTestingChannel] = useState<NotificationChannelId | 'all' | null>(null);
   const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [openChannels, setOpenChannels] = useState<Record<NotificationChannelId, boolean>>({
-    webhook: true,
-    wecom: true,
+    webhook: false,
+    wecom: false,
     telegram: false,
     smtp: false,
   });
@@ -434,7 +444,6 @@ export function NotificationsPanel({
   const [clearingHistory, setClearingHistory] = useState(false);
 
   const dirtyRef = useRef(false);
-  const hasInitializedOpenRef = useRef(false);
   const filterMountedRef = useRef(false);
   const [dirty, setDirty] = useState(false);
 
@@ -503,6 +512,8 @@ export function NotificationsPanel({
     async (opts?: { force?: boolean; signal?: AbortSignal }) => {
       if (opts?.force) {
         setLoading(true);
+      } else {
+        setRefreshing(true);
       }
       try {
         const raw = await request<NotificationSettings>(
@@ -516,22 +527,6 @@ export function NotificationsPanel({
             setSecrets(EMPTY_SECRETS);
             dirtyRef.current = false;
             setDirty(false);
-            if (!hasInitializedOpenRef.current) {
-              hasInitializedOpenRef.current = true;
-              const anyEnabled =
-                normalized.webhook.enabled ||
-                normalized.wecom.enabled ||
-                normalized.telegram.enabled ||
-                normalized.smtp.enabled;
-              if (anyEnabled) {
-                setOpenChannels({
-                  webhook: normalized.webhook.enabled,
-                  wecom: normalized.wecom.enabled,
-                  telegram: normalized.telegram.enabled,
-                  smtp: normalized.smtp.enabled,
-                });
-              }
-            }
           }
           setLoadError('');
         }
@@ -542,6 +537,7 @@ export function NotificationsPanel({
       } finally {
         if (!opts?.signal?.aborted) {
           setLoading(false);
+          setRefreshing(false);
         }
       }
       await loadHistoryRef.current(opts?.signal);
@@ -603,10 +599,10 @@ export function NotificationsPanel({
     try {
       const payload = {
         enabled: draft.enabled,
-        cooldownMinutes: Math.max(0, Math.round(Number(draft.cooldownMinutes) || 0)),
-        tempThresholdC: Math.max(20, Math.round(Number(draft.tempThresholdC) || 55)),
+        cooldownMinutes: Math.min(10080, Math.max(0, Math.round(Number(draft.cooldownMinutes) || 0))),
+        tempThresholdC: Math.min(95, Math.max(30, Math.round(Number(draft.tempThresholdC) || 55))),
         diskFreePctThreshold: Math.min(
-          95,
+          50,
           Math.max(1, Math.round(Number(draft.diskFreePctThreshold) || 10)),
         ),
         events: { ...draft.events },
@@ -615,8 +611,8 @@ export function NotificationsPanel({
           url: draft.webhook.url.trim(),
           ...(secrets.clearWebhookSecret
             ? { clearSecret: true }
-            : secrets.webhookSecret
-              ? { secret: secrets.webhookSecret }
+            : secrets.webhookSecret.trim()
+              ? { secret: secrets.webhookSecret.trim() }
               : {}),
         },
         wecom: {
@@ -637,8 +633,8 @@ export function NotificationsPanel({
           chatId: draft.telegram.chatId.trim(),
           ...(secrets.clearTelegramBotToken
             ? { clearBotToken: true }
-            : secrets.telegramBotToken
-              ? { botToken: secrets.telegramBotToken }
+            : secrets.telegramBotToken.trim()
+              ? { botToken: secrets.telegramBotToken.trim() }
               : {}),
         },
         smtp: {
@@ -681,6 +677,7 @@ export function NotificationsPanel({
 
   async function handleTest(channel?: NotificationChannelId) {
     if (busy) return;
+    const hadUnsaved = dirtyRef.current;
     setTestingChannel(channel ?? 'all');
     setTestBanner(null);
     try {
@@ -703,13 +700,19 @@ export function NotificationsPanel({
       const failed =
         res?.ok === false ||
         (Array.isArray(res?.results) && res.results.some((r) => !r.ok));
-      setTestBanner({ ok: !failed, text: detail });
-      onToast(detail);
+      const fullText = hadUnsaved
+        ? `${detail}（提示：测试使用已保存的配置，请先点击「保存设置」使新改动生效）`
+        : detail;
+      setTestBanner({ ok: !failed, text: fullText });
+      onToast(fullText);
       await loadHistory();
     } catch (e) {
       const msg = (e as Error).message;
-      setTestBanner({ ok: false, text: `测试发送失败：${msg}` });
-      onToast(`测试发送失败：${msg}`);
+      const fullText = hadUnsaved
+        ? `测试发送失败：${msg}（当前有未保存修改，请先保存后再测试）`
+        : `测试发送失败：${msg}`;
+      setTestBanner({ ok: false, text: fullText });
+      onToast(fullText);
     } finally {
       setTestingChannel(null);
     }
@@ -717,18 +720,30 @@ export function NotificationsPanel({
 
   const updateWebhook = (patch: Partial<NotificationWebhookConfig>) => {
     markDirty();
+    if (patch.enabled === true) {
+      setOpenChannels((prev) => ({ ...prev, webhook: true }));
+    }
     setDraft((prev) => ({ ...prev, webhook: { ...prev.webhook, ...patch } }));
   };
   const updateWecom = (patch: Partial<NotificationWecomConfig>) => {
     markDirty();
+    if (patch.enabled === true) {
+      setOpenChannels((prev) => ({ ...prev, wecom: true }));
+    }
     setDraft((prev) => ({ ...prev, wecom: { ...prev.wecom, ...patch } }));
   };
   const updateTelegram = (patch: Partial<NotificationTelegramConfig>) => {
     markDirty();
+    if (patch.enabled === true) {
+      setOpenChannels((prev) => ({ ...prev, telegram: true }));
+    }
     setDraft((prev) => ({ ...prev, telegram: { ...prev.telegram, ...patch } }));
   };
   const updateSmtp = (patch: Partial<NotificationSmtpConfig>) => {
     markDirty();
+    if (patch.enabled === true) {
+      setOpenChannels((prev) => ({ ...prev, smtp: true }));
+    }
     setDraft((prev) => ({ ...prev, smtp: { ...prev.smtp, ...patch } }));
   };
 
@@ -778,11 +793,18 @@ export function NotificationsPanel({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={busy || loading}
-              onClick={() => void loadAll({ force: false })}
+              disabled={busy || loading || refreshing}
+              onClick={() => {
+                if (dirtyRef.current) {
+                  onToast('当前有未保存修改，已仅刷新告警记录（保存后可同步最新配置）');
+                  void loadHistory();
+                  return;
+                }
+                void loadAll({ force: false });
+              }}
               className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} /> 刷新
             </button>
             <button
               type="button"
@@ -831,7 +853,7 @@ export function NotificationsPanel({
               <input
                 type="number"
                 min={0}
-                max={1440}
+                max={10080}
                 disabled={busy}
                 aria-label="告警冷却时间"
                 value={draft.cooldownMinutes}
@@ -846,8 +868,8 @@ export function NotificationsPanel({
               <span className="font-medium text-[var(--fg-2)]">磁盘温度阈值（°C）</span>
               <input
                 type="number"
-                min={20}
-                max={100}
+                min={30}
+                max={95}
                 disabled={busy}
                 aria-label="磁盘温度阈值"
                 value={draft.tempThresholdC}
@@ -863,7 +885,7 @@ export function NotificationsPanel({
               <input
                 type="number"
                 min={1}
-                max={95}
+                max={50}
                 disabled={busy}
                 aria-label="磁盘剩余空间阈值"
                 value={draft.diskFreePctThreshold}
@@ -1055,7 +1077,7 @@ export function NotificationsPanel({
                   <span className="font-medium text-[var(--fg-2)]">AgentID（应用 ID）</span>
                   <input
                     type="number"
-                    min={0}
+                    min={1}
                     aria-label="企业微信 AgentID"
                     disabled={busy}
                     value={draft.wecom.agentId || ''}
@@ -1499,7 +1521,7 @@ export function NotificationsPanel({
                     row.ok === false && isNotificationChannelId(row.channel);
                   return (
                     <tr key={row.key}>
-                      <td className="px-4 py-2 font-mono-num whitespace-nowrap">{row.event}</td>
+                      <td className="px-4 py-2 whitespace-nowrap">{formatEventLabel(row.event)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{severityBadge(row.severity)}</td>
                       <td className="px-3 py-2 max-w-[220px] truncate" title={row.title}>
                         {row.title}

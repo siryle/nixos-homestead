@@ -226,7 +226,7 @@ if [[ -n "$RECOVER" ]]; then
     select(.format=="harbordesk/workspace-v1" and .dataDir=="/srv/storage/system/harbordesk" and .stacksDir=="/srv/storage/stacks") |
     .recovery | select(.version==1 and .storage.mountPoint=="/srv/storage" and
     (.storage.uuid|test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) and
-    (.storage.fsType=="xfs" or .storage.fsType=="ext4") and
+    (.storage.fsType=="xfs" or .storage.fsType=="ext4" or .storage.fsType=="btrfs") and
     (.hostName|test("^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")) and
     (.admin.uid>=1000 and .admin.gid>=1000) and
     (.shares|type=="object" and length>0 and all(to_entries[];
@@ -243,11 +243,13 @@ if [[ -n "$RECOVER" ]]; then
   RECOVERY_HOST="$(profile .hostName)"
   RECOVERY_SHARES="$(profile '.shares|to_entries[]|(.key|@json)+" = "+(.value|@json)+";"')"
   if [[ -z "$NET_MODE" ]]; then
-    NET_MODE="$(profile .network.mode)"
-    STATIC_IP="$(profile .network.address)"
-    NETMASK_INPUT="$(profile .network.prefixLength)"
-    STATIC_GATEWAY="$(profile .network.gateway)"
-    DNS_INPUT="$(profile '.network.dns|join(",")')"
+    NET_MODE="$(profile '.network.mode // ""')"
+    if [[ "$NET_MODE" == "static" ]]; then
+      STATIC_IP="$(profile '.network.address // ""')"
+      NETMASK_INPUT="$(profile '.network.prefixLength // ""')"
+      STATIC_GATEWAY="$(profile '.network.gateway // ""')"
+      DNS_INPUT="$(profile '(.network.dns // []) | join(",")')"
+    fi
   fi
   log "Recovery profile: $RECOVERY_HOST, primary disk $PROTECTED_DATA_UUID. The old system SSD and its Docker volumes must be kept separately."
   if [[ "$(profile .inventoryComplete)" != true ]]; then log "Warning: Docker inventory missing or incomplete"; fi
@@ -753,7 +755,7 @@ fi
 echo "  Samba shares:                $RECOVERY_SHARES (valid user: ${ADMIN_USER}, $LAN_IFACE)"
 echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
 echo "  HarborDesk Web UI firewall:  TCP ${WEB_PORT} (open on $LAN_IFACE)"
-echo "  HarborDesk FFmpeg & mount:   enabled, default mounts data/media/public under /srv/storage"
+echo "  HarborDesk FFmpeg & mount:   enabled, default mount storage:/srv/storage:rw"
 echo
 
 if ((DRY_RUN)); then

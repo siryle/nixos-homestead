@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"harbordesk/internal/syshelper"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -16,14 +18,39 @@ func (s *Server) sleepingMounts(ctx context.Context) []string {
 	if s.hostMgr().helper.Call(ctx, "disks.overview", "index", nil, &ov) != nil {
 		return nil
 	}
+	seen := map[string]bool{}
 	var paths []string
+	addPath := func(mp string) {
+		mp = path.Clean(strings.TrimSpace(mp))
+		if mp == "" || mp == "." || mp == "/" || seen[mp] {
+			return
+		}
+		seen[mp] = true
+		paths = append(paths, mp)
+	}
 	for _, d := range ov.Disks {
 		// Give a configured drive an idle window longer than the 10-minute index interval.
 		// Never trigger a scan of a drive already in standby.
 		if d.Standby || (d.SleepMinutes != nil && *d.SleepMinutes > 0 && (time.Now().Hour()%4 != 0 || time.Now().Minute() >= 10)) {
 			for _, p := range d.Partitions {
 				if p.MountPoint != "" {
-					paths = append(paths, p.MountPoint)
+					addPath(p.MountPoint)
+				}
+			}
+		}
+	}
+	// Also skip MergerFS pools whose branches overlap any sleeping/standby disk mount,
+	// so scanning the union mount does not wake underlying HDDs.
+	for _, pool := range ov.MergerFSPools {
+		if pool.MountPoint == "" {
+			continue
+		}
+		for _, br := range pool.Branches {
+			cleanBr := path.Clean(strings.TrimSpace(br))
+			for _, sp := range paths {
+				if cleanBr == sp || strings.HasPrefix(cleanBr, sp+"/") || strings.HasPrefix(sp, cleanBr+"/") {
+					addPath(pool.MountPoint)
+					break
 				}
 			}
 		}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpCircle, Ban, BellRing,
   Check,
   HardDrive,
@@ -17,6 +17,7 @@ import { ArrowUpCircle, Ban, BellRing,
   Sun,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   WALLPAPER_PRESETS,
@@ -46,10 +47,21 @@ import { ScheduleField } from './ScheduleField';
 import { UsersPanel } from './UsersPanel';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
-import { SystemUpdateView } from './SystemUpdateView';
-import { NotificationsPanel } from './NotificationsPanel';
 
-type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'notifications' | 'updates';
+const NotificationsPanel = lazy(() =>
+  import('./NotificationsPanel').then((m) => ({ default: m.NotificationsPanel })),
+);
+const SystemUpdateView = lazy(() =>
+  import('./SystemUpdateView').then((m) => ({ default: m.SystemUpdateView })),
+);
+const DataBackupPanel = lazy(() =>
+  import('./DataBackupPanel').then((m) => ({ default: m.DataBackupPanel })),
+);
+const UpsPanel = lazy(() =>
+  import('./UpsPanel').then((m) => ({ default: m.UpsPanel })),
+);
+
+type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'notifications' | 'ups' | 'updates';
 
 interface SettingsViewProps {
   live?: boolean;
@@ -160,6 +172,7 @@ export function SettingsView({
       (initialTab === 'resources' && isAdmin) ||
       (initialTab === 'system' && live) ||
       (initialTab === 'notifications' && isAdmin) ||
+      (initialTab === 'ups' && isAdmin) ||
       (initialTab === 'updates' && isAdmin)
     ) {
       setTab(initialTab);
@@ -233,6 +246,9 @@ export function SettingsView({
       : []),
     ...(isAdmin
       ? ([['notifications', '通知与告警', BellRing]] as const)
+      : []),
+    ...(isAdmin
+      ? ([['ups', '电源与 UPS', Zap]] as const)
       : []),
     ...(isAdmin
       ? ([['updates', '系统更新', ArrowUpCircle]] as const)
@@ -890,6 +906,9 @@ export function SettingsView({
               {isAdmin && (
                 <>
                   <WorkspaceBackupsPanel />
+                  <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载用户数据备份模块…</div>}>
+                    <DataBackupPanel onToast={onToast} />
+                  </Suspense>
                   <section className="rounded-[14px] hd-card p-5 space-y-4">
                     <h2 className="text-sm font-semibold">应用栈配置定时备份</h2>
                     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -911,12 +930,23 @@ export function SettingsView({
 
           {/* Tab 4: Alert Notifications */}
           {tab === 'notifications' && isAdmin && (
-            <NotificationsPanel onToast={onToast} />
+            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载通知设置…</div>}>
+              <NotificationsPanel onToast={onToast} />
+            </Suspense>
           )}
 
-          {/* Tab 5: NixOS Updates, Rollback, GC & Power */}
+          {/* Tab 5: UPS Power Protection */}
+          {tab === 'ups' && isAdmin && (
+            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载 UPS 断电保护…</div>}>
+              <UpsPanel onToast={onToast} />
+            </Suspense>
+          )}
+
+          {/* Tab 6: NixOS Updates, Rollback, GC & Power */}
           {tab === 'updates' && isAdmin && (
-            <SystemUpdateView onToast={onToast} />
+            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载系统更新…</div>}>
+              <SystemUpdateView onToast={onToast} />
+            </Suspense>
           )}
         </div>
       </div>

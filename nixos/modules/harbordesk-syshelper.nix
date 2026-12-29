@@ -298,38 +298,58 @@ let
         fi
       }
 
+      _HD_UPDATE_LOCK_BAK=""
+      _HD_UPDATE_LOCK_OWNER=""
+      _HD_UPDATE_LOCK_MODE=""
+
+      restore_update_lock() {
+        local lock_file="$FLAKE_ROOT/nixos/flake.lock"
+        if [ -n "$_HD_UPDATE_LOCK_BAK" ] && [ -f "$_HD_UPDATE_LOCK_BAK" ]; then
+          cp -p "$_HD_UPDATE_LOCK_BAK" "$lock_file" 2>/dev/null || true
+          [ -n "$_HD_UPDATE_LOCK_OWNER" ] && chown "$_HD_UPDATE_LOCK_OWNER" "$lock_file" 2>/dev/null || true
+          [ -n "$_HD_UPDATE_LOCK_MODE" ] && chmod "$_HD_UPDATE_LOCK_MODE" "$lock_file" 2>/dev/null || true
+          rm -f "$_HD_UPDATE_LOCK_BAK"
+          _HD_UPDATE_LOCK_BAK=""
+        fi
+      }
+
+      clear_update_lock_backup() {
+        if [ -n "$_HD_UPDATE_LOCK_BAK" ]; then
+          rm -f "$_HD_UPDATE_LOCK_BAK"
+          _HD_UPDATE_LOCK_BAK=""
+        fi
+      }
+
       run_flake_update() {
+        local keep_backup="''${1:-0}"
         CURRENT_STAGE="update"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== nix flake update ($FLAKE_ROOT/nixos) ==="
         local lock_file="$FLAKE_ROOT/nixos/flake.lock"
-        local lock_bak=""
-        local lock_owner=""
-        local lock_mode=""
         local before_hash=""
         local after_hash=""
+        _HD_UPDATE_LOCK_BAK=""
+        _HD_UPDATE_LOCK_OWNER=""
+        _HD_UPDATE_LOCK_MODE=""
         if [ -f "$lock_file" ]; then
-          lock_owner="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
-          lock_mode="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
+          _HD_UPDATE_LOCK_OWNER="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
+          _HD_UPDATE_LOCK_MODE="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
           before_hash="$(sha256sum "$lock_file" | awk '{print $1}')"
-          lock_bak="$(mktemp)"
-          cp -p "$lock_file" "$lock_bak"
+          _HD_UPDATE_LOCK_BAK="$(mktemp)"
+          cp -p "$lock_file" "$_HD_UPDATE_LOCK_BAK"
         fi
         if ! nix --extra-experimental-features 'nix-command flakes' flake update --flake "path:$FLAKE_ROOT/nixos"; then
-          if [ -n "$lock_bak" ] && [ -f "$lock_bak" ]; then
-            cp -p "$lock_bak" "$lock_file"
-            [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
-            [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
-            rm -f "$lock_bak"
-          fi
+          restore_update_lock
           fail 1 "nix flake update 失败（已恢复原 flake.lock）"
         fi
         if [ -f "$lock_file" ]; then
-          [ -n "$lock_owner" ] && chown "$lock_owner" "$lock_file" 2>/dev/null || true
-          [ -n "$lock_mode" ] && chmod "$lock_mode" "$lock_file" 2>/dev/null || true
+          [ -n "$_HD_UPDATE_LOCK_OWNER" ] && chown "$_HD_UPDATE_LOCK_OWNER" "$lock_file" 2>/dev/null || true
+          [ -n "$_HD_UPDATE_LOCK_MODE" ] && chmod "$_HD_UPDATE_LOCK_MODE" "$lock_file" 2>/dev/null || true
           after_hash="$(sha256sum "$lock_file" | awk '{print $1}')"
         fi
-        [ -n "$lock_bak" ] && rm -f "$lock_bak"
+        if [ "$keep_backup" != "1" ]; then
+          clear_update_lock_backup
+        fi
         if [ -n "$before_hash" ] && [ "$before_hash" = "$after_hash" ] && [ -f "$FLAKE_ROOT/nixos/flake.nix" ]; then
           if grep -qE 'inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS/nixpkgs/[0-9a-fA-F]{40}"' "$FLAKE_ROOT/nixos/flake.nix"; then
             echo "[NOTE] nixos/flake.nix 已将 nixpkgs 固定到具体 commit SHA，flake.lock 未发生变化；如需升级系统或内核，请先在 Git 中更新 commit SHA。"
@@ -527,9 +547,12 @@ let
           run_switch
           ;;
         update_switch)
-          run_flake_update
+          trap restore_update_lock EXIT INT TERM
+          run_flake_update "1"
           run_build
           run_switch
+          trap - EXIT INT TERM
+          clear_update_lock_backup
           ;;
         switch)
           run_build

@@ -13,16 +13,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Syntax-check installer script
-        run: bash -n nixos/installer/homelab-install.sh
+      - name: Syntax-check shell scripts
+        run: |
+          bash -n nixos/installer/homelab-install.sh
+          bash -n scripts/deploy-from-vm.sh
+          bash -n nixos/tests/installer-target.sh
+          bash -n .githooks/pre-commit
 
-      - name: ShellCheck installer script
+      - name: ShellCheck scripts
         run: |
           if ! command -v shellcheck >/dev/null 2>&1; then
             echo "ERROR: shellcheck is required on the runner but was not found." >&2
             exit 1
           fi
-          shellcheck -S warning nixos/installer/homelab-install.sh
+          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh .githooks/pre-commit
 
       - name: Run Docker published firewall unit tests
         run: python3 nixos/tests/docker-published-firewall.py
@@ -43,6 +47,7 @@ jobs:
             exit 1
           fi
           npm ci
+          npm run typecheck
           npm test
           npm run build
 
@@ -76,6 +81,7 @@ jobs:
             echo "ERROR: go is required on the runner but was not found." >&2
             exit 1
           fi
+          go vet ./...
           go test -count=1 \
             ./internal/syshelper \
             ./internal/stackpier \
@@ -108,6 +114,8 @@ jobs:
           nix eval --no-write-lock-file --raw path:./nixos#nixosConfigurations.installer.config.system.build.isoImage.drvPath
           echo
           nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.storage.drvPath
+          echo
+          nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.media.drvPath
           echo
           nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.dockerPublishedFirewall.drvPath
           echo

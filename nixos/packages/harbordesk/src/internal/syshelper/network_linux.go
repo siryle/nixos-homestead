@@ -328,7 +328,7 @@ func (s *Service) wifiConnect(ctx context.Context, req WifiConnectRequest) (NetO
 	existingType := ""
 	existingSSID := ""
 	profileExists := false
-	if out, err := runTool(ctx, 5*time.Second, "nmcli", "-t", "-f", "connection.type,802-11-wireless.ssid", "con", "show", connName); err == nil {
+	if out, err := runTool(ctx, 5*time.Second, "nmcli", "-t", "-f", "connection.type,802-11-wireless.ssid", "con", "show", "id", connName); err == nil {
 		profileExists = true
 		kv := parseNmcliKV(string(out))
 		existingType = kv["connection.type"]
@@ -362,7 +362,7 @@ func (s *Service) wifiConnect(ctx context.Context, req WifiConnectRequest) (NetO
 	if err := pwFile.Close(); err != nil {
 		return NetOverview{}, err
 	}
-	if _, err := runTool(ctx, 30*time.Second, "nmcli", "con", "up", connName, "ifname", dev, "passwd-file", pwPath); err != nil {
+	if _, err := runTool(ctx, 30*time.Second, "nmcli", "con", "up", "id", connName, "ifname", dev, "passwd-file", pwPath); err != nil {
 		return NetOverview{}, err
 	}
 	return s.netOverview(ctx)
@@ -384,7 +384,7 @@ func (s *Service) netDeleteConnection(ctx context.Context, connName string) (Net
 			}
 		}
 	}
-	if _, err := runTool(ctx, 10*time.Second, "nmcli", "con", "delete", connName); err != nil {
+	if _, err := runTool(ctx, 10*time.Second, "nmcli", "con", "delete", "id", connName); err != nil {
 		return NetOverview{}, err
 	}
 	return s.netOverview(ctx)

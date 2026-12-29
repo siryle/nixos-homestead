@@ -194,37 +194,50 @@ func (s *Server) restartWorkbench(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.managementMu.Lock()
-	defer s.managementMu.Unlock()
 	if s.restarting || s.managementDoc == nil {
+		s.managementMu.Unlock()
 		writeJSON(w, 409, map[string]string{"error": "工作台正在重启或尚未就绪"})
 		return
 	}
-	if err := s.validateManagementPort(s.managementPort); err != nil {
+	targetPort := s.managementPort
+	if err := s.validateManagementPort(targetPort); err != nil {
+		s.managementMu.Unlock()
 		writeJSON(w, 409, map[string]string{"error": err.Error()})
 		return
 	}
+	s.restarting = true
+	s.managementMu.Unlock()
+
 	var listener net.Listener
-	if strconv.Itoa(s.managementPort) != s.cfg.Port {
+	if strconv.Itoa(targetPort) != s.cfg.Port {
 		started := time.Now()
 		var err error
-		listener, err = net.Listen("tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.managementPort)))
+		listener, err = net.Listen("tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(targetPort)))
 		if err != nil {
+			s.managementMu.Lock()
+			s.restarting = false
+			s.managementMu.Unlock()
 			writeJSON(w, 409, map[string]string{"error": fmt.Sprintf("端口已被占用或无法监听，原端口保持运行，可稍后重试：%v", err)})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
-		if err = waitManagementPort(ctx, s.managementPort, started); err != nil {
+		if err = waitManagementPort(ctx, targetPort, started); err != nil {
 			listener.Close()
 			err = fmt.Errorf("未确认防火墙已放行新端口：%w", err)
 			running, _ := strconv.Atoi(s.cfg.Port)
+			s.managementMu.Lock()
 			err = errors.Join(err, s.restoreRunningPort(running))
+			s.restarting = false
+			s.managementMu.Unlock()
 			writeJSON(w, 409, map[string]string{"error": fmt.Sprintf("新端口无法使用，已取消重启，当前工作台继续运行：%v", err)})
 			return
 		}
 	}
-	s.restarting = true
-	writeJSON(w, http.StatusAccepted, s.managementView())
+	s.managementMu.Lock()
+	view := s.managementView()
+	s.managementMu.Unlock()
+	writeJSON(w, http.StatusAccepted, view)
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}

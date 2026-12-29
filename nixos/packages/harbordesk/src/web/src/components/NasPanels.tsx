@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Activity, Cpu, Network, HardDrive, Boxes } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { MetricsHistoryPanel } from './MetricsHistoryPanel';
 import { request } from '../api';
@@ -13,11 +14,12 @@ const base = '/api/host/nas/';
 const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
 const bytes = (v: number) => formatBytes(v, { zero: '0 B' });
 function useReading<T>(path: string, delay = 0) {
+  const visible = useWindowVisible();
   const [data, setData] = useState<T>(),
     [error, warn] = useState(''),
     [revision, refresh] = useState(0);
   useEffect(() => {
-    if (!path) return;
+    if (!path || !visible) return;
     const c = new AbortController();
     let timer: number;
     async function load() {
@@ -41,7 +43,7 @@ function useReading<T>(path: string, delay = 0) {
       c.abort();
       clearTimeout(timer);
     };
-  }, [path, delay, revision]);
+  }, [path, delay, revision, visible]);
   return {
     data,
     refresh: () => refresh((n) => n + 1),
@@ -192,8 +194,8 @@ export function ResourceView() {
               v.Name,
               bytes(v.RX),
               bytes(v.TX),
-              bytes(r.data!.total[k].RX),
-              bytes(r.data!.total[k].TX),
+              bytes(r.data?.total?.[k]?.RX ?? 0),
+              bytes(r.data?.total?.[k]?.TX ?? 0),
             ])}
           />
         )}
@@ -255,22 +257,33 @@ type Disk = {
 };
 type Point = { at: number; sample: Sample };
 export function DiskHealth({
+  overviewLoaded = true,
   helperConnected = false,
   smartctlReady = false,
   smartLoading = false,
+  onRefreshOverview,
   onOpenSmart,
   onToast,
 }: {
+  overviewLoaded?: boolean;
   helperConnected?: boolean;
   smartctlReady?: boolean;
   smartLoading?: boolean;
+  onRefreshOverview?: () => void | Promise<void>;
   onOpenSmart?: (devicePath: string) => void;
   onToast?: (msg: string) => void;
 } = {}) {
   const r = useReading<{ disks: Disk[]; series: Record<string, Point[]> }>('disks');
   const [disk, choose] = useState<Disk>(),
     [minutes, setMinutes] = useState(20),
-    [testingKey, setTestingKey] = useState('');
+    [testingKey, setTestingKey] = useState(''),
+    [confirmLong, setConfirmLong] = useState<Disk | null>(null);
+
+  useEffect(() => {
+    const onRefresh = () => r.refresh();
+    window.addEventListener('harbordesk:disk-health-refresh', onRefresh);
+    return () => window.removeEventListener('harbordesk:disk-health-refresh', onRefresh);
+  }, [r]);
 
   async function runSelfTest(path: string, mode: 'short' | 'long') {
     const key = `${path}:${mode}`;
@@ -291,10 +304,21 @@ export function DiskHealth({
         <div className="flex flex-wrap items-center gap-2">
           <span className={muted}>每 15 分钟采样 · 近 30 天 · 休眠时跳过 SMART</span>
           <span className="text-[11px] px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]">
-            {smartctlReady ? 'smartmontools 已就绪' : 'smartmontools 未就绪'}
+            {!overviewLoaded
+              ? 'smartmontools 检测中…'
+              : smartctlReady
+                ? 'smartmontools 已就绪'
+                : 'smartmontools 未就绪'}
           </span>
         </div>
-        <button type="button" className={`h-8 ${buttonClass}`} onClick={r.refresh}>
+        <button
+          type="button"
+          className={`h-8 ${buttonClass}`}
+          onClick={() => {
+            r.refresh();
+            void onRefreshOverview?.();
+          }}
+        >
           刷新趋势
         </button>
       </div>
@@ -352,7 +376,7 @@ export function DiskHealth({
                 type="button"
                 disabled={!canTest}
                 className={`h-7 px-2.5 ${buttonClass}`}
-                onClick={() => void runSelfTest(d.path, 'long')}
+                onClick={() => setConfirmLong(d)}
               >
                 {testingKey === `${d.path}:long` ? '启动中…' : '长期自检'}
               </button>
@@ -387,12 +411,13 @@ export function DiskHealth({
                 >
                   <polyline
                     points={valid
-                      .map((p) =>
-                        [
-                          ((p.at - valid[0].at) * 600) / (valid.at(-1)!.at - valid[0].at),
+                      .map((p) => {
+                        const span = Math.max(1, valid.at(-1)!.at - valid[0].at);
+                        return [
+                          ((p.at - valid[0].at) * 600) / span,
                           78 - Math.min(76, p.sample.tempC!),
-                        ].join(','),
-                      )
+                        ].join(',');
+                      })
                       .join(' ')}
                     fill="none"
                     stroke="var(--accent)"
@@ -416,6 +441,19 @@ export function DiskHealth({
           </section>
         );
       })}
+      {confirmLong && (
+        <ActionDialog
+          title={`启动长期自检 · ${confirmLong.path}`}
+          label="启动长期自检"
+          message={`将对 ${confirmLong.model || confirmLong.path} 执行全盘 SMART 长期自检，可能耗时数小时并影响机械盘休眠与读写延迟。确定继续吗？`}
+          onClose={() => setConfirmLong(null)}
+          onSubmit={async () => {
+            const target = confirmLong.path;
+            setConfirmLong(null);
+            await runSelfTest(target, 'long');
+          }}
+        />
+      )}
       {disk && (
         <ActionDialog
           title={'自动休眠 · ' + disk.path}

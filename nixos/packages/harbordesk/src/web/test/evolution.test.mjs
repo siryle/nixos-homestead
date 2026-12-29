@@ -321,9 +321,20 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
       await flush();
     });
 
-    assert.match(document.body.textContent, /已保存（留空保持不变）/);
     assert.match(document.body.textContent, /NVMe 温度偏高/);
     assert.match(document.body.textContent, /timeout/);
+
+    // All notification channels stay collapsed by default until clicked or toggled on.
+    assert.equal(document.querySelector('input[aria-label="Webhook Secret"]'), null);
+    const webhookToggle = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Webhook',
+    );
+    assert.ok(webhookToggle);
+    await act(async () => {
+      webhookToggle.click();
+      await flush();
+    });
+    assert.match(document.body.textContent, /已保存（留空保持不变）/);
 
     const eventsHeading = Array.from(document.querySelectorAll('h2')).find(
       (h) => h.textContent?.trim() === '订阅事件',
@@ -337,7 +348,7 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     const eventsGrid = eventsHeading.nextElementSibling;
     assert.ok(eventsGrid);
     assert.match(eventsGrid.className, /\blg:grid-cols-4\b/);
-    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 9);
+    assert.equal(eventsGrid.querySelectorAll('input[type="checkbox"]').length, 10);
     const media = Array.from(eventsGrid.querySelectorAll('label')).find(l => l.textContent.includes('磁盘接入'));
     assert.equal(media.querySelector('input').checked, true);
     const expiry = Array.from(eventsGrid.querySelectorAll('label')).find(l => l.textContent.includes('外链分享即将到期'));
@@ -1360,6 +1371,204 @@ test('FilesView switches to 空间分析 without Rules-of-Hooks crash and switch
     });
 
     assert.ok((document.body.textContent ?? '').includes('readme.txt'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('DataBackupPanel renders Restic/Rclone jobs, readiness badges, and USB one-click backup', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  let usbBody = null;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/api/harbordesk/data-backups/status')) {
+        return Response.json({
+          resticReady: true,
+          resticVersion: 'restic 0.17.3',
+          rcloneReady: true,
+          rcloneVersion: 'rclone v1.68.2',
+          jobCount: 1,
+          enabledCount: 1,
+          runningJobIds: [],
+        });
+      }
+      if (u.endsWith('/api/harbordesk/data-backups/jobs')) {
+        return Response.json({
+          items: [
+            {
+              id: 'bk-1',
+              name: '家庭照片加密快照',
+              kind: 'restic',
+              enabled: true,
+              sourcePaths: ['/srv/storage/Photos'],
+              target: '/mnt/hd-0123456789abcdef01234567/restic',
+              schedule: '0 3 * * *',
+              excludes: [],
+              hasPassword: true,
+              resticKeepDaily: 7,
+              resticKeepWeekly: 4,
+              resticKeepMonthly: 6,
+              rcloneMode: 'copy',
+              hasRcloneConfig: false,
+              notifyOnSuccess: false,
+              notifyOnFailure: true,
+              running: false,
+              lastStatus: 'ok',
+              lastSummary: '已完成 1 个目录的加密版本快照',
+            },
+          ],
+        });
+      }
+      if (u.endsWith('/api/harbordesk/data-backups/history')) {
+        return Response.json({ items: [] });
+      }
+      if (u.endsWith('/api/host/disks/media')) {
+        return Response.json([
+          {
+            id: 'usb1',
+            disk: 'sda',
+            model: 'SanDisk',
+            label: 'BACKUP_USB',
+            mountPoint: '/mnt/hd-0123456789abcdef01234567',
+            name: 'BACKUP_USB',
+            external: true,
+            mounted: true,
+            writable: true,
+            readOnly: false,
+          },
+        ]);
+      }
+      if (u.endsWith('/api/harbordesk/data-backups/usb-backup') && init?.method === 'POST') {
+        usbBody = JSON.parse(init.body);
+        return Response.json({
+          id: 'bk-usb-1',
+          jobId: 'usb:/mnt/hd-0123456789abcdef01234567',
+          jobName: 'USB 一键备份',
+          kind: 'usb',
+          trigger: 'usb',
+          status: 'ok',
+          summary: '已通过 rclone copy 同步 1 个目录',
+          startedAt: '2026-12-29T12:00:00Z',
+          finishedAt: '2026-12-29T12:00:02Z',
+          durationMs: 2000,
+        });
+      }
+      return Response.json({});
+    };
+
+    const { DataBackupPanel } = await loadModule('../src/components/DataBackupPanel.tsx');
+    const toasts = [];
+    await act(async () => {
+      root.render(React.createElement(DataBackupPanel, { onToast: (m) => toasts.push(m) }));
+      await flush();
+      await flush();
+    });
+
+    assert.match(document.body.textContent, /Restic 已就绪/);
+    assert.match(document.body.textContent, /Rclone 已就绪/);
+    assert.match(document.body.textContent, /家庭照片加密快照/);
+    assert.match(document.body.textContent, /BACKUP_USB/);
+
+    const usbBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('一键备份'),
+    );
+    assert.ok(usbBtn, 'USB one-click backup button should be visible');
+    await act(async () => {
+      usbBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok(usbBody, 'POST /data-backups/usb-backup should be called');
+    assert.equal(usbBody.targetMount, '/mnt/hd-0123456789abcdef01234567');
+    assert.equal(usbBody.dryRun, false);
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('UpsPanel renders live NUT telemetry and saves auto-shutdown settings', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  let savedPayload = null;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/api/harbordesk/ups/status')) {
+        return Response.json({
+          upscReady: true,
+          autoShutdownArmed: false,
+          settings: {
+            enabled: true,
+            upsName: 'ups',
+            host: '127.0.0.1',
+            port: 3493,
+            pollSeconds: 15,
+            lowBatteryPct: 25,
+            criticalBatteryPct: 15,
+            autoShutdown: false,
+            shutdownDelaySec: 60,
+          },
+          reading: {
+            state: 'online',
+            statusRaw: 'OL',
+            batteryCharge: 100,
+            batteryRuntimeSec: 2400,
+            loadPct: 18,
+            inputVoltage: 230.5,
+            outputVoltage: 230.5,
+            manufacturer: 'APC',
+            model: 'BK650M2-CH',
+            target: 'ups@127.0.0.1:3493',
+            checkedAt: '2026-12-29T12:00:00Z',
+          },
+        });
+      }
+      if (u.endsWith('/api/harbordesk/ups/settings') && init?.method === 'PUT') {
+        savedPayload = JSON.parse(init.body);
+        return Response.json({
+          upscReady: true,
+          autoShutdownArmed: false,
+          settings: savedPayload,
+          reading: { state: 'online', batteryCharge: 100 },
+        });
+      }
+      return Response.json({});
+    };
+
+    const { UpsPanel } = await loadModule('../src/components/UpsPanel.tsx');
+    await act(async () => {
+      root.render(React.createElement(UpsPanel, { onToast: () => {} }));
+      await flush();
+      await flush();
+    });
+
+    assert.match(document.body.textContent, /市电在线/);
+    assert.match(document.body.textContent, /100%/);
+    assert.match(document.body.textContent, /40 分钟/);
+    assert.match(document.body.textContent, /APC BK650M2-CH/);
+
+    const autoCheck = document.querySelector('input[aria-label="启用低电量自动关机"]');
+    assert.ok(autoCheck);
+    await act(async () => {
+      autoCheck.click();
+      await flush();
+    });
+    const saveBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保存设置'),
+    );
+    assert.ok(saveBtn);
+    await act(async () => {
+      saveBtn.click();
+      await flush();
+    });
+    assert.ok(savedPayload, 'PUT /ups/settings should be called');
+    assert.equal(savedPayload.autoShutdown, true);
   } finally {
     await act(async () => root.unmount());
     env.restore();

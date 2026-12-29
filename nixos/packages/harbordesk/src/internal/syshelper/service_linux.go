@@ -54,6 +54,8 @@ type Service struct {
 	disksCacheMu    sync.Mutex
 	disksCacheAt    time.Time
 	disksCacheVal   DiskOverview
+	disksCacheWait  chan struct{}
+	disksCacheErr   error
 }
 
 func (s *Service) protectedSharePaths() []string {
@@ -571,7 +573,7 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		defer s.sysMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s system.power action=%s", req.Actor, peer, p.Action)
 		return s.systemPower(ctx, p)
-	// Companion backup export/restore
+	// Companion backup export (restore is offline-only via CLI, never over live RPC)
 	case "backup.export":
 		s.smbMu.Lock()
 		s.diskMu.Lock()
@@ -585,21 +587,6 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 			return nil, err
 		}
 		return bundle, nil
-	case "backup.restore":
-		if len(req.Payload) == 0 {
-			return nil, fmt.Errorf("缺少请求参数")
-		}
-		s.smbMu.Lock()
-		s.diskMu.Lock()
-		s.netMu.Lock()
-		defer s.netMu.Unlock()
-		defer s.diskMu.Unlock()
-		defer s.smbMu.Unlock()
-		log.Printf("[syshelper] audit actor=%s%s backup.restore bytes=%d", req.Actor, peer, len(req.Payload))
-		if err := ImportBackupBundle(s.cfg.StateDir, req.Payload); err != nil {
-			return nil, err
-		}
-		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("不支持的操作: %s", req.Action)
 	}

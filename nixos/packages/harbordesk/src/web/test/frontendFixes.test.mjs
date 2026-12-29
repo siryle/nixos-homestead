@@ -957,7 +957,7 @@ test('QuickLookModal uses generic file glyph for non-video fallback, scales imag
   }
 });
 
-test('NotificationsPanel auto-expands enabled channels and registers beforeunload when dirty', async () => {
+test('NotificationsPanel defaults all channels collapsed, expands on toggle, and registers beforeunload when dirty', async () => {
   const env = setupDom();
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(document.getElementById('root'));
@@ -975,7 +975,7 @@ test('NotificationsPanel auto-expands enabled channels and registers beforeunloa
           cooldownMinutes: 30,
           tempThresholdC: 55,
           diskFreePctThreshold: 10,
-          events: { smart: true, temp: true, diskSpace: true, container: true, backup: true, imageUpdate: true, nixosUpgrade: true },
+          events: { smart: true, temp: true, diskSpace: true, container: true, backup: true, imageUpdate: true, nixosUpgrade: true, ups: true },
           webhook: { enabled: false, url: '' },
           wecom: { enabled: false, corpId: '', agentId: 0, hasSecret: false, toUser: '@all', msgType: 'text', apiBaseUrl: 'https://qyapi.weixin.qq.com' },
           telegram: { enabled: true, chatId: '12345', hasBotToken: true },
@@ -992,18 +992,29 @@ test('NotificationsPanel auto-expands enabled channels and registers beforeunloa
       await flush();
     });
 
-    assert.ok(
+    assert.equal(
       document.querySelector('input[aria-label="Telegram Chat ID"]'),
-      'enabled Telegram channel should auto-expand on initial load',
+      null,
+      'all notification channels should stay collapsed on initial load',
     );
     assert.equal(
       document.querySelector('input[aria-label="Webhook URL"]'),
       null,
-      'disabled Webhook channel should stay folded when another channel is enabled',
+      'disabled Webhook channel should stay collapsed',
     );
 
-    const chatInput = document.querySelector('input[aria-label="Telegram Chat ID"]');
-    await act(async () => setInputValue(chatInput, '99999'));
+    // Checking "启用" on a collapsed channel should expand it immediately.
+    const webhookEnable = document.querySelector('input[aria-label="启用 Webhook"]');
+    assert.ok(webhookEnable);
+    await act(async () => {
+      webhookEnable.click();
+      await flush();
+    });
+    assert.ok(
+      document.querySelector('input[aria-label="Webhook URL"]'),
+      'enabling a collapsed channel should expand its config card',
+    );
+
     const evt = new window.Event('beforeunload', { cancelable: true });
     window.dispatchEvent(evt);
     assert.equal(evt.defaultPrevented, true, 'dirty panel must prevent beforeunload');

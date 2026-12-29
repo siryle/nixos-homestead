@@ -25,7 +25,7 @@ import {
 } from './components/desktop/SystemWidget';
 import { WindowVisibilityContext } from './components/desktop/WindowVisibilityContext';
 import type { CommandItem } from './components/FileSearchModal';
-import type { WorkspaceTask } from './components/TaskCenter';
+import type { WorkspaceTask } from './lib/taskUtils';
 import {
   DESKTOP_PINS_KEY,
   getWallpaperPreset,

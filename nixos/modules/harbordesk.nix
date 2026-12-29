@@ -160,16 +160,16 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   systemd.services.homestead-recovery-check = {
     description = "Verify NAS services on the first boot after recovery";
     wantedBy = [ "multi-user.target" ];
-    after = [ "harbordesk.service" "docker.service" "samba-smbd.service" ];
+    after = [ "harbordesk.service" "harbordesk-syshelper.service" "homelab-storage-ready.service" "docker.service" ]
+      ++ lib.optional homestead.samba.enable "samba-smbd.service";
     unitConfig.ConditionPathExists = "/etc/homelab/recovery.pending";
     path = [ pkgs.systemd pkgs.util-linux pkgs.curl config.virtualisation.docker.package ];
     serviceConfig.Type = "oneshot";
     script = ''
       exec > >(tee /var/log/homestead-recovery.log) 2>&1
       mountpoint -q ${lib.escapeShellArg storageMount}
-      systemctl is-active harbordesk.service harbordesk-syshelper.service docker.service samba-smbd.service homelab-storage-ready.service
-      for unit in harbordesk harbordesk-syshelper docker samba-smbd homelab-storage-ready; do
-        systemctl is-active --quiet "$unit.service"
+      for unit in harbordesk harbordesk-syshelper docker homelab-storage-ready${lib.optionalString homestead.samba.enable " samba-smbd"}; do
+        systemctl is-active --quiet "$unit.service" || { echo "ERROR: $unit.service is not active"; exit 1; }
       done
       ${checkRelease}/bin/harbordesk-check-release
       echo
@@ -182,9 +182,9 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   systemd.services.harbordesk = {
     description = "HarborDesk NAS workbench";
     wantedBy = [ "multi-user.target" ] ++ serviceDeps;
-    wants = [ "network-online.target" ];
+    wants = [ "network-online.target" "harbordesk-syshelper.service" ];
     requires = serviceDeps;
-    after = [ "network-online.target" ] ++ serviceDeps;
+    after = [ "network-online.target" "harbordesk-syshelper.service" ] ++ serviceDeps;
     bindsTo = serviceDeps;
 
     path = [
@@ -192,7 +192,9 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       config.virtualisation.docker.package
       pkgs.coreutils
       pkgs.qrencode
-    ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg;
+    ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg
+      ++ lib.optionals homestead.dataBackup.enable [ pkgs.restic pkgs.rclone ]
+      ++ lib.optional (homestead.ups.installClient || homestead.ups.enable) pkgs.nut;
 
     environment = {
       HOME = dataPath;

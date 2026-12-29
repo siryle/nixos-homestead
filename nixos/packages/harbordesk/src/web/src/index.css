@@ -260,6 +260,8 @@ html, body, #root {
 }
 @container runtime (max-width: 440px) {
   .settings-status-hosts > :nth-child(n) { grid-column: span 3; }
+  .settings-status-hardware { grid-template-columns: minmax(0,1fr); }
+  .settings-status-hardware > :first-child { grid-column: auto; }
   .settings-status-disks { grid-template-columns: minmax(0,1fr); }
 }
 

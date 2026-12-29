@@ -90,10 +90,11 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
     void load();
   }, [load]);
 
-  async function openSMART(dev: HostDiskDevice) {
+  async function openSMART(devOrPath: HostDiskDevice | string) {
+    const devPath = typeof devOrPath === 'string' ? devOrPath : devOrPath.path;
     setSmartLoading(true);
     try {
-      const detail = await fetchDiskSMART(dev.path);
+      const detail = await fetchDiskSMART(devPath);
       setSmartModal(detail);
     } catch (e) {
       onToast(`读取 SMART 失败：${e instanceof Error ? e.message : String(e)}`);
@@ -329,9 +330,17 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             {protectedCount} 盘受保护
           </span>
         </div>
-        {tab!=='health'&&<button type="button" onClick={() => { void load(); window.dispatchEvent(new Event('harbordesk:media-refresh')); }} className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}>
+        <button
+          type="button"
+          onClick={() => {
+            void load();
+            window.dispatchEvent(new Event('harbordesk:media-refresh'));
+            window.dispatchEvent(new Event('harbordesk:disk-health-refresh'));
+          }}
+          className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+        >
           <RefreshCw className="w-3.5 h-3.5" /> 刷新
-        </button>}
+        </button>
       </header>
 
       <div className="flex-1 min-h-0 overflow-auto p-6 space-y-5">
@@ -728,12 +737,13 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
 
         {tab === 'health' && (
           <DiskHealth
+            overviewLoaded={overview !== null}
             helperConnected={Boolean(overview?.helperConnected)}
             smartctlReady={Boolean(overview?.smartctlReady)}
             smartLoading={smartLoading}
+            onRefreshOverview={load}
             onOpenSmart={(path) => {
-              const dev = disks.find((d) => d.path === path);
-              if (dev) void openSMART(dev);
+              void openSMART(path);
             }}
             onToast={onToast}
           />
@@ -772,6 +782,12 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
                   <div className="text-[10.5px] text-[var(--fg-3)]">重映射扇区</div>
                   <div className="font-mono-num font-semibold mt-0.5">{smartModal.reallocated}</div>
+                </div>
+              )}
+              {smartModal.selfTestStatus && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5 col-span-2 sm:col-span-3">
+                  <div className="text-[10.5px] text-[var(--fg-3)]">自检状态</div>
+                  <div className="font-mono-num font-semibold mt-0.5">{smartModal.selfTestStatus}</div>
                 </div>
               )}
             </div>

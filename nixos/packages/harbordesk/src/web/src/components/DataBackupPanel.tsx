@@ -1,0 +1,1065 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Archive,
+  Clock,
+  Cloud,
+  HardDriveDownload,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Usb,
+  Pencil,
+  CheckCircle2,
+  AlertTriangle,
+} from 'lucide-react';
+import { request } from '../api';
+import { formatTime } from '../lib/format';
+import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
+import { Modal } from './Modal';
+import { ScheduleField } from './ScheduleField';
+
+interface DataBackupStatus {
+  resticReady: boolean;
+  resticVersion?: string;
+  rcloneReady: boolean;
+  rcloneVersion?: string;
+  jobCount: number;
+  enabledCount: number;
+  runningJobIds: string[];
+}
+
+interface DataBackupJob {
+  id: string;
+  name: string;
+  kind: 'restic' | 'rclone';
+  enabled: boolean;
+  sourcePaths: string[];
+  target: string;
+  schedule: string;
+  nextRunAt?: string;
+  excludes: string[];
+  hasPassword: boolean;
+  resticKeepDaily: number;
+  resticKeepWeekly: number;
+  resticKeepMonthly: number;
+  rcloneMode: 'copy' | 'sync';
+  hasRcloneConfig: boolean;
+  notifyOnSuccess: boolean;
+  notifyOnFailure: boolean;
+  running: boolean;
+  lastRunAt?: string;
+  lastStatus?: string;
+  lastSummary?: string;
+  lastError?: string;
+  lastDurationMs?: number;
+}
+
+interface DataBackupRunRecord {
+  id: string;
+  jobId: string;
+  jobName: string;
+  kind: string;
+  trigger: string;
+  dryRun?: boolean;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  status: string;
+  summary?: string;
+  error?: string;
+  output?: string;
+  target?: string;
+}
+
+interface ResticSnapshot {
+  id: string;
+  short_id: string;
+  time: string;
+  hostname: string;
+  paths: string[];
+  tags?: string[];
+}
+
+interface ExternalVolume {
+  id: string;
+  disk: string;
+  model: string;
+  label: string;
+  mountPoint: string;
+  name: string;
+  external: boolean;
+  mounted: boolean;
+  writable: boolean;
+  readOnly: boolean;
+}
+
+interface JobFormState {
+  id?: string;
+  name: string;
+  kind: 'restic' | 'rclone';
+  enabled: boolean;
+  sourcePathsText: string;
+  target: string;
+  schedule: string;
+  excludesText: string;
+  resticPassword: string;
+  hasPassword: boolean;
+  resticKeepDaily: number;
+  resticKeepWeekly: number;
+  resticKeepMonthly: number;
+  rcloneMode: 'copy' | 'sync';
+  rcloneConfig: string;
+  hasRcloneConfig: boolean;
+  clearRcloneConfig: boolean;
+  notifyOnSuccess: boolean;
+  notifyOnFailure: boolean;
+}
+
+const EMPTY_JOB_FORM: JobFormState = {
+  name: '',
+  kind: 'restic',
+  enabled: true,
+  sourcePathsText: '/srv/storage',
+  target: '',
+  schedule: '0 3 * * *',
+  excludesText: '.DS_Store\n@eaDir\n*.tmp',
+  resticPassword: '',
+  hasPassword: false,
+  resticKeepDaily: 7,
+  resticKeepWeekly: 4,
+  resticKeepMonthly: 6,
+  rcloneMode: 'copy',
+  rcloneConfig: '',
+  hasRcloneConfig: false,
+  clearRcloneConfig: false,
+  notifyOnSuccess: false,
+  notifyOnFailure: true,
+};
+
+function splitLines(text: string): string[] {
+  return text
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function formatDuration(ms?: number): string {
+  if (!ms || ms < 0) return '—';
+  if (ms < 1000) return `${ms} ms`;
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec} 秒`;
+  return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
+}
+
+export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void }) {
+  const [status, setStatus] = useState<DataBackupStatus | null>(null);
+  const [jobs, setJobs] = useState<DataBackupJob[]>([]);
+  const [history, setHistory] = useState<DataBackupRunRecord[]>([]);
+  const [usbVolumes, setUsbVolumes] = useState<ExternalVolume[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [runningId, setRunningId] = useState<string | null>(null);
+
+  // USB one-click backup state
+  const [usbMount, setUsbMount] = useState('');
+  const [usbSources, setUsbSources] = useState('/srv/storage');
+  const [usbSubDir, setUsbSubDir] = useState('harbordesk-usb-backup');
+  const [usbEngine, setUsbEngine] = useState<'rclone' | 'restic'>('rclone');
+  const [usbPassword, setUsbPassword] = useState('');
+  const [usbBusy, setUsbBusy] = useState(false);
+
+  // Job editor modal
+  const [jobModal, setJobModal] = useState<JobFormState | null>(null);
+  const [savingJob, setSavingJob] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DataBackupJob | null>(null);
+
+  // Snapshots / restore modal
+  const [snapJob, setSnapJob] = useState<DataBackupJob | null>(null);
+  const [snapshots, setSnapshots] = useState<ResticSnapshot[]>([]);
+  const [snapsLoading, setSnapsLoading] = useState(false);
+  const [snapsError, setSnapsError] = useState('');
+  const [restoreSnapId, setRestoreSnapId] = useState('');
+  const [restoreDir, setRestoreDir] = useState('/srv/storage/Restored');
+  const [restoring, setRestoring] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [stRes, jobsRes, histRes, mediaRes] = await Promise.allSettled([
+        request<DataBackupStatus>('/api/harbordesk/data-backups/status'),
+        request<{ items: DataBackupJob[] }>('/api/harbordesk/data-backups/jobs'),
+        request<{ items: DataBackupRunRecord[] }>('/api/harbordesk/data-backups/history'),
+        request<ExternalVolume[]>('/api/host/disks/media'),
+      ]);
+      if (stRes.status === 'fulfilled' && stRes.value) setStatus(stRes.value);
+      if (jobsRes.status === 'fulfilled') {
+        setJobs(Array.isArray(jobsRes.value?.items) ? jobsRes.value.items : []);
+      }
+      if (histRes.status === 'fulfilled') {
+        setHistory(Array.isArray(histRes.value?.items) ? histRes.value.items : []);
+      }
+      if (mediaRes.status === 'fulfilled' && Array.isArray(mediaRes.value)) {
+        const mountedUSB = mediaRes.value.filter(
+          (v) => v.external && v.mounted && !v.readOnly,
+        );
+        setUsbVolumes(mountedUSB);
+        if (mountedUSB.length > 0) {
+          setUsbMount((cur) => cur || mountedUSB[0].mountPoint);
+        }
+      }
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  function openCreateModal(kind: 'restic' | 'rclone' = 'restic') {
+    setJobModal({
+      ...EMPTY_JOB_FORM,
+      kind,
+      target: kind === 'restic' ? '/mnt/backup/restic-repo' : 'cloud:nas-backup',
+    });
+  }
+
+  function openEditModal(job: DataBackupJob) {
+    setJobModal({
+      id: job.id,
+      name: job.name,
+      kind: job.kind,
+      enabled: job.enabled,
+      sourcePathsText: job.sourcePaths.join('\n'),
+      target: job.target,
+      schedule: job.schedule || 'off',
+      excludesText: (job.excludes ?? []).join('\n'),
+      resticPassword: '',
+      hasPassword: job.hasPassword,
+      resticKeepDaily: job.resticKeepDaily || 0,
+      resticKeepWeekly: job.resticKeepWeekly || 0,
+      resticKeepMonthly: job.resticKeepMonthly || 0,
+      rcloneMode: job.rcloneMode || 'copy',
+      rcloneConfig: '',
+      hasRcloneConfig: job.hasRcloneConfig,
+      clearRcloneConfig: false,
+      notifyOnSuccess: job.notifyOnSuccess,
+      notifyOnFailure: job.notifyOnFailure,
+    });
+  }
+
+  async function saveJob() {
+    if (!jobModal || savingJob) return;
+    setSavingJob(true);
+    try {
+      const payload = {
+        name: jobModal.name.trim(),
+        kind: jobModal.kind,
+        enabled: jobModal.enabled,
+        sourcePaths: splitLines(jobModal.sourcePathsText),
+        target: jobModal.target.trim(),
+        schedule: jobModal.schedule,
+        excludes: splitLines(jobModal.excludesText),
+        ...(jobModal.resticPassword ? { resticPassword: jobModal.resticPassword } : {}),
+        resticKeepDaily: Number(jobModal.resticKeepDaily) || 0,
+        resticKeepWeekly: Number(jobModal.resticKeepWeekly) || 0,
+        resticKeepMonthly: Number(jobModal.resticKeepMonthly) || 0,
+        rcloneMode: jobModal.rcloneMode,
+        ...(jobModal.clearRcloneConfig
+          ? { clearRcloneConfig: true }
+          : jobModal.rcloneConfig.trim()
+            ? { rcloneConfig: jobModal.rcloneConfig }
+            : {}),
+        notifyOnSuccess: jobModal.notifyOnSuccess,
+        notifyOnFailure: jobModal.notifyOnFailure,
+      };
+      if (jobModal.id) {
+        await request(`/api/harbordesk/data-backups/jobs/${encodeURIComponent(jobModal.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        onToast(`已更新备份任务「${payload.name}」`);
+      } else {
+        await request('/api/harbordesk/data-backups/jobs', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        onToast(`已创建备份任务「${payload.name}」`);
+      }
+      setJobModal(null);
+      await loadAll();
+    } catch (e) {
+      onToast(`保存任务失败：${(e as Error).message}`);
+    } finally {
+      setSavingJob(false);
+    }
+  }
+
+  async function runJobNow(job: DataBackupJob, dryRun = false) {
+    setRunningId(job.id);
+    try {
+      const rec = await request<DataBackupRunRecord>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/run`,
+        { method: 'POST', body: JSON.stringify({ dryRun }) },
+      );
+      onToast(rec.summary || `${job.name} 执行完成`);
+      await loadAll();
+    } catch (e) {
+      onToast(`执行失败：${(e as Error).message}`);
+      await loadAll();
+    } finally {
+      setRunningId(null);
+    }
+  }
+
+  async function openSnapshots(job: DataBackupJob) {
+    setSnapJob(job);
+    setSnapshots([]);
+    setSnapsError('');
+    setRestoreSnapId('');
+    setSnapsLoading(true);
+    try {
+      const res = await request<{ items: ResticSnapshot[] }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/snapshots`,
+      );
+      const list = res.items ?? [];
+      setSnapshots(list);
+      if (list.length > 0) {
+        setRestoreSnapId(list[list.length - 1].short_id || list[list.length - 1].id);
+      }
+    } catch (e) {
+      setSnapsError((e as Error).message);
+    } finally {
+      setSnapsLoading(false);
+    }
+  }
+
+  async function runRestore() {
+    if (!snapJob || !restoreSnapId || !restoreDir.trim() || restoring) return;
+    setRestoring(true);
+    try {
+      await request(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(snapJob.id)}/restore`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            snapshotId: restoreSnapId,
+            targetDir: restoreDir.trim(),
+          }),
+        },
+      );
+      onToast(`已将快照 ${restoreSnapId} 恢复至 ${restoreDir.trim()}`);
+      setSnapJob(null);
+    } catch (e) {
+      onToast(`快照恢复失败：${(e as Error).message}`);
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  async function handleUsbBackup(dryRun = false) {
+    if (!usbMount || usbBusy) return;
+    setUsbBusy(true);
+    try {
+      const rec = await request<DataBackupRunRecord>(
+        '/api/harbordesk/data-backups/usb-backup',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            targetMount: usbMount,
+            subDir: usbSubDir.trim() || 'harbordesk-usb-backup',
+            sourcePaths: splitLines(usbSources),
+            engine: usbEngine,
+            resticPassword: usbEngine === 'restic' ? usbPassword : '',
+            dryRun,
+          }),
+        },
+      );
+      onToast(
+        dryRun
+          ? rec.summary || 'USB 备份演练完成'
+          : `${rec.summary || 'USB 一键备份完成'}（缓存已落盘，可安全弹出外接盘）`,
+      );
+      await loadAll();
+    } catch (e) {
+      onToast(`USB 备份失败：${(e as Error).message}`);
+      await loadAll();
+    } finally {
+      setUsbBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4 text-xs">
+      {/* User Data Backup Overview & Jobs */}
+      <section className="rounded-[14px] hd-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 border-b border-[var(--border)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Archive className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold m-0">用户数据备份（Restic / Rclone）</h2>
+            {status && (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+                    status.resticReady
+                      ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                      : 'bg-[var(--surface-2)] text-[var(--fg-3)] border border-[var(--border)]'
+                  }`}
+                  title={status.resticVersion || 'restic'}
+                >
+                  Restic {status.resticReady ? '已就绪' : '未安装'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+                    status.rcloneReady
+                      ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                      : 'bg-[var(--surface-2)] text-[var(--fg-3)] border border-[var(--border)]'
+                  }`}
+                  title={status.rcloneVersion || 'rclone'}
+                >
+                  Rclone {status.rcloneReady ? '已就绪' : '未安装'}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadAll()}
+              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateModal('restic')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建备份任务
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div role="alert" className="mx-5 mt-4 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-[var(--danger)]">
+            加载备份任务失败：{error}
+          </div>
+        )}
+
+        <div className="divide-y divide-[var(--border)]">
+          {jobs.length === 0 ? (
+            <div className="px-5 py-8 text-center text-[var(--fg-3)]">
+              尚未配置数据备份任务。可新建 Restic 加密版本快照或 Rclone 云端同步任务，保护 <span className="font-mono-num">/srv/storage</span> 数据。
+            </div>
+          ) : (
+            jobs.map((job) => {
+              const isBusy = job.running || runningId === job.id;
+              return (
+                <div
+                  key={job.id}
+                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--hover)]/35 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {job.kind === 'restic' ? (
+                        <Archive className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      ) : (
+                        <Cloud className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      )}
+                      <span className="font-semibold text-[var(--fg)]">{job.name}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]">
+                        {job.kind === 'restic' ? 'Restic 加密快照' : `Rclone ${job.rcloneMode || 'copy'}`}
+                      </span>
+                      {!job.enabled && (
+                        <span className="px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--surface-2)] text-[var(--fg-3)]">
+                          已停用
+                        </span>
+                      )}
+                      {job.lastStatus === 'ok' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--success-soft)] text-[var(--success)]">
+                          <CheckCircle2 className="w-3 h-3" /> 成功
+                        </span>
+                      )}
+                      {job.lastStatus === 'error' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--danger-soft)] text-[var(--danger)]">
+                          <AlertTriangle className="w-3 h-3" /> 失败
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--fg-2)] font-mono-num truncate">
+                      {job.sourcePaths.join(', ')} → {job.target}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--fg-3)]">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        计划：{job.schedule === 'off' ? '仅手动' : job.schedule}
+                        {job.nextRunAt ? `（下次：${job.nextRunAt}）` : ''}
+                      </span>
+                      {job.lastRunAt && (
+                        <span>
+                          上次：{formatTime(job.lastRunAt)}（{formatDuration(job.lastDurationMs)}）
+                        </span>
+                      )}
+                      {job.lastError && (
+                        <span className="text-[var(--danger)] truncate max-w-[320px]" title={job.lastError}>
+                          错误：{job.lastError}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void runJobNow(job, false)}
+                      className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
+                    >
+                      <Play className="w-3 h-3" /> {isBusy ? '执行中…' : '立即备份'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void runJobNow(job, true)}
+                      className={`h-7 px-2.5 ${buttonClass}`}
+                    >
+                      演练
+                    </button>
+                    {job.kind === 'restic' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void openSnapshots(job)}
+                        className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
+                      >
+                        <RotateCcw className="w-3 h-3" /> 快照与恢复
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-label={`编辑 ${job.name}`}
+                      onClick={() => openEditModal(job)}
+                      className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
+                    >
+                      <Pencil className="w-3 h-3" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-label={`删除 ${job.name}`}
+                      onClick={() => setDeleteTarget(job)}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[10px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-xs font-medium cursor-pointer disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* USB One-Click Backup */}
+      <section className="rounded-[14px] hd-card p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Usb className="w-4 h-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold m-0">USB 外接盘一键备份</h2>
+          </div>
+          <span className="text-[11px] text-[var(--fg-3)]">
+            备份完成后自动执行落盘（sync），随后可在「磁盘管理 → 外接设备」安全弹出
+          </span>
+        </div>
+
+        {usbVolumes.length === 0 ? (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-3 text-[var(--fg-2)]">
+            未检测到已挂载且可写的外接 USB 存储卷。插入 U 盘或移动硬盘后，先在「磁盘管理 → 外接设备」中以可写模式挂载即可一键备份。
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">目标 USB 挂载卷</span>
+              <select
+                aria-label="目标 USB 挂载卷"
+                value={usbMount}
+                onChange={(e) => setUsbMount(e.target.value)}
+                className={`${fieldClass} h-9 font-mono-num`}
+              >
+                {usbVolumes.map((v) => (
+                  <option key={v.mountPoint} value={v.mountPoint}>
+                    {v.label || v.name || v.disk} ({v.mountPoint})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">源目录（逗号分隔）</span>
+              <input
+                type="text"
+                aria-label="USB 备份源目录"
+                value={usbSources}
+                onChange={(e) => setUsbSources(e.target.value)}
+                placeholder="/srv/storage"
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">备份方式与子目录</span>
+              <div className="flex gap-1.5">
+                <select
+                  aria-label="USB 备份引擎"
+                  value={usbEngine}
+                  onChange={(e) => setUsbEngine(e.target.value as 'rclone' | 'restic')}
+                  className={`${fieldClass} h-9 w-28 shrink-0`}
+                >
+                  <option value="rclone">明文复制</option>
+                  <option value="restic">Restic 加密</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="USB 备份子目录"
+                  value={usbSubDir}
+                  onChange={(e) => setUsbSubDir(e.target.value)}
+                  placeholder="harbordesk-usb-backup"
+                  className={`${fieldClass} h-9 font-mono-num min-w-0 flex-1`}
+                />
+              </div>
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={usbBusy || !usbMount}
+                onClick={() => void handleUsbBackup(true)}
+                className={`h-9 px-3 ${buttonClass}`}
+              >
+                演练
+              </button>
+              <button
+                type="button"
+                disabled={usbBusy || !usbMount}
+                onClick={() => void handleUsbBackup(false)}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+              >
+                <HardDriveDownload className="w-3.5 h-3.5" />
+                {usbBusy ? '备份中…' : '一键备份'}
+              </button>
+            </div>
+            {usbEngine === 'restic' && (
+              <label className="flex flex-col gap-1.5 md:col-span-2">
+                <span className="font-medium text-[var(--fg-2)]">USB Restic 仓库密码</span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={usbPassword}
+                  onChange={(e) => setUsbPassword(e.target.value)}
+                  placeholder="设置或输入该 USB 仓库密码"
+                  className={`${fieldClass} h-9 font-mono-num`}
+                />
+              </label>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Run History */}
+      {history.length > 0 && (
+        <section className="rounded-[14px] hd-card overflow-hidden">
+          <div className="px-5 py-3 border-b border-[var(--border)]">
+            <h3 className="text-xs font-semibold text-[var(--fg-2)] m-0">最近数据备份记录</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
+                <tr>
+                  <th className="text-left px-4 py-2 font-medium">任务</th>
+                  <th className="text-left px-3 py-2 font-medium">类型</th>
+                  <th className="text-left px-3 py-2 font-medium">状态</th>
+                  <th className="text-left px-3 py-2 font-medium">耗时</th>
+                  <th className="text-left px-3 py-2 font-medium">完成时间</th>
+                  <th className="text-left px-4 py-2 font-medium">结果摘要</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {history.slice(0, 15).map((rec) => (
+                  <tr key={rec.id}>
+                    <td className="px-4 py-2 font-medium whitespace-nowrap">
+                      {rec.jobName}
+                      {rec.dryRun ? '（演练）' : ''}
+                    </td>
+                    <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
+                      {rec.kind}
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+                          rec.status === 'ok'
+                            ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                            : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                        }`}
+                      >
+                        {rec.status === 'ok' ? '成功' : '失败'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
+                      {formatDuration(rec.durationMs)}
+                    </td>
+                    <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
+                      {formatTime(rec.finishedAt)}
+                    </td>
+                    <td
+                      className={`px-4 py-2 max-w-[300px] truncate ${
+                        rec.error ? 'text-[var(--danger)]' : 'text-[var(--fg-2)]'
+                      }`}
+                      title={rec.error || rec.summary || rec.output || ''}
+                    >
+                      {rec.error || rec.summary || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Create/Edit Job Modal */}
+      {jobModal && (
+        <Modal
+          title={jobModal.id ? `编辑数据备份任务 · ${jobModal.name}` : '新建用户数据备份任务'}
+          subtitle="支持 Restic 加密去重版本快照与 Rclone 云端/异地同步，凭据加密存储于本地数据库。"
+          onClose={() => !savingJob && setJobModal(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={savingJob}
+                onClick={() => setJobModal(null)}
+                className={`h-8 ${buttonClass}`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={savingJob}
+                onClick={() => void saveJob()}
+                className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-40"
+              >
+                {savingJob ? '保存中…' : '保存任务'}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">任务名称</span>
+                <input
+                  value={jobModal.name}
+                  onChange={(e) => setJobModal({ ...jobModal, name: e.target.value })}
+                  placeholder="例如 家庭照片与文档每日快照"
+                  className={`${fieldClass} h-9`}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">备份引擎</span>
+                <select
+                  value={jobModal.kind}
+                  onChange={(e) =>
+                    setJobModal({ ...jobModal, kind: e.target.value as 'restic' | 'rclone' })
+                  }
+                  className={`${fieldClass} h-9`}
+                >
+                  <option value="restic">Restic（加密 + 去重 + 多版本快照）</option>
+                  <option value="rclone">Rclone（云端对象存储 / 网盘 / 本地镜像）</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">源目录（每行一个，仅限 /srv/storage、/srv/pools、/mnt、/srv/data-ssd）</span>
+              <textarea
+                rows={3}
+                value={jobModal.sourcePathsText}
+                onChange={(e) => setJobModal({ ...jobModal, sourcePathsText: e.target.value })}
+                placeholder="/srv/storage/Documents&#10;/srv/storage/Photos"
+                className={`${fieldClass} font-mono-num py-2`}
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">
+                {jobModal.kind === 'restic'
+                  ? 'Restic 仓库地址（本地路径或 s3:/sftp:/rest:/rclone:）'
+                  : 'Rclone 目标地址（remote:路径 或 /mnt/... 本地路径）'}
+              </span>
+              <input
+                value={jobModal.target}
+                onChange={(e) => setJobModal({ ...jobModal, target: e.target.value })}
+                placeholder={
+                  jobModal.kind === 'restic'
+                    ? '/mnt/hd-.../restic-repo 或 s3:https://s3.example.com/nas'
+                    : 's3:my-bucket/nas-backup'
+                }
+                className={`${fieldClass} h-9 font-mono-num`}
+              />
+            </label>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">定时计划</span>
+              <ScheduleField
+                value={jobModal.schedule}
+                onChange={(schedule) => setJobModal({ ...jobModal, schedule })}
+              />
+            </div>
+
+            {jobModal.kind === 'restic' ? (
+              <>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">Restic 仓库加密密码</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={jobModal.resticPassword}
+                    onChange={(e) =>
+                      setJobModal({ ...jobModal, resticPassword: e.target.value })
+                    }
+                    placeholder={
+                      jobModal.hasPassword ? '已保存（留空保持不变）' : '请设置强密码并妥善保管'
+                    }
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-[var(--fg-2)]">保留日快照</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      value={jobModal.resticKeepDaily}
+                      onChange={(e) =>
+                        setJobModal({ ...jobModal, resticKeepDaily: Number(e.target.value) })
+                      }
+                      className={`${fieldClass} h-9 font-mono-num`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-[var(--fg-2)]">保留周快照</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={104}
+                      value={jobModal.resticKeepWeekly}
+                      onChange={(e) =>
+                        setJobModal({ ...jobModal, resticKeepWeekly: Number(e.target.value) })
+                      }
+                      className={`${fieldClass} h-9 font-mono-num`}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-[var(--fg-2)]">保留月快照</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={jobModal.resticKeepMonthly}
+                      onChange={(e) =>
+                        setJobModal({ ...jobModal, resticKeepMonthly: Number(e.target.value) })
+                      }
+                      className={`${fieldClass} h-9 font-mono-num`}
+                    />
+                  </label>
+                </div>
+              </>
+            ) : (
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">Rclone 同步模式</span>
+                <select
+                  value={jobModal.rcloneMode}
+                  onChange={(e) =>
+                    setJobModal({ ...jobModal, rcloneMode: e.target.value as 'copy' | 'sync' })
+                  }
+                  className={`${fieldClass} h-9`}
+                >
+                  <option value="copy">copy（推荐：只增不删，避免误删同步到云端）</option>
+                  <option value="sync">sync（严格镜像：目标端多余文件会被删除）</option>
+                </select>
+              </label>
+            )}
+
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">
+                自定义 rclone.conf（可选，加密保存；Restic 使用 rclone: 仓库时也适用）
+              </span>
+              <textarea
+                rows={3}
+                value={jobModal.rcloneConfig}
+                onChange={(e) => setJobModal({ ...jobModal, rcloneConfig: e.target.value })}
+                placeholder={
+                  jobModal.hasRcloneConfig
+                    ? '已保存自定义 rclone.conf（留空保持不变）'
+                    : '[s3]\ntype = s3\nprovider = ...'
+                }
+                className={`${fieldClass} font-mono-num py-2`}
+              />
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">排除规则（每行一个）</span>
+              <textarea
+                rows={2}
+                value={jobModal.excludesText}
+                onChange={(e) => setJobModal({ ...jobModal, excludesText: e.target.value })}
+                className={`${fieldClass} font-mono-num py-2`}
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={jobModal.enabled}
+                  onChange={(e) => setJobModal({ ...jobModal, enabled: e.target.checked })}
+                />
+                启用定时调度
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={jobModal.notifyOnFailure}
+                  onChange={(e) =>
+                    setJobModal({ ...jobModal, notifyOnFailure: e.target.checked })
+                  }
+                />
+                失败时发送告警
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={jobModal.notifyOnSuccess}
+                  onChange={(e) =>
+                    setJobModal({ ...jobModal, notifyOnSuccess: e.target.checked })
+                  }
+                />
+                成功时也发送通知
+              </label>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Restic Snapshots & Restore Modal */}
+      {snapJob && (
+        <Modal
+          title={`Restic 快照列表 · ${snapJob.name}`}
+          subtitle={`仓库：${snapJob.target}`}
+          onClose={() => !restoring && setSnapJob(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => setSnapJob(null)}
+                className={`h-8 ${buttonClass}`}
+              >
+                关闭
+              </button>
+              <button
+                type="button"
+                disabled={restoring || !restoreSnapId || !restoreDir.trim()}
+                onClick={() => void runRestore()}
+                className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-40"
+              >
+                {restoring ? '正在恢复…' : '恢复所选快照'}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            {snapsLoading ? (
+              <p className="text-[var(--fg-3)]">正在读取 Restic 快照…</p>
+            ) : snapsError ? (
+              <p role="alert" className="text-[var(--danger)]">{snapsError}</p>
+            ) : snapshots.length === 0 ? (
+              <p className="text-[var(--fg-3)]">仓库中暂无快照，请先执行一次备份。</p>
+            ) : (
+              <>
+                <div className="max-h-56 overflow-auto rounded-lg border border-[var(--border)] divide-y divide-[var(--border)]">
+                  {snapshots
+                    .slice()
+                    .reverse()
+                    .map((sn) => {
+                      const sid = sn.short_id || sn.id;
+                      const selected = restoreSnapId === sid;
+                      return (
+                        <label
+                          key={sn.id}
+                          className={`flex items-start gap-2.5 px-3 py-2.5 cursor-pointer ${
+                            selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--hover)]/50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="restic-snap"
+                            checked={selected}
+                            onChange={() => setRestoreSnapId(sid)}
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-num font-semibold">{sid}</span>
+                              <span className="text-[11px] text-[var(--fg-3)] font-mono-num">
+                                {formatTime(sn.time)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--fg-2)] font-mono-num truncate">
+                              {(sn.paths ?? []).join(', ')}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                </div>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">恢复目标目录（建议新建目录，避免覆盖原文件）</span>
+                  <input
+                    value={restoreDir}
+                    onChange={(e) => setRestoreDir(e.target.value)}
+                    placeholder="/srv/storage/Restored"
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {deleteTarget && (
+        <ActionDialog
+          danger
+          title={`删除备份任务 · ${deleteTarget.name}`}
+          label="确认删除"
+          message="仅移除调度任务配置，不会删除目标仓库中已生成的备份数据。"
+          onClose={() => setDeleteTarget(null)}
+          onSubmit={async () => {
+            await request(
+              `/api/harbordesk/data-backups/jobs/${encodeURIComponent(deleteTarget.id)}`,
+              { method: 'DELETE' },
+            );
+            onToast(`已删除备份任务「${deleteTarget.name}」`);
+            setDeleteTarget(null);
+            await loadAll();
+          }}
+        />
+      )}
+    </div>
+  );
+}

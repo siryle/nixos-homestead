@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	fsstore "harbordesk/internal/fileshelf/store"
 	"harbordesk/internal/syshelper"
@@ -53,6 +54,7 @@ type notificationEvents struct {
 	ImageUpdate  bool `json:"imageUpdate"`
 	ShareExpiry  bool `json:"shareExpiry"`
 	NixosUpgrade bool `json:"nixosUpgrade"`
+	UPS          bool `json:"ups"`
 }
 
 func defaultNotificationEvents() notificationEvents {
@@ -65,6 +67,7 @@ func defaultNotificationEvents() notificationEvents {
 		Backup:       true,
 		ImageUpdate:  true,
 		NixosUpgrade: true,
+		UPS:          true,
 	}
 }
 
@@ -283,6 +286,7 @@ type notificationManager struct {
 	cooldowns    map[string]time.Time
 	activeAlerts map[string]activeAlertState
 	wecomToken   wecomTokenCache
+	wecomTokenMu sync.Mutex
 	httpClient   *http.Client
 	host         string
 	dataDir      string
@@ -459,8 +463,15 @@ func newNotificationManagerWithState(settingsDoc, historyDoc, cooldownsDoc, acti
 			}
 			var rawKeys map[string]json.RawMessage
 			if err := json.Unmarshal(data, &rawKeys); err == nil {
-				if _, ok := rawKeys["events"]; !ok {
+				if eventsRaw, ok := rawKeys["events"]; !ok {
 					loaded.Events = defaultNotificationEvents()
+				} else {
+					var evKeys map[string]json.RawMessage
+					if json.Unmarshal(eventsRaw, &evKeys) == nil {
+						if _, hasUPS := evKeys["ups"]; !hasUPS {
+							loaded.Events.UPS = true
+						}
+					}
 				}
 			}
 			decryptNotificationSecrets(&loaded)
@@ -748,11 +759,10 @@ func applyNotificationUpdate(cur notificationSettingsStored, upd notificationSet
 		if baseRaw == "" {
 			baseRaw = defaultWecomAPIBaseURL
 		}
-		baseURL, err := validateHTTPURL(baseRaw, true, "企业微信 API 地址")
+		baseURL, err := validateWecomAPIBaseURL(baseRaw)
 		if err != nil {
 			return cur, err
 		}
-		baseURL = strings.TrimRight(baseURL, "/")
 
 		next.Wecom.Enabled = upd.Wecom.Enabled
 		next.Wecom.CorpID = corpID
@@ -1225,6 +1235,8 @@ func (nm *notificationManager) isEventEnabledLocked(event string) bool {
 		return nm.settings.Events.ShareExpiry
 	case "nixosUpgrade", "nixos":
 		return nm.settings.Events.NixosUpgrade
+	case "ups":
+		return nm.settings.Events.UPS
 	default:
 		return true
 	}
@@ -1232,7 +1244,7 @@ func (nm *notificationManager) isEventEnabledLocked(event string) bool {
 
 func isRecoverableAlertEvent(event string) bool {
 	switch event {
-	case "smart", "temp", "diskSpace", "container":
+	case "smart", "temp", "diskSpace", "container", "ups":
 		return true
 	default:
 		return false
@@ -1544,7 +1556,12 @@ func newNotificationID() string {
 }
 
 func (nm *notificationManager) sendToChannel(ctx context.Context, st notificationSettingsStored, channel string, p alertPayload) error {
-	chCtx, cancel := context.WithTimeout(ctx, notificationTimeout)
+	timeout := notificationTimeout
+	if channel == "wecom" {
+		// WeCom may perform gettoken + send (and one token-refresh retry).
+		timeout = 2 * notificationTimeout
+	}
+	chCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch channel {
 	case "webhook":
@@ -1646,6 +1663,58 @@ func wecomCacheKeyHash(baseURL, corpID, secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func validateWecomAPIBaseURL(raw string) (string, error) {
+	uStr, err := validateHTTPURL(raw, true, "企业微信 API 地址")
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(uStr)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("企业微信 API 地址不能包含查询参数或锚点")
+	}
+	return strings.TrimRight(uStr, "/"), nil
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return ellipsis[:maxBytes]
+	}
+	limit := maxBytes - len(ellipsis)
+	cut := 0
+	for i, r := range s {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if i+n > limit {
+			break
+		}
+		cut = i + n
+	}
+	return s[:cut] + ellipsis
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes-1 {
+			return s[:i] + "…"
+		}
+		count++
+	}
+	return s
+}
+
 func (nm *notificationManager) getWecomAccessToken(ctx context.Context, baseURL, corpID, secret string, forceRefresh bool) (string, error) {
 	keyHash := wecomCacheKeyHash(baseURL, corpID, secret)
 	now := nm.nowFn()
@@ -1658,8 +1727,23 @@ func (nm *notificationManager) getWecomAccessToken(ctx context.Context, baseURL,
 		}
 	}
 
+	nm.wecomTokenMu.Lock()
+	defer nm.wecomTokenMu.Unlock()
+
+	now = nm.nowFn()
+	if !forceRefresh {
+		nm.mu.Lock()
+		cached := nm.wecomToken
+		nm.mu.Unlock()
+		if cached.keyHash == keyHash && cached.token != "" && now.Before(cached.expiresAt) {
+			return cached.token, nil
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, notificationTimeout)
+	defer cancel()
 	endpoint := baseURL + "/cgi-bin/gettoken?corpid=" + url.QueryEscape(corpID) + "&corpsecret=" + url.QueryEscape(secret)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", errors.New("构造企业微信 token 请求失败")
 	}
@@ -1716,11 +1800,10 @@ func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p
 	if corpID == "" || secret == "" || cfg.AgentID <= 0 {
 		return errors.New("企业微信 CorpID、AgentID 或 Secret 未配置")
 	}
-	baseURL, err := validateHTTPURL(normalizeWecomAPIBaseURL(cfg.APIBaseURL), true, "企业微信 API 地址")
+	baseURL, err := validateWecomAPIBaseURL(normalizeWecomAPIBaseURL(cfg.APIBaseURL))
 	if err != nil {
 		return err
 	}
-	baseURL = strings.TrimRight(baseURL, "/")
 	msgType := normalizeWecomMsgType(cfg.MsgType)
 	toUser := normalizeWecomToUser(cfg.ToUser)
 
@@ -1729,12 +1812,13 @@ func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p
 		"msgtype": msgType,
 		"agentid": cfg.AgentID,
 	}
+	const wecomMaxContentBytes = 2048
 	if msgType == "markdown" {
 		color := wecomMarkdownColor(p.Severity)
 		lines := []string{
 			fmt.Sprintf(`<font color="%s">**[%s] %s**</font>`, color, strings.ToUpper(p.Severity), stripCRLF(p.Title)),
 		}
-		if b := strings.TrimSpace(p.Body); b != "" {
+		if b := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(p.Body, "\r\n", "\n"), "\r", "\n")); b != "" {
 			lines = append(lines, "> "+strings.ReplaceAll(b, "\n", "\n> "))
 		}
 		lines = append(lines,
@@ -1742,7 +1826,7 @@ func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p
 			fmt.Sprintf("> 时间：%s", stripCRLF(p.At)),
 		)
 		bodyMap["markdown"] = map[string]string{
-			"content": strings.Join(lines, "\n"),
+			"content": truncateUTF8Bytes(strings.Join(lines, "\n"), wecomMaxContentBytes),
 		}
 	} else {
 		var lines []string
@@ -1752,7 +1836,7 @@ func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p
 		}
 		lines = append(lines, "", fmt.Sprintf("主机：%s", p.Host), fmt.Sprintf("时间：%s", p.At))
 		bodyMap["text"] = map[string]string{
-			"content": strings.Join(lines, "\n"),
+			"content": truncateUTF8Bytes(strings.Join(lines, "\n"), wecomMaxContentBytes),
 		}
 	}
 	data, err := json.Marshal(bodyMap)
@@ -1765,34 +1849,42 @@ func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p
 		if err != nil {
 			return err
 		}
+		sendCtx, cancel := context.WithTimeout(ctx, notificationTimeout)
 		endpoint := baseURL + "/cgi-bin/message/send?access_token=" + url.QueryEscape(token)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+		req, err := http.NewRequestWithContext(sendCtx, http.MethodPost, endpoint, bytes.NewReader(data))
 		if err != nil {
+			cancel()
 			return errors.New("构造企业微信消息请求失败")
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		resp, err := nm.httpClient.Do(req)
 		if err != nil {
+			cancel()
 			// Never return raw *url.Error because it contains access_token in the query string.
 			return errors.New("企业微信消息请求失败或超时")
 		}
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		resp.Body.Close()
+		cancel()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return fmt.Errorf("企业微信返回 HTTP %d", resp.StatusCode)
 		}
 		var wxResp struct {
-			ErrCode int    `json:"errcode"`
-			ErrMsg  string `json:"errmsg"`
+			ErrCode     int    `json:"errcode"`
+			ErrMsg      string `json:"errmsg"`
+			InvalidUser string `json:"invaliduser"`
 		}
 		if err := json.Unmarshal(respBody, &wxResp); err != nil {
 			return errors.New("企业微信响应格式无效")
 		}
 		if wxResp.ErrCode == 0 {
+			if inv := stripCRLF(wxResp.InvalidUser); inv != "" {
+				return fmt.Errorf("企业微信存在无效接收成员：%s", inv)
+			}
 			return nil
 		}
 		// Token expired / invalid: refresh once and retry.
-		if attempt == 0 && (wxResp.ErrCode == 40014 || wxResp.ErrCode == 41001 || wxResp.ErrCode == 42001) {
+		if attempt == 0 && (wxResp.ErrCode == 40001 || wxResp.ErrCode == 40014 || wxResp.ErrCode == 41001 || wxResp.ErrCode == 42001) {
 			continue
 		}
 		if msg := stripCRLF(wxResp.ErrMsg); msg != "" {
@@ -1812,7 +1904,7 @@ func (nm *notificationManager) sendTelegram(ctx context.Context, cfg telegramSto
 	if strings.ContainsAny(token, " \t\r\n/") {
 		return errors.New("Telegram Bot Token 格式无效")
 	}
-	text := fmt.Sprintf("[%s] %s\n%s\n\n主机：%s\n时间：%s", strings.ToUpper(p.Severity), p.Title, p.Body, p.Host, p.At)
+	text := truncateRunes(fmt.Sprintf("[%s] %s\n%s\n\n主机：%s\n时间：%s", strings.ToUpper(p.Severity), p.Title, p.Body, p.Host, p.At), 4096)
 	body, err := json.Marshal(map[string]string{
 		"chat_id": chatID,
 		"text":    text,
@@ -1873,18 +1965,20 @@ func (nm *notificationManager) sendSMTP(ctx context.Context, cfg smtpStored, p a
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(cfg.Port))
-	dialer := &net.Dialer{Timeout: notificationTimeout}
 	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 
-	var conn net.Conn
-	if tlsMode == "tls" {
-		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: tlsCfg}
-		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-	}
+	rawConn, err := notificationSafeDialContext(ctx, "tcp", addr)
 	if err != nil {
 		return errors.New("连接 SMTP 服务器失败")
+	}
+	var conn net.Conn = rawConn
+	if tlsMode == "tls" {
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return errors.New("SMTP TLS 握手失败")
+		}
+		conn = tlsConn
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {

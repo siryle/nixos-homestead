@@ -35,7 +35,7 @@ import {
   isTaskActive,
   isTransferTask,
   type WorkspaceTask,
-} from './TaskCenter';
+} from '../lib/taskUtils';
 import type { StoragePoolEntry } from './desktop/SystemWidget';
 
 interface ClassicSidebarShellProps {
