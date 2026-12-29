@@ -82,6 +82,9 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 		if task.Type == "script" {
 			source = "scripts"
 		}
+		if task.Type == "data-backup" {
+			source = "system"
+		}
 		status := taskStatus(string(task.Status))
 		output := ""
 		if detail {
@@ -102,7 +105,7 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 			TotalBytes: task.TotalBytes,
 			SpeedBps:   task.SpeedBps,
 			Output:     output,
-			CanCancel:  taskActive(status) && (source == "files" || source == "scripts"),
+			CanCancel:  taskActive(status) && (source == "files" || source == "scripts" || task.Type == "data-backup"),
 		})
 	}
 	if user.Role == "admin" && s.spApp != nil {

@@ -955,6 +955,38 @@ export default function App() {
     setCtxMenu(null);
   }, [showToast]);
 
+  useEffect(() => {
+    const onExpired = () => {
+      if (!currentUser.current) return;
+      currentUser.current = null;
+      ++refreshGeneration.current;
+      ++hardwareGeneration.current;
+      setAuthUser(null);
+      setSnapshot(null);
+      setHardware(null);
+      setTasks([]);
+      setTasksConnected(false);
+      prevTaskStates.current.clear();
+      setActiveModalTaskId(null);
+      setPendingTaskId(null);
+      setSearchOpen(false);
+      setShortcutsOpen(false);
+      setGlobalShare(null);
+      setPendingCompose(null);
+      setPendingStackEditor(null);
+      setPendingSettingsTab(null);
+      setFileFolder('');
+      setClassicPage('files');
+      setClassicTermMounted(false);
+      dispatchWin({ type: 'reset' });
+      setMenuOpen(false);
+      setCtxMenu(null);
+      showToast('登录会话已过期，请重新登录');
+    };
+    window.addEventListener('harbordesk:session-expired', onExpired);
+    return () => window.removeEventListener('harbordesk:session-expired', onExpired);
+  }, [showToast]);
+
   const openShortcutMenu = useCallback(
     (source: 'desktop' | 'menu' | 'empty', appId: PageId | undefined, x: number, y: number) => {
       const clampedX = Math.max(8, Math.min(window.innerWidth - 168, x));

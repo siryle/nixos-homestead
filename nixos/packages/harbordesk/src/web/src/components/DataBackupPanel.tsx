@@ -13,9 +13,11 @@ import {
   Pencil,
   CheckCircle2,
   AlertTriangle,
+  Unlock,
 } from 'lucide-react';
 import { request } from '../api';
-import { formatTime } from '../lib/format';
+import { formatDuration, formatTime } from '../lib/format';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { ScheduleField } from './ScheduleField';
@@ -145,22 +147,16 @@ function splitLines(text: string): string[] {
     .filter(Boolean);
 }
 
-function formatDuration(ms?: number): string {
-  if (!ms || ms < 0) return '—';
-  if (ms < 1000) return `${ms} ms`;
-  const sec = Math.round(ms / 1000);
-  if (sec < 60) return `${sec} 秒`;
-  return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
-}
-
 export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void }) {
+  const visible = useWindowVisible();
   const [status, setStatus] = useState<DataBackupStatus | null>(null);
   const [jobs, setJobs] = useState<DataBackupJob[]>([]);
   const [history, setHistory] = useState<DataBackupRunRecord[]>([]);
   const [usbVolumes, setUsbVolumes] = useState<ExternalVolume[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [runningId, setRunningId] = useState<string | null>(null);
+  const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
+  const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
   // USB one-click backup state
   const [usbMount, setUsbMount] = useState('');
@@ -193,23 +189,30 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         request<{ items: DataBackupRunRecord[] }>('/api/harbordesk/data-backups/history'),
         request<ExternalVolume[]>('/api/host/disks/media'),
       ]);
+      const errs: string[] = [];
       if (stRes.status === 'fulfilled' && stRes.value) setStatus(stRes.value);
+      else if (stRes.status === 'rejected') errs.push((stRes.reason as Error)?.message || '状态读取失败');
       if (jobsRes.status === 'fulfilled') {
         setJobs(Array.isArray(jobsRes.value?.items) ? jobsRes.value.items : []);
+      } else if (jobsRes.status === 'rejected') {
+        errs.push((jobsRes.reason as Error)?.message || '任务读取失败');
       }
       if (histRes.status === 'fulfilled') {
         setHistory(Array.isArray(histRes.value?.items) ? histRes.value.items : []);
+      } else if (histRes.status === 'rejected') {
+        errs.push((histRes.reason as Error)?.message || '历史读取失败');
       }
       if (mediaRes.status === 'fulfilled' && Array.isArray(mediaRes.value)) {
         const mountedUSB = mediaRes.value.filter(
           (v) => v.external && v.mounted && !v.readOnly,
         );
         setUsbVolumes(mountedUSB);
-        if (mountedUSB.length > 0) {
-          setUsbMount((cur) => cur || mountedUSB[0].mountPoint);
-        }
+        setUsbMount((cur) => {
+          if (cur && mountedUSB.some((v) => v.mountPoint === cur)) return cur;
+          return mountedUSB[0]?.mountPoint ?? '';
+        });
       }
-      setError('');
+      setError(errs.join('；'));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -220,6 +223,19 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const anyRunning =
+    (status?.runningJobIds?.length ?? 0) > 0 ||
+    jobs.some((j) => j.running) ||
+    Object.values(runningIds).some(Boolean);
+
+  useEffect(() => {
+    if (!visible || !anyRunning) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadAll();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [visible, anyRunning, loadAll]);
 
   function openCreateModal(kind: 'restic' | 'rclone' = 'restic') {
     setJobModal({
@@ -301,19 +317,45 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   }
 
   async function runJobNow(job: DataBackupJob, dryRun = false) {
-    setRunningId(job.id);
+    setRunningIds((prev) => ({ ...prev, [job.id]: true }));
     try {
-      const rec = await request<DataBackupRunRecord>(
-        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/run`,
+      const res = await request<{ task?: { id: string }; summary?: string }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/run?async=1`,
         { method: 'POST', body: JSON.stringify({ dryRun }) },
       );
-      onToast(rec.summary || `${job.name} 执行完成`);
+      if (res.task) {
+        window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
+        onToast(`已提交任务「${job.name}${dryRun ? '（演练）' : ''}」，可在操作中心查看进度`);
+      } else {
+        onToast(res.summary || `${job.name} 执行完成`);
+      }
       await loadAll();
     } catch (e) {
       onToast(`执行失败：${(e as Error).message}`);
       await loadAll();
     } finally {
-      setRunningId(null);
+      setRunningIds((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+    }
+  }
+
+  async function unlockJob(job: DataBackupJob) {
+    if (unlockingId) return;
+    setUnlockingId(job.id);
+    try {
+      await request(`/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/unlock`, {
+        method: 'POST',
+        body: '{}',
+      });
+      onToast(`已解除 Restic 仓库锁：${job.name}`);
+      await loadAll();
+    } catch (e) {
+      onToast(`解锁失败：${(e as Error).message}`);
+    } finally {
+      setUnlockingId(null);
     }
   }
 
@@ -343,8 +385,8 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     if (!snapJob || !restoreSnapId || !restoreDir.trim() || restoring) return;
     setRestoring(true);
     try {
-      await request(
-        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(snapJob.id)}/restore`,
+      const res = await request<{ task?: { id: string } }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(snapJob.id)}/restore?async=1`,
         {
           method: 'POST',
           body: JSON.stringify({
@@ -353,8 +395,14 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }),
         },
       );
-      onToast(`已将快照 ${restoreSnapId} 恢复至 ${restoreDir.trim()}`);
+      if (res.task) {
+        window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
+        onToast(`已提交快照 ${restoreSnapId} 恢复任务至 ${restoreDir.trim()}，可在操作中心查看进度`);
+      } else {
+        onToast(`已将快照 ${restoreSnapId} 恢复至 ${restoreDir.trim()}`);
+      }
       setSnapJob(null);
+      await loadAll();
     } catch (e) {
       onToast(`快照恢复失败：${(e as Error).message}`);
     } finally {
@@ -366,8 +414,8 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     if (!usbMount || usbBusy) return;
     setUsbBusy(true);
     try {
-      const rec = await request<DataBackupRunRecord>(
-        '/api/harbordesk/data-backups/usb-backup',
+      const res = await request<{ task?: { id: string }; summary?: string }>(
+        '/api/harbordesk/data-backups/usb-backup?async=1',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -380,11 +428,19 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }),
         },
       );
-      onToast(
-        dryRun
-          ? rec.summary || 'USB 备份演练完成'
-          : `${rec.summary || 'USB 一键备份完成'}（缓存已落盘，可安全弹出外接盘）`,
-      );
+      if (res.task) {
+        window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
+        onToast(`已提交 USB 一键备份${dryRun ? '演练' : ''}任务，完成后自动落盘（sync）`);
+      } else {
+        onToast(
+          dryRun
+            ? res.summary || 'USB 备份演练完成'
+            : `${res.summary || 'USB 一键备份完成'}（缓存已落盘，可安全弹出外接盘）`,
+        );
+      }
+      if (usbEngine === 'restic') {
+        setUsbPassword('');
+      }
       await loadAll();
     } catch (e) {
       onToast(`USB 备份失败：${(e as Error).message}`);
@@ -459,7 +515,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             </div>
           ) : (
             jobs.map((job) => {
-              const isBusy = job.running || runningId === job.id;
+              const isBusy = job.running || Boolean(runningIds[job.id]);
               return (
                 <div
                   key={job.id}
@@ -531,14 +587,25 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                       演练
                     </button>
                     {job.kind === 'restic' && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void openSnapshots(job)}
-                        className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
-                      >
-                        <RotateCcw className="w-3 h-3" /> 快照与恢复
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void openSnapshots(job)}
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
+                        >
+                          <RotateCcw className="w-3 h-3" /> 快照与恢复
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || unlockingId === job.id}
+                          title="清理因异常中断遗留的 Restic 仓库锁"
+                          onClick={() => void unlockJob(job)}
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
+                        >
+                          <Unlock className="w-3 h-3" /> {unlockingId === job.id ? '解锁中…' : '解锁'}
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -894,22 +961,49 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
               </label>
             )}
 
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">
-                自定义 rclone.conf（可选，加密保存；Restic 使用 rclone: 仓库时也适用）
-              </span>
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--fg-2)]">
+                  自定义 rclone.conf（可选，加密保存；Restic 使用 rclone: 仓库时也适用）
+                </span>
+                {jobModal.hasRcloneConfig && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-3)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={jobModal.clearRcloneConfig}
+                      onChange={(e) =>
+                        setJobModal({
+                          ...jobModal,
+                          clearRcloneConfig: e.target.checked,
+                          rcloneConfig: e.target.checked ? '' : jobModal.rcloneConfig,
+                        })
+                      }
+                    />
+                    清除已保存配置
+                  </label>
+                )}
+              </div>
               <textarea
                 rows={3}
+                disabled={jobModal.clearRcloneConfig}
                 value={jobModal.rcloneConfig}
-                onChange={(e) => setJobModal({ ...jobModal, rcloneConfig: e.target.value })}
-                placeholder={
-                  jobModal.hasRcloneConfig
-                    ? '已保存自定义 rclone.conf（留空保持不变）'
-                    : '[s3]\ntype = s3\nprovider = ...'
+                onChange={(e) =>
+                  setJobModal({
+                    ...jobModal,
+                    rcloneConfig: e.target.value,
+                    clearRcloneConfig: e.target.value ? false : jobModal.clearRcloneConfig,
+                  })
                 }
-                className={`${fieldClass} font-mono-num py-2`}
+                placeholder={
+                  jobModal.clearRcloneConfig
+                    ? '保存后将清除已保存的 rclone.conf'
+                    : jobModal.hasRcloneConfig
+                      ? '已保存自定义 rclone.conf（留空保持不变）'
+                      : '[s3]\ntype = s3\nprovider = ...'
+                }
+                className={`${fieldClass} font-mono-num py-2 disabled:opacity-55`}
               />
-            </label>
+            </div>
 
             <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">排除规则（每行一个）</span>

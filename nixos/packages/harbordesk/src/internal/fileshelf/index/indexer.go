@@ -240,12 +240,15 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 		isDir bool
 		mtime int64
 	}
+	const maxInMemoryScanRows = 250000
 	existing := make(map[string]existingMeta)
+	useInMemoryDiff := false
 	if reader := idx.searchDB.Reader(); reader != nil {
 		rows, err := reader.QueryContext(ctx, `SELECT rel_path, name, size, is_dir, mtime FROM file_entries WHERE mount_id = ?`, m.ID)
 		if err != nil {
 			return 0, err
 		}
+		overflow := false
 		for rows.Next() {
 			var relPath, name string
 			var size, mtime int64
@@ -253,6 +256,10 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 			if err := rows.Scan(&relPath, &name, &size, &isDirInt, &mtime); err != nil {
 				_ = rows.Close()
 				return 0, err
+			}
+			if len(existing) >= maxInMemoryScanRows {
+				overflow = true
+				break
 			}
 			existing[relPath] = existingMeta{
 				name:  name,
@@ -266,6 +273,12 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 			return 0, err
 		}
 		_ = rows.Close()
+		if overflow {
+			// Fall back to bounded DB-side epoch tracking on very large mounts.
+			existing = nil
+		} else {
+			useInMemoryDiff = true
+		}
 	}
 
 	var batch []scannedEntry
@@ -295,14 +308,16 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 	emit := func(rel, name string, isDir bool, size, mtime int64) error {
 		seenCount++
 		pendingProgress++
-		if ex, ok := existing[rel]; ok {
-			delete(existing, rel)
-			if ex.name == name && ex.size == size && ex.isDir == isDir && ex.mtime == mtime {
-				if pendingProgress >= reindexBatchSize && onBatch != nil {
-					onBatch(pendingProgress)
-					pendingProgress = 0
+		if useInMemoryDiff {
+			if ex, ok := existing[rel]; ok {
+				delete(existing, rel)
+				if ex.name == name && ex.size == size && ex.isDir == isDir && ex.mtime == mtime {
+					if pendingProgress >= reindexBatchSize && onBatch != nil {
+						onBatch(pendingProgress)
+						pendingProgress = 0
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		batch = append(batch, scannedEntry{
@@ -338,23 +353,33 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 		return totalChanged, nil
 	}
 
-	// Delete only entries that disappeared since the scan started, preserving any
-	// concurrent UpsertMeta/UpsertLocalTree writes that received a newer epoch.
-	if len(existing) > 0 {
-		stale := make([]string, 0, len(existing))
-		for relPath := range existing {
-			stale = append(stale, relPath)
+	if useInMemoryDiff {
+		// Delete only entries that disappeared since the scan started, preserving any
+		// concurrent UpsertMeta/UpsertLocalTree writes that received a newer epoch.
+		if len(existing) > 0 {
+			stale := make([]string, 0, len(existing))
+			for relPath := range existing {
+				stale = append(stale, relPath)
+			}
+			for i := 0; i < len(stale); i += reindexBatchSize {
+				end := i + reindexBatchSize
+				if end > len(stale) {
+					end = len(stale)
+				}
+				deleted, err := idx.deleteStaleBatch(ctx, m.ID, epoch, stale[i:end])
+				if err != nil {
+					return totalChanged, err
+				}
+				totalChanged += deleted
+			}
 		}
-		for i := 0; i < len(stale); i += reindexBatchSize {
-			end := i + reindexBatchSize
-			if end > len(stale) {
-				end = len(stale)
-			}
-			deleted, err := idx.deleteStaleBatch(ctx, m.ID, epoch, stale[i:end])
-			if err != nil {
-				return totalChanged, err
-			}
-			totalChanged += deleted
+	} else {
+		res, err := idx.searchDB.SQL.ExecContext(ctx, `DELETE FROM file_entries WHERE mount_id = ? AND scan_epoch < ?`, m.ID, epoch)
+		if err != nil {
+			return totalChanged, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalChanged += n
 		}
 	}
 	return totalChanged, nil
@@ -405,7 +430,8 @@ func (idx *Indexer) applyScanBatch(ctx context.Context, mountID, epoch int64, ba
 		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
 			name=excluded.name, ext=excluded.ext, kind=excluded.kind,
 			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
-			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`)
+			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)
+		WHERE excluded.scan_epoch >= file_entries.scan_epoch`)
 	if err != nil {
 		return 0, err
 	}

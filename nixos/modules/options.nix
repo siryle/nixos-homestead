@@ -509,6 +509,156 @@ in
       };
     };
 
+    snapraid = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Enable declarative SnapRAID parity protection across data disks.";
+      };
+
+      parityFiles = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Parity file paths on dedicated parity disk(s), e.g. [ \"/mnt/parity/snapraid.parity\" ].";
+      };
+
+      contentFiles = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "SnapRAID content database paths (at least 2 on different disks recommended).";
+      };
+
+      dataDisks = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Map of SnapRAID data disk IDs to mount directories, e.g. { d1 = \"/srv/storage\"; }.";
+      };
+
+      exclude = mkOption {
+        type = types.listOf types.str;
+        default = [ "*.unrecoverable" "/tmp/" "/lost+found/" ".smb_recycle/" ".fileshelf_trash/" ];
+        description = "Patterns excluded from SnapRAID sync and scrub.";
+      };
+
+      syncSchedule = mkOption {
+        type = types.str;
+        default = "daily";
+        description = "Systemd OnCalendar schedule for snapraid sync.";
+      };
+
+      scrubEnable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Enable periodic SnapRAID scrub to detect silent bit-rot.";
+      };
+
+      scrubSchedule = mkOption {
+        type = types.str;
+        default = "weekly";
+        description = "Systemd OnCalendar schedule for snapraid scrub.";
+      };
+
+      scrubPercent = mkOption {
+        type = types.ints.between 1 100;
+        default = 8;
+        description = "Percentage of array to scrub per run.";
+      };
+
+      scrubOlderThanDays = mkOption {
+        type = types.ints.between 0 365;
+        default = 10;
+        description = "Only scrub blocks older than this many days.";
+      };
+    };
+
+    httpsProxy = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Enable built-in Caddy HTTPS reverse proxy in front of HarborDesk.";
+      };
+
+      domain = mkOption {
+        type = types.str;
+        default = "";
+        description = "Domain name served by Caddy (e.g. nas.example.com).";
+      };
+
+      acmeEmail = mkOption {
+        type = types.str;
+        default = "";
+        description = "Optional contact email for ACME certificate issuance.";
+      };
+
+      internalTLS = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Use Caddy internal CA certificate instead of public ACME (suitable for LAN-only domains).";
+      };
+
+      openFirewall = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Open TCP ports 80 and 443 on the firewall.";
+      };
+
+      extraConfig = mkOption {
+        type = types.lines;
+        default = "";
+        description = "Additional Caddyfile directives inside the virtualHost block.";
+      };
+
+      ddns = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Enable ddclient dynamic DNS updates for httpsProxy.domain.";
+        };
+
+        protocol = mkOption {
+          type = types.str;
+          default = "cloudflare";
+          description = "ddclient protocol (e.g. cloudflare, duckdns, namecheap).";
+        };
+
+        server = mkOption {
+          type = types.str;
+          default = "";
+          description = "Optional ddclient server hostname override.";
+        };
+
+        username = mkOption {
+          type = types.str;
+          default = "";
+          description = "ddclient username (for Cloudflare API token use \"token\").";
+        };
+
+        passwordFile = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Runtime file containing the DDNS password or API token.";
+        };
+
+        interval = mkOption {
+          type = types.str;
+          default = "5min";
+          description = "ddclient check interval.";
+        };
+
+        usev4 = mkOption {
+          type = types.str;
+          default = "webv4, webv4=ipify-ipv4";
+          description = "ddclient IPv4 discovery method.";
+        };
+
+        usev6 = mkOption {
+          type = types.str;
+          default = "disabled";
+          description = "ddclient IPv6 discovery method.";
+        };
+      };
+    };
+
     maintenance = {
       gc = {
         enable = mkOption {
@@ -773,6 +923,38 @@ in
         description = mapHost [ "ups" "description" ];
         username = mapHost [ "ups" "username" ];
         passwordFile = mapHost [ "ups" "passwordFile" ];
+      };
+
+      snapraid = {
+        enable = mapHost [ "snapraid" "enable" ];
+        parityFiles = mapHost [ "snapraid" "parityFiles" ];
+        contentFiles = mapHost [ "snapraid" "contentFiles" ];
+        dataDisks = mapHost [ "snapraid" "dataDisks" ];
+        exclude = mapHost [ "snapraid" "exclude" ];
+        syncSchedule = mapHost [ "snapraid" "syncSchedule" ];
+        scrubEnable = mapHost [ "snapraid" "scrubEnable" ];
+        scrubSchedule = mapHost [ "snapraid" "scrubSchedule" ];
+        scrubPercent = mapHost [ "snapraid" "scrubPercent" ];
+        scrubOlderThanDays = mapHost [ "snapraid" "scrubOlderThanDays" ];
+      };
+
+      httpsProxy = {
+        enable = mapHost [ "httpsProxy" "enable" ];
+        domain = mapHost [ "httpsProxy" "domain" ];
+        acmeEmail = mapHost [ "httpsProxy" "acmeEmail" ];
+        internalTLS = mapHost [ "httpsProxy" "internalTLS" ];
+        openFirewall = mapHost [ "httpsProxy" "openFirewall" ];
+        extraConfig = mapHost [ "httpsProxy" "extraConfig" ];
+        ddns = {
+          enable = mapHost [ "httpsProxy" "ddns" "enable" ];
+          protocol = mapHost [ "httpsProxy" "ddns" "protocol" ];
+          server = mapHost [ "httpsProxy" "ddns" "server" ];
+          username = mapHost [ "httpsProxy" "ddns" "username" ];
+          passwordFile = mapHost [ "httpsProxy" "ddns" "passwordFile" ];
+          interval = mapHost [ "httpsProxy" "ddns" "interval" ];
+          usev4 = mapHost [ "httpsProxy" "ddns" "usev4" ];
+          usev6 = mapHost [ "httpsProxy" "ddns" "usev6" ];
+        };
       };
 
       maintenance = {

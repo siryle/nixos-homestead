@@ -47,6 +47,7 @@ import { ScheduleField } from './ScheduleField';
 import { UsersPanel } from './UsersPanel';
 import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
+import { TabErrorBoundary } from './TabErrorBoundary';
 
 const NotificationsPanel = lazy(() =>
   import('./NotificationsPanel').then((m) => ({ default: m.NotificationsPanel })),
@@ -205,6 +206,16 @@ export function SettingsView({
 
   const savedAutomation = useRef(automation);
   const [savingAutomation, setSavingAutomation] = useState(false);
+  const automationDirty = serializeAutomation(autoDraft) !== serializeAutomation(automation);
+  useEffect(() => {
+    if (!automationDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [automationDirty]);
   useEffect(() => {
     const prevSaved = savedAutomation.current;
     savedAutomation.current = automation;
@@ -906,9 +917,11 @@ export function SettingsView({
               {isAdmin && (
                 <>
                   <WorkspaceBackupsPanel />
-                  <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载用户数据备份模块…</div>}>
-                    <DataBackupPanel onToast={onToast} />
-                  </Suspense>
+                  <TabErrorBoundary label="用户数据备份">
+                    <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载用户数据备份模块…</div>}>
+                      <DataBackupPanel onToast={onToast} />
+                    </Suspense>
+                  </TabErrorBoundary>
                   <section className="rounded-[14px] hd-card p-5 space-y-4">
                     <h2 className="text-sm font-semibold">应用栈配置定时备份</h2>
                     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -930,23 +943,29 @@ export function SettingsView({
 
           {/* Tab 4: Alert Notifications */}
           {tab === 'notifications' && isAdmin && (
-            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载通知设置…</div>}>
-              <NotificationsPanel onToast={onToast} />
-            </Suspense>
+            <TabErrorBoundary label="通知与告警">
+              <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载通知设置…</div>}>
+                <NotificationsPanel onToast={onToast} />
+              </Suspense>
+            </TabErrorBoundary>
           )}
 
           {/* Tab 5: UPS Power Protection */}
           {tab === 'ups' && isAdmin && (
-            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载 UPS 断电保护…</div>}>
-              <UpsPanel onToast={onToast} />
-            </Suspense>
+            <TabErrorBoundary label="电源与 UPS">
+              <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载 UPS 断电保护…</div>}>
+                <UpsPanel onToast={onToast} />
+              </Suspense>
+            </TabErrorBoundary>
           )}
 
           {/* Tab 6: NixOS Updates, Rollback, GC & Power */}
           {tab === 'updates' && isAdmin && (
-            <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载系统更新…</div>}>
-              <SystemUpdateView onToast={onToast} />
-            </Suspense>
+            <TabErrorBoundary label="系统更新">
+              <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载系统更新…</div>}>
+                <SystemUpdateView onToast={onToast} />
+              </Suspense>
+            </TabErrorBoundary>
           )}
         </div>
       </div>

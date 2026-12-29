@@ -935,9 +935,10 @@ export function NotificationsPanel({
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* Webhook */}
         <section className="rounded-[14px] hd-card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+          <div className={`flex items-center justify-between gap-2 px-4 py-3 ${openChannels.webhook ? 'border-b border-[var(--border)]' : ''}`}>
             <button
               type="button"
+              aria-expanded={openChannels.webhook}
               onClick={() => toggleChannelOpen('webhook')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -946,8 +947,13 @@ export function NotificationsPanel({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               )}
-              <Webhook className="w-4 h-4 text-[var(--accent)]" />
+              <Webhook className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <span>Webhook</span>
+              {!openChannels.webhook && draft.webhook.url && (
+                <span className="text-[11px] font-normal text-[var(--fg-3)] font-mono-num truncate max-w-[180px]">
+                  {draft.webhook.url.replace(/^https?:\/\//, '')}
+                </span>
+              )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
               <label
@@ -1015,9 +1021,10 @@ export function NotificationsPanel({
 
         {/* WeCom / 企业微信 */}
         <section className="rounded-[14px] hd-card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+          <div className={`flex items-center justify-between gap-2 px-4 py-3 ${openChannels.wecom ? 'border-b border-[var(--border)]' : ''}`}>
             <button
               type="button"
+              aria-expanded={openChannels.wecom}
               onClick={() => toggleChannelOpen('wecom')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1026,8 +1033,13 @@ export function NotificationsPanel({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               )}
-              <MessageSquare className="w-4 h-4 text-[var(--accent)]" />
+              <MessageSquare className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <span>企业微信</span>
+              {!openChannels.wecom && draft.wecom.corpId && (
+                <span className="text-[11px] font-normal text-[var(--fg-3)] font-mono-num truncate max-w-[160px]">
+                  {draft.wecom.corpId}{draft.wecom.agentId ? ` · ${draft.wecom.agentId}` : ''}
+                </span>
+              )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
               <label
@@ -1153,9 +1165,10 @@ export function NotificationsPanel({
 
         {/* Telegram */}
         <section className="rounded-[14px] hd-card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+          <div className={`flex items-center justify-between gap-2 px-4 py-3 ${openChannels.telegram ? 'border-b border-[var(--border)]' : ''}`}>
             <button
               type="button"
+              aria-expanded={openChannels.telegram}
               onClick={() => toggleChannelOpen('telegram')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1164,8 +1177,13 @@ export function NotificationsPanel({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               )}
-              <Send className="w-4 h-4 text-[var(--accent)]" />
+              <Send className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <span>Telegram</span>
+              {!openChannels.telegram && draft.telegram.chatId && (
+                <span className="text-[11px] font-normal text-[var(--fg-3)] font-mono-num truncate max-w-[160px]">
+                  {draft.telegram.chatId}
+                </span>
+              )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
               <label
@@ -1233,9 +1251,10 @@ export function NotificationsPanel({
 
         {/* SMTP */}
         <section className="rounded-[14px] hd-card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
+          <div className={`flex items-center justify-between gap-2 px-4 py-3 ${openChannels.smtp ? 'border-b border-[var(--border)]' : ''}`}>
             <button
               type="button"
+              aria-expanded={openChannels.smtp}
               onClick={() => toggleChannelOpen('smtp')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1244,8 +1263,13 @@ export function NotificationsPanel({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               )}
-              <Mail className="w-4 h-4 text-[var(--accent)]" />
+              <Mail className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <span>SMTP 邮件</span>
+              {!openChannels.smtp && draft.smtp.host && (
+                <span className="text-[11px] font-normal text-[var(--fg-3)] font-mono-num truncate max-w-[160px]">
+                  {draft.smtp.host}
+                </span>
+              )}
             </button>
             <div className="flex items-center gap-2 shrink-0">
               <label

@@ -63,6 +63,16 @@ export function formatRate(bytesPerSec?: number | null): string {
   return `${Math.round(bytesPerSec)} B/s`;
 }
 
+export function formatDuration(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${min} 分 ${rem} 秒`;
+}
+
 export function formatTime(raw?: unknown, fallback = '—'): string {
   if (raw == null || raw === '') return fallback;
   const d =

@@ -43,6 +43,11 @@ battery.runtime: 300
 	if rLB.State != "low_battery" {
 		t.Fatalf("expected low_battery when charge <= lowBatteryPct, got %s", rLB.State)
 	}
+
+	rEmpty := parseUpscOutput("battery.charge: 99\n", "ups@127.0.0.1:3493", 25, now)
+	if rEmpty.State != "unknown" {
+		t.Fatalf("expected unknown state when ups.status missing, got %s", rEmpty.State)
+	}
 }
 
 func TestUPSMonitorAlertsAndAutoShutdown(t *testing.T) {
@@ -129,5 +134,39 @@ func TestUPSMonitorAlertsAndAutoShutdown(t *testing.T) {
 	um.pollOnce(context.Background())
 	if len(alerts) != alertsBefore+1 {
 		t.Fatalf("expected 1 comm alert on 3rd failure, got %v", alerts[alertsBefore:])
+	}
+
+	// Verify failed poweroff resets shutdownTriggered so it retries after backoff.
+	um.mu.Lock()
+	um.failStreak = 0
+	um.shutdownSince = now.Add(-60 * time.Second)
+	um.shutdownTriggered = false
+	um.poweroffRetryAt = time.Time{}
+	um.mu.Unlock()
+	powerCalls := 0
+	um.poweroffFn = func(_ context.Context) error {
+		powerCalls++
+		if powerCalls == 1 {
+			return errors.New("syshelper transient error")
+		}
+		return nil
+	}
+	currentErr = nil
+	currentOut = "ups.status: OB DISCHRG\nbattery.charge: 10\nbattery.runtime: 120\n"
+	um.pollOnce(context.Background())
+	if powerCalls != 1 {
+		t.Fatalf("expected first poweroff attempt, got %d", powerCalls)
+	}
+	// Before 30s backoff expires, should not retry.
+	now = now.Add(15 * time.Second)
+	um.pollOnce(context.Background())
+	if powerCalls != 1 {
+		t.Fatalf("expected backoff to suppress immediate retry, got %d", powerCalls)
+	}
+	// After 30s backoff, should retry and succeed.
+	now = now.Add(20 * time.Second)
+	um.pollOnce(context.Background())
+	if powerCalls != 2 {
+		t.Fatalf("expected retry after backoff, got %d", powerCalls)
 	}
 }

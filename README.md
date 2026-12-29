@@ -2,8 +2,8 @@
 
 基于 **NixOS 26.11** 的自托管家庭 NAS 项目：系统与服务配置全部纳入 Git 管理，应用数据独立保留在数据盘。
 
-- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-74-link`）
-- **管理工作台**：HarborDesk `v1.3.6`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
+- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-76-link`）
+- **管理工作台**：HarborDesk `v1.3.8`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
 - **目标硬件**：`x86_64`、16 GB 内存、UEFI，系统盘与数据盘物理隔离
 
 ## 核心能力
@@ -16,7 +16,9 @@
 | 外接与已有分区 | 支持只读/读写挂载已有 NTFS、exFAT、FAT、EXT、XFS、单设备 Btrfs 及 USB 设备，提供信任自动挂载与安全弹出 |
 | 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su` |
 | 防火墙联动 | 自动管理同网桥发布端口、宿主机网络容器端口、macvlan 互通，以及全部 Docker 桥接容器访问宿主机 HTTP/SMB（`docker.allowBridgeHostAccess = true`） |
-| 离线安装与恢复 | 定制离线 ISO（[校验文件](nixos-homestead-installer-26.11-x86_64.iso.sha256)）开机自动拉起向导，支持纯离线装机、清盘前 `diskseq` 复核及 `--recover` 换盘恢复 |
+| 数据保护与 UPS | 内置 **Restic** 加密版本快照、**Rclone** 云端同步与 **USB 一键备份**（`data-backup.nix`，任务接入操作中心）；支持 **NUT UPS** 实时监控、告警与自动安全关机（`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |
+| 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；预置可选 **Caddy 自动 HTTPS 反代 + DDNS** 模块（`https-proxy.nix`，启用时自动开启 `cookieSecure`） |
+| 离线安装与恢复 | 定制离线 ISO（[校验文件](nixos-homestead-installer-26.11-x86_64.iso.sha256)）开机自动拉起向导，支持纯离线装机、清盘前 `diskseq` 复核及 `--recover`（支持 XFS/ext4/Btrfs）换盘恢复 |
 
 > HarborDesk 自 `v1.1.9` 起已移除 Linky 反代与 `7999` 端口；`enableProxy` / `proxyPort` 配置项已不再生效。
 
@@ -58,6 +60,7 @@ nixos/
     homeserver/                # 通用模板（供离线 ISO 使用）
     homeserver-prod/           # 实机 10.10.10.10 生产配置
   modules/
+    default.nix                # 共享模块导入入口（hosts 与 ISO 复用）
     options.nix                # homestead.* 选项定义与 schema 校验
     base.nix                   # 主机名、网络、用户、SSH、基础包
     net-fallback.nix           # 换主板网卡改名时的单线安全回退
@@ -67,6 +70,10 @@ nixos/
     docker-published-firewall.{nix,py}
     harbordesk.nix             # HarborDesk 服务与灾难恢复首启自检
     harbordesk-syshelper.nix   # 特权助手与升级/回滚/GC/电源包装脚本
+    data-backup.nix            # Restic / Rclone 工具链（默认开启）
+    ups.nix                    # NUT UPS 监控、共享告警队列与自动关机
+    snapraid.nix               # 可选 SnapRAID 校验保护（默认关闭）
+    https-proxy.nix            # 可选 Caddy HTTPS 反代 + DDNS（默认关闭）
     lecoo-ec-hwmon.{nix,c}     # 可选 Lecoo MINI PRO-AHP 风扇 RPM 模块
     maintenance.nix            # GC、optimise、journald、fstrim、smartd 与单元告警
   packages/harbordesk/

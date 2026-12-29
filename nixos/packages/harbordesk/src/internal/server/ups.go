@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	reUPSName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	reUPSName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	reUPSHost = regexp.MustCompile(`^[A-Za-z0-9.:_-]{1,253}$`)
 )
 
@@ -66,19 +66,22 @@ type UPSStatusView struct {
 type upsExecFunc func(ctx context.Context, target string) (string, error)
 
 type upsManager struct {
-	mu               sync.Mutex
-	settingsDoc      *workspace.Document
-	settings         UPSSettings
-	lastReading      UPSReading
-	failStreak       int
-	shutdownSince    time.Time
+	mu                sync.Mutex
+	settingsDoc       *workspace.Document
+	settings          UPSSettings
+	settingsGen       uint64
+	lastReading       UPSReading
+	failStreak        int
+	shutdownSince     time.Time
 	shutdownTriggered bool
-	nowFn            func() time.Time
-	execUpsc         upsExecFunc
-	lookPath         func(string) (string, error)
-	notifyFn         func(event, severity, dedupKey, title, body string)
-	resolveFn        func(event, dedupKey, summary string)
-	poweroffFn       func(ctx context.Context) error
+	poweroffRetryAt   time.Time
+	nowFn             func() time.Time
+	execUpsc          upsExecFunc
+	lookPath          func(string) (string, error)
+	notifyFn          func(event, severity, dedupKey, title, body string)
+	notifySyncFn      func(ctx context.Context, event, severity, dedupKey, title, body string)
+	resolveFn         func(event, dedupKey, summary string)
+	poweroffFn        func(ctx context.Context) error
 }
 
 func defaultUPSSettings() UPSSettings {
@@ -257,7 +260,7 @@ func parseUpscOutput(raw, target string, lowBatteryPct int, now time.Time) UPSRe
 	case lowBatt:
 		r.State = "low_battery"
 	default:
-		r.State = "online"
+		r.State = "unknown"
 	}
 	return r
 }
@@ -317,6 +320,11 @@ func (s *Server) initUPS() error {
 	if err != nil {
 		return err
 	}
+	um.notifySyncFn = func(ctx context.Context, event, severity, dedupKey, title, body string) {
+		if s.notifications != nil {
+			s.notifications.dispatchAlert(ctx, event, severity, dedupKey, title, body, "")
+		}
+	}
 	s.ups = um
 	return nil
 }
@@ -349,14 +357,18 @@ func (um *upsManager) probe(ctx context.Context, st UPSSettings) UPSReading {
 func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 	um.mu.Lock()
 	st := um.settings
+	gen := um.settingsGen
 	um.mu.Unlock()
 	if !st.Enabled {
 		r := UPSReading{State: "disabled", CheckedAt: um.nowFn().UTC().Format(time.RFC3339)}
 		um.mu.Lock()
-		um.lastReading = r
-		um.failStreak = 0
-		um.shutdownSince = time.Time{}
-		um.shutdownTriggered = false
+		if um.settingsGen == gen {
+			um.lastReading = r
+			um.failStreak = 0
+			um.shutdownSince = time.Time{}
+			um.shutdownTriggered = false
+			um.poweroffRetryAt = time.Time{}
+		}
 		um.mu.Unlock()
 		return r
 	}
@@ -368,6 +380,12 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 	var poweroffReason string
 
 	um.mu.Lock()
+	if um.settingsGen != gen {
+		// Settings changed mid-probe; ignore stale reading for state transitions.
+		cur := um.lastReading
+		um.mu.Unlock()
+		return cur
+	}
 	um.lastReading = reading
 	if reading.State == "unreachable" {
 		um.failStreak++
@@ -378,6 +396,10 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 				"UPS 通信中断",
 				fmt.Sprintf("连续 3 次无法连接 NUT 服务 %s：%s", reading.Target, reading.Error))
 		}
+		return reading
+	}
+	if reading.State == "unknown" {
+		um.mu.Unlock()
 		return reading
 	}
 
@@ -402,7 +424,8 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 		if um.shutdownSince.IsZero() {
 			um.shutdownSince = now
 		}
-		if !um.shutdownTriggered && now.Sub(um.shutdownSince) >= time.Duration(st.ShutdownDelaySec)*time.Second {
+		retryReady := um.poweroffRetryAt.IsZero() || !now.Before(um.poweroffRetryAt)
+		if !um.shutdownTriggered && retryReady && now.Sub(um.shutdownSince) >= time.Duration(st.ShutdownDelaySec)*time.Second {
 			um.shutdownTriggered = true
 			shouldPoweroff = true
 			chargeText := "未知"
@@ -415,6 +438,7 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 		um.shutdownSince = time.Time{}
 		if !onBattery {
 			um.shutdownTriggered = false
+			um.poweroffRetryAt = time.Time{}
 		}
 	}
 	um.mu.Unlock()
@@ -451,13 +475,22 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 	}
 
 	if shouldPoweroff {
-		if um.notifyFn != nil {
+		if um.notifySyncFn != nil {
+			nCtx, nCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			um.notifySyncFn(nCtx, "ups", "critical", "ups:shutdown", "UPS 电量告急：正在执行自动安全关机", poweroffReason)
+			nCancel()
+		} else if um.notifyFn != nil {
 			um.notifyFn("ups", "critical", "ups:shutdown", "UPS 电量告急：正在执行自动安全关机", poweroffReason)
 		}
 		if um.poweroffFn != nil {
 			pCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			if err := um.poweroffFn(pCtx); err != nil {
 				log.Printf("[ups] auto-shutdown failed: %v", err)
+				// Reset trigger with short backoff so transient syshelper failures retry before battery dies.
+				um.mu.Lock()
+				um.shutdownTriggered = false
+				um.poweroffRetryAt = um.nowFn().Add(30 * time.Second)
+				um.mu.Unlock()
 			}
 			cancel()
 		}
@@ -584,9 +617,11 @@ func (s *Server) handleUPS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			um.settings = valid
+			um.settingsGen++
 			um.failStreak = 0
 			um.shutdownSince = time.Time{}
 			um.shutdownTriggered = false
+			um.poweroffRetryAt = time.Time{}
 			um.mu.Unlock()
 
 			if valid.Enabled {
@@ -665,6 +700,10 @@ func (s *Server) handleUPSDemo(w http.ResponseWriter, r *http.Request) {
 	sub := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/harbordesk/ups"), "/")
 	if sub == "test" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reading": reading})
+		return
+	}
+	if sub == "settings" {
+		writeJSON(w, http.StatusOK, st)
 		return
 	}
 	writeJSON(w, http.StatusOK, UPSStatusView{

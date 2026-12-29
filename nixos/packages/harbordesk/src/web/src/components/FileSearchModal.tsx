@@ -35,7 +35,7 @@ const SETTINGS_SECTIONS: Array<{ tab: string; title: string; subtitle: string; k
   { tab: 'general', title: '常规与状态', subtitle: '控制面板 · 运行状态与硬件', keywords: 'status hardware cpu memory fan disk' },
   { tab: 'appearance', title: '外观与桌面', subtitle: '控制面板 · 主题、壁纸与桌面布局', keywords: 'theme wallpaper dark light silk aurora reset layout 主题 壁纸 外观 布局' },
   { tab: 'resources', title: '存储与容器', subtitle: '控制面板 · 挂载卷、仓库与自动更新', keywords: 'mount registry update index 挂载 仓库 索引' },
-  { tab: 'system', title: '账户与备份', subtitle: '控制面板 · 账号密码与配置备份', keywords: 'account password backup 账户 密码 备份' },
+  { tab: 'system', title: '账户与备份', subtitle: '控制面板 · 账号密码、两步验证与数据备份', keywords: 'account password backup 2fa totp restic rclone usb snapshot 账户 密码 两步验证 备份 数据备份 快照' },
 ];
 
 export function filterCommandItems(items: CommandItem[], rawQuery: string): CommandItem[] {
@@ -223,6 +223,14 @@ export function FileSearchModal({
       });
     }
     if (isAdmin) {
+      push({
+        id: 'settings:ups',
+        group: 'settings',
+        title: '电源与 UPS',
+        subtitle: '控制面板 · NUT 监控与断电自动关机',
+        keywords: 'ups nut battery power shutdown 电源 电池 断电 自动关机',
+        settingsTab: 'ups',
+      });
       push({
         id: 'settings:notifications',
         group: 'settings',

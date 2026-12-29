@@ -56,7 +56,9 @@
 1. 在 **系统更新 → 灾难恢复** 创建并下载工作台 ZIP，另存到独立介质（含账户、密钥与栈环境变量，按敏感文件保管）。
 2. 检查 ZIP 内 `manifest.json` 的 `recovery`、`storage.uuid`、`network`、`shares` 与 `containers` 字段（若 `inventoryComplete` 为 `false` 需后续手工补齐）。
 3. **另行备份业务数据**：工作台 ZIP 不包含业务文件、数据库、宿主机绑定目录、Docker 镜像与命名卷；原系统 SSD 上的 `/srv/data-ssd/docker` 和 `/srv/data-ssd/files` 请单独保留或备份。
-4. 准备含恢复入口的新版离线 ISO（支持默认 `/srv/storage` 布局、XFS/ext4 主盘及 `/srv/storage/system/harbordesk` + `/srv/storage/stacks`）。
+4. 准备含恢复入口的新版离线 ISO（支持默认 `/srv/storage` 布局、XFS/ext4/Btrfs 主盘及 `/srv/storage/system/harbordesk` + `/srv/storage/stacks`；Btrfs 恢复只读挂载自动使用 `rescue=nologreplay`）。
+
+> **用户数据备份与冗余提示**：工作台 ZIP 仅保护配置与数据库。业务文件请在「控制面板 → 账户与备份」中配置 **Restic 加密版本快照**、**Rclone 云端同步**或 **USB 一键备份**（异步执行，可在操作中心查看进度与取消；若后续新增校验盘，可在 `settings.nix` 启用 `homestead.snapraid`）。
 
 ### 3.2 恢复步骤
 

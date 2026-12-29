@@ -327,13 +327,15 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
     // All notification channels stay collapsed by default until clicked or toggled on.
     assert.equal(document.querySelector('input[aria-label="Webhook Secret"]'), null);
     const webhookToggle = Array.from(document.querySelectorAll('button')).find((b) =>
-      b.textContent?.trim() === 'Webhook',
+      b.textContent?.includes('Webhook'),
     );
     assert.ok(webhookToggle);
+    assert.equal(webhookToggle.getAttribute('aria-expanded'), 'false');
     await act(async () => {
       webhookToggle.click();
       await flush();
     });
+    assert.equal(webhookToggle.getAttribute('aria-expanded'), 'true');
     assert.match(document.body.textContent, /已保存（留空保持不变）/);
 
     const eventsHeading = Array.from(document.querySelectorAll('h2')).find(
@@ -1442,7 +1444,7 @@ test('DataBackupPanel renders Restic/Rclone jobs, readiness badges, and USB one-
           },
         ]);
       }
-      if (u.endsWith('/api/harbordesk/data-backups/usb-backup') && init?.method === 'POST') {
+      if (u.includes('/api/harbordesk/data-backups/usb-backup') && init?.method === 'POST') {
         usbBody = JSON.parse(init.body);
         return Response.json({
           id: 'bk-usb-1',

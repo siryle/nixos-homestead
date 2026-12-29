@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.3.8"
+const Version = "1.3.9"
 
 type ctxKey string
 
@@ -162,6 +162,10 @@ func (s *Server) Router() http.Handler {
 
 			pr.Get("/auth/me", s.handleMe)
 			pr.Post("/auth/password", s.handleChangePassword)
+			pr.Get("/auth/totp/status", s.handleTOTPStatus)
+			pr.Post("/auth/totp/setup", s.handleTOTPSetup)
+			pr.Post("/auth/totp/enable", s.handleTOTPEnable)
+			pr.Post("/auth/totp/disable", s.handleTOTPDisable)
 			pr.Get("/mounts", s.handleListMounts)
 
 			// Files
@@ -397,6 +401,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totpCode"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -410,6 +415,27 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || u == nil {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
+	}
+	if u.TOTPEnabled {
+		if strings.TrimSpace(req.TOTPCode) == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":        "请输入两步验证码（或 8 位恢复码）",
+				"totpRequired": true,
+			})
+			return
+		}
+		ok, _, terr := s.verifyUserTOTPOrRecovery(u, req.TOTPCode)
+		if terr != nil {
+			writeError(w, http.StatusInternalServerError, "校验两步验证失败")
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":        "两步验证码或恢复码无效",
+				"totpRequired": true,
+			})
+			return
+		}
 	}
 	tok, err := s.Auth.IssueToken(u, 7*24*time.Hour)
 	if err != nil {

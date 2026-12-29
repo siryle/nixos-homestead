@@ -10,37 +10,98 @@ let
     else "${storageMount}/system/harbordesk";
   alertQueuePath = "${dataPath}/runtime/alert-queue";
   adminName = homestead.admin.name;
+  nutMonUser = config.power.ups.upsmon.user or "nutmon";
 
+  monitorHost =
+    if cfg.mode == "netclient" then
+      (if lib.hasInfix ":" cfg.host && !(lib.hasPrefix "[" cfg.host) then "[${cfg.host}]" else cfg.host)
+    else
+      "127.0.0.1";
+
+  # Shared dedupKey & resolve contract aligned with internal/server/ups.go.
   upsNotifyScript = pkgs.writeShellApplication {
     name = "harbordesk-ups-notify";
     runtimeInputs = with pkgs; [ coreutils jq util-linux ];
     text = ''
       set -euo pipefail
+      umask 0007
       NOTIFY_TYPE="''${NOTIFYTYPE:-UNKNOWN}"
       UPS_NAME="''${UPSNAME:-${cfg.upsName}}"
       MSG="''${1:-UPS 状态变化: ''${NOTIFY_TYPE}}"
+      storage_mp=${lib.escapeShellArg storageMount}
+      data_dir=${lib.escapeShellArg dataPath}
+      queue_dir=${lib.escapeShellArg alertQueuePath}
 
       severity="warning"
+      dedup="ups:power"
+      title="UPS 状态变更：''${NOTIFY_TYPE}"
+      is_resolve="false"
+
       case "$NOTIFY_TYPE" in
-        ONLINE|COMMOK|REPLBATT_OK) severity="info" ;;
-        LOWBATT|FSD|SHUTDOWN|COMMBAD|NOCOMM) severity="critical" ;;
+        ONBATT)
+          severity="warning"
+          dedup="ups:power"
+          title="市电中断：UPS 已切换电池供电"
+          ;;
+        ONLINE)
+          severity="info"
+          dedup="ups:power"
+          title="市电已恢复正常"
+          is_resolve="true"
+          ;;
+        LOWBATT)
+          severity="critical"
+          dedup="ups:battery"
+          title="UPS 电池电量低"
+          ;;
+        FSD|SHUTDOWN)
+          severity="critical"
+          dedup="ups:shutdown"
+          title="UPS 电量告急：正在执行自动安全关机"
+          ;;
+        COMMBAD|NOCOMM)
+          severity="critical"
+          dedup="ups:comm"
+          title="UPS 通信中断"
+          ;;
+        COMMOK)
+          severity="info"
+          dedup="ups:comm"
+          title="UPS 通信已恢复"
+          is_resolve="true"
+          ;;
+        REPLBATT)
+          severity="warning"
+          dedup="ups:replace"
+          title="UPS 提示需要更换电池"
+          ;;
       esac
 
-      if mountpoint -q ${lib.escapeShellArg storageMount}; then
-        install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- ${lib.escapeShellArg alertQueuePath} 2>/dev/null || true
-        tmp="$(mktemp "${alertQueuePath}/.ups-XXXXXX.tmp")"
+      can_queue=1
+      case "$data_dir" in
+        "$storage_mp"|"$storage_mp"/*)
+          if ! mountpoint -q -- "$storage_mp"; then
+            can_queue=0
+          fi
+          ;;
+      esac
+      if [ "$can_queue" -eq 1 ] && [ -d "$queue_dir" ] && [ -w "$queue_dir" ]; then
+        tmp="$(mktemp "$queue_dir/.ups-XXXXXX.tmp")"
         now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        jq -n \
+        if jq -n \
           --arg event "ups" \
           --arg severity "$severity" \
-          --arg title "UPS 状态变更：''${NOTIFY_TYPE}" \
+          --arg title "$title" \
           --arg body "设备：''${UPS_NAME}；''${MSG}" \
           --arg at "$now_iso" \
-          --arg dedup "ups:''${UPS_NAME}:''${NOTIFY_TYPE}" \
-          '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup}' > "$tmp"
-        chmod 0660 "$tmp" 2>/dev/null || true
-        chown ${lib.escapeShellArg adminName}:${lib.escapeShellArg adminName} "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "${alertQueuePath}/$(date -u +%Y%m%dT%H%M%SZ)-ups-$$.json"
+          --arg dedup "$dedup" \
+          --argjson resolve "$is_resolve" \
+          '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:$resolve}' > "$tmp"; then
+          chmod 0660 "$tmp" || true
+          mv -f "$tmp" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-$$.json"
+        else
+          rm -f "$tmp"
+        fi
       fi
     '';
   };
@@ -52,14 +113,27 @@ in
       message = "homestead.ups.mode must be \"standalone\" or \"netclient\".";
     }
     {
-      assertion = cfg.mode != "netclient" || (cfg.host != "" && cfg.username != "");
-      message = "Set homestead.ups.host and homestead.ups.username when homestead.ups.mode = \"netclient\".";
+      assertion = cfg.username != "" && !(lib.hasInfix " " cfg.username);
+      message = "homestead.ups.username must be non-empty without spaces.";
     }
     {
-      assertion = cfg.passwordFile != null && cfg.passwordFile != "";
-      message = "Set homestead.ups.passwordFile to a runtime secret file path when enabling declarative power.ups.";
+      assertion = cfg.mode != "standalone" || (cfg.driver != "" && cfg.port != "");
+      message = "homestead.ups.driver and port must be non-empty when mode = \"standalone\".";
+    }
+    {
+      assertion = cfg.mode != "netclient" || (cfg.host != "" && !(lib.hasInfix " " cfg.host));
+      message = "Set homestead.ups.host without spaces when homestead.ups.mode = \"netclient\".";
+    }
+    {
+      assertion = cfg.passwordFile != null && lib.hasPrefix "/" cfg.passwordFile && !(lib.hasInfix " " cfg.passwordFile) && !(lib.hasInfix "\n" cfg.passwordFile);
+      message = "Set homestead.ups.passwordFile to a valid absolute runtime secret file path when enabling declarative power.ups.";
     }
   ];
+
+  # Grant NUT upsmon user write access to HarborDesk's alert-queue via the shared group.
+  users.users = lib.mkIf cfg.enable {
+    ${nutMonUser}.extraGroups = [ "harbordesk-alert" ];
+  };
 
   # Always include nut client utilities (upsc) when enabled so HarborDesk UI can monitor
   # local or remote NUT UPS servers without requiring declarative power.ups first.
@@ -82,10 +156,7 @@ in
     upsmon = {
       enable = true;
       monitor.${cfg.upsName} = {
-        system =
-          if cfg.mode == "netclient"
-          then "${cfg.upsName}@${cfg.host}"
-          else "${cfg.upsName}@127.0.0.1";
+        system = "${cfg.upsName}@${monitorHost}";
         powerValue = 1;
         user = cfg.username;
         passwordFile = cfg.passwordFile;

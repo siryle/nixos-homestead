@@ -263,6 +263,6 @@ in
       ${lib.removeSuffix ".service" unit}.unitConfig.OnFailure = [
         "harbordesk-unit-alert@%n.service"
       ];
-    }) activeWatchedUnits
+    }) (lib.filter (u: lib.hasSuffix ".service" u) activeWatchedUnits)
   );
 }

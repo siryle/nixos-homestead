@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.3.8"
+const Version = "1.3.9"
 
 type Config struct {
 	Host             string
@@ -482,6 +482,9 @@ func (s *Server) close() {
 		s.bgCancel()
 	}
 	s.backgroundWG.Wait()
+	if s.dataBackups != nil {
+		s.dataBackups.Close()
+	}
 	if s.scripts != nil {
 		s.scripts.Close()
 	}

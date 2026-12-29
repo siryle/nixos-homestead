@@ -76,6 +76,14 @@ let
       _HD_LOCK_MODE=""
       _HD_RESTORED=0
 
+      case "$STATE_DIR" in
+        "$STORAGE_MP"|"$STORAGE_MP"/*)
+          if ! mountpoint -q -- "$STORAGE_MP"; then
+            echo "ERROR: Storage mount $STORAGE_MP is not mounted; refusing to create $STATE_DIR on root filesystem." >&2
+            exit 1
+          fi
+          ;;
+      esac
       mkdir -p "$STATE_DIR"
       touch "$LOG_FILE"
       exec >> "$LOG_FILE" 2>&1
@@ -299,25 +307,34 @@ let
       }
 
       _HD_UPDATE_LOCK_BAK=""
+      _HD_UPDATE_LOCK_EXISTED=0
       _HD_UPDATE_LOCK_OWNER=""
       _HD_UPDATE_LOCK_MODE=""
 
       restore_update_lock() {
         local lock_file="$FLAKE_ROOT/nixos/flake.lock"
-        if [ -n "$_HD_UPDATE_LOCK_BAK" ] && [ -f "$_HD_UPDATE_LOCK_BAK" ]; then
+        if [ "$_HD_UPDATE_LOCK_EXISTED" -eq 1 ] && [ -n "$_HD_UPDATE_LOCK_BAK" ] && [ -f "$_HD_UPDATE_LOCK_BAK" ]; then
           cp -p "$_HD_UPDATE_LOCK_BAK" "$lock_file" 2>/dev/null || true
           [ -n "$_HD_UPDATE_LOCK_OWNER" ] && chown "$_HD_UPDATE_LOCK_OWNER" "$lock_file" 2>/dev/null || true
           [ -n "$_HD_UPDATE_LOCK_MODE" ] && chmod "$_HD_UPDATE_LOCK_MODE" "$lock_file" 2>/dev/null || true
           rm -f "$_HD_UPDATE_LOCK_BAK"
           _HD_UPDATE_LOCK_BAK=""
+          _HD_UPDATE_LOCK_EXISTED=0
+        elif [ "$_HD_UPDATE_LOCK_EXISTED" -eq 0 ] && [ "$_HD_UPDATE_LOCK_ACTIVE" -eq 1 ]; then
+          rm -f "$lock_file" 2>/dev/null || true
+          _HD_UPDATE_LOCK_ACTIVE=0
         fi
       }
+
+      _HD_UPDATE_LOCK_ACTIVE=0
 
       clear_update_lock_backup() {
         if [ -n "$_HD_UPDATE_LOCK_BAK" ]; then
           rm -f "$_HD_UPDATE_LOCK_BAK"
           _HD_UPDATE_LOCK_BAK=""
         fi
+        _HD_UPDATE_LOCK_EXISTED=0
+        _HD_UPDATE_LOCK_ACTIVE=0
       }
 
       run_flake_update() {
@@ -329,9 +346,12 @@ let
         local before_hash=""
         local after_hash=""
         _HD_UPDATE_LOCK_BAK=""
+        _HD_UPDATE_LOCK_EXISTED=0
+        _HD_UPDATE_LOCK_ACTIVE=1
         _HD_UPDATE_LOCK_OWNER=""
         _HD_UPDATE_LOCK_MODE=""
         if [ -f "$lock_file" ]; then
+          _HD_UPDATE_LOCK_EXISTED=1
           _HD_UPDATE_LOCK_OWNER="$(stat -c '%u:%g' "$lock_file" 2>/dev/null || true)"
           _HD_UPDATE_LOCK_MODE="$(stat -c '%a' "$lock_file" 2>/dev/null || true)"
           before_hash="$(sha256sum "$lock_file" | awk '{print $1}')"

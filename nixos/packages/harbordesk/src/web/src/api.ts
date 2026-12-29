@@ -24,12 +24,21 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    const errMsg =
-      (data as { error?: string; message?: string })?.error ||
-      (data as { message?: string })?.message ||
-      text ||
-      `HTTP ${res.status}`;
-    throw Object.assign(new Error(errMsg), { status: res.status });
+    const errObj = data as { error?: string; message?: string; totpRequired?: boolean };
+    const errMsg = errObj?.error || errObj?.message || text || `HTTP ${res.status}`;
+    if (
+      res.status === 401 &&
+      typeof window !== 'undefined' &&
+      !url.startsWith('/api/auth/login') &&
+      !url.startsWith('/api/auth/setup') &&
+      !url.startsWith('/api/auth/me')
+    ) {
+      window.dispatchEvent(new Event('harbordesk:session-expired'));
+    }
+    throw Object.assign(new Error(errMsg), {
+      status: res.status,
+      totpRequired: Boolean(errObj?.totpRequired),
+    });
   }
   return data as T;
 }
@@ -69,10 +78,15 @@ export function authSetup(
 export function authLogin(
   username: string,
   password: string,
+  totpCode?: string,
 ): Promise<{ user: AuthUser }> {
   return request('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      username,
+      password,
+      ...(totpCode ? { totpCode } : {}),
+    }),
   });
 }
 

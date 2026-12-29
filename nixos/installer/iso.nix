@@ -88,7 +88,7 @@ in
   ];
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
-  boot.supportedFilesystems = [ "xfs" "ext4" "vfat" ];
+  boot.supportedFilesystems = [ "xfs" "ext4" "btrfs" "vfat" ];
 
   image.baseName = lib.mkForce "nixos-homestead-installer-26.11-x86_64";
 

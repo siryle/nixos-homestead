@@ -119,3 +119,35 @@ jobs:
           echo
           nix eval --no-write-lock-file --raw path:./nixos#checks.x86_64-linux.dockerPublishedFirewall.drvPath
           echo
+          nix eval --no-write-lock-file --impure --expr '
+            let
+              flake = builtins.getFlake "path:./nixos";
+              base = flake.nixosConfigurations.homeserver-prod;
+              extended = base.extendModules {
+                modules = [{
+                  homestead.ups = {
+                    enable = true;
+                    mode = "standalone";
+                    driver = "usbhid-ups";
+                    passwordFile = "/run/secrets/upsmon";
+                  };
+                  homestead.snapraid = {
+                    enable = true;
+                    parityFiles = [ "/mnt/parity/snapraid.parity" ];
+                    contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
+                    dataDisks = { d1 = "/srv/storage"; };
+                  };
+                  homestead.httpsProxy = {
+                    enable = true;
+                    domain = "nas.example.com";
+                    internalTLS = true;
+                  };
+                }];
+              };
+            in {
+              upsMode = extended.config.power.ups.mode;
+              snapraid = extended.config.services.snapraid.enable;
+              caddy = extended.config.services.caddy.enable;
+              cookieSecure = extended.config.homestead.harbordesk.cookieSecure;
+            }
+          '

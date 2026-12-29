@@ -197,8 +197,8 @@ let
       management_ports() {
         local pid="$1"
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
-        ss -H -ltnp | awk -v owner="pid=$pid," '
-          index($0,owner) && $4 !~ /^\[?(::ffff:)?127\./ && $4 !~ /^\[?::1(\]|%|:[0-9]+$)/ && match($4,/:[0-9]+$/) {
+        ss -H -ltnp | awk -v owner="pid=$pid," -v owner_end="pid=$pid)" '
+          (index($0,owner) || index($0,owner_end)) && $4 !~ /^\[?(::ffff:)?127\./ && $4 !~ /^\[?::1(\]|%|:[0-9]+$)/ && match($4,/:[0-9]+$/) {
             print substr($4,RSTART+1)
           }' | sort -un
       }

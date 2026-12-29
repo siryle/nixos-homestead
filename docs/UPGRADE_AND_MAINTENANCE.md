@@ -153,6 +153,8 @@ sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 
 | 日期 | 提交 / 世代 | 关键变化 |
 | --- | --- | --- |
+| 2026-12-29 | `6af63f5` / `system-76-link` | 上线 Restic/Rclone/USB 用户数据备份、NUT UPS 断电保护（`ups.nix`），落地全量审计修复，HarborDesk `v1.3.8` |
+| 2026-12-29 | `53eee49` / `system-75-link` | 适配企业微信自建应用通知、合并 SMART 自检至健康与休眠页、精简硬件卡片排版，HarborDesk `v1.3.7` |
 | 2026-12-29 | `cd4929c` / `system-74-link` | 新增 `docker.allowBridgeHostAccess = true`（`homelab-docker-trusted`），放行所有 Docker 桥接容器访问 HarborDesk、Samba（`445`）与宿主机网络端口 |
 | 2026-12-28 | `da7b4a7` / `system-72-link` | 修复 12 项审计问题（安装器 `diskseq` 复核、同名上传冲突、备份完整性与回滚、管理端口防火墙联动、旧脚本迁移、macvlan 路由自愈等），HarborDesk `v1.3.6`，重打离线 ISO |
 | 2026-12-28 | `da824b6` / `system-71-link` | `homeserver-prod` 开启 `allowRootPasswordLogin = true`，`harbordesk.service` 允许内置 Web 终端执行 `sudo`/`su` |

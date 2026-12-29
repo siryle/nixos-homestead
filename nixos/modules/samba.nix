@@ -46,11 +46,37 @@ let
     share_paths=(${lib.concatStringsSep " " (map lib.escapeShellArg (lib.attrValues sharePaths))})
     managed_cfg=${lib.escapeShellArg "${dataPath}/syshelper/samba/smb.conf"}
     if [ -r "$managed_cfg" ]; then
+      # Only collect dynamic shares that actually enable the recycle VFS object.
       while IFS= read -r dyn_path; do
         [ -n "$dyn_path" ] && share_paths+=("$dyn_path")
-      done < <(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*(.+)$/\1/p' "$managed_cfg" | ${pkgs.gnused}/bin/sed 's/[[:space:]]*$//')
+      done < <(${pkgs.gawk}/bin/awk -v rdir="$dir_name" '
+        function flush() {
+          if (cur_path != "" && has_recycle) print cur_path
+          cur_path=""; has_recycle=0
+        }
+        /^[[:space:]]*\[/ { flush(); next }
+        {
+          line=$0
+          sub(/^[[:space:]]+/, "", line)
+          sub(/[[:space:]]+$/, "", line)
+          if (tolower(line) ~ /^path[[:space:]]*=/) {
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            cur_path=line
+          } else if (tolower(line) ~ /^vfs objects[[:space:]]*=/) {
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            if (line ~ /(^|[[:space:]])recycle([[:space:]]|$)/) has_recycle=1
+          }
+        }
+        END { flush() }
+      ' "$managed_cfg")
     fi
+    declare -A seen_paths=()
     for share_path in "''${share_paths[@]}"; do
+      [ -n "$share_path" ] || continue
+      if [ -n "''${seen_paths[$share_path]:-}" ]; then
+        continue
+      fi
+      seen_paths[$share_path]=1
       recycle_dir="$share_path/$dir_name"
       # Samba rename changes inode ctime, even when the original mtime is old.
       # Later metadata changes may extend retention, never shorten it.
@@ -102,8 +128,8 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
       message = "Each path in samba.shares must be a relative directory under storage.mountPoint without leading/trailing slashes or '..'.";
     }
     {
-      assertion = lib.all (rel: rel != "system" && !(lib.hasPrefix "system/" rel) && rel != "syshelper" && !(lib.hasPrefix "syshelper/" rel)) (builtins.attrValues shares);
-      message = "samba.shares must not export reserved system/ or syshelper/ directories.";
+      assertion = lib.all (rel: rel != "system" && !(lib.hasPrefix "system/" rel) && rel != "syshelper" && !(lib.hasPrefix "syshelper/" rel) && "${storageMount}/${rel}" != dataPath && !(lib.hasPrefix "${dataPath}/" "${storageMount}/${rel}") && !(lib.hasPrefix "${storageMount}/${rel}/" dataPath)) (builtins.attrValues shares);
+      message = "samba.shares must not export reserved system/, syshelper/, or HarborDesk dataDir directories.";
     }
   ];
 

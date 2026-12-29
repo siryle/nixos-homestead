@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BatteryCharging,
@@ -119,45 +119,68 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const dirtyRef = useRef(false);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   const load = useCallback(async (force = false) => {
-    setLoading(true);
+    if (force) setLoading(true);
     try {
       const res = await request<UPSStatusView>('/api/harbordesk/ups/status');
       setView(res);
-      if (force || !dirty) {
+      if (force || !dirtyRef.current) {
         setDraft(res.settings);
+        dirtyRef.current = false;
         setDirty(false);
       }
       setError('');
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (force) setLoading(false);
     }
-  }, [dirty]);
-
-  useEffect(() => {
-    void load(true);
   }, []);
 
   useEffect(() => {
+    void load(true);
+  }, [load]);
+
+  useEffect(() => {
     if (!visible || !view?.settings.enabled) return;
+    const intervalMs = view.autoShutdownArmed
+      ? 2000
+      : Math.max(5, Math.min(300, view.settings.pollSeconds || 15)) * 1000;
     const timer = window.setInterval(() => {
       if (!document.hidden) void load(false);
-    }, 15000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [visible, view?.settings.enabled, load]);
+  }, [visible, view?.settings.enabled, view?.settings.pollSeconds, view?.autoShutdownArmed, load]);
 
   function update(patch: Partial<UPSSettings>) {
+    dirtyRef.current = true;
     setDirty(true);
+    setSaveError('');
     setDraft((prev) => ({ ...prev, ...patch }));
   }
 
   async function handleSave() {
     if (saving) return;
+    if (draft.criticalBatteryPct >= draft.lowBatteryPct) {
+      setSaveError('自动关机电量阈值必须低于低电量告警阈值');
+      return;
+    }
     setSaving(true);
+    setSaveError('');
     setTestResult(null);
     try {
       const saved = await request<UPSStatusView>('/api/harbordesk/ups/settings', {
@@ -166,10 +189,13 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
       });
       setView(saved);
       setDraft(saved.settings);
+      dirtyRef.current = false;
       setDirty(false);
       onToast('已保存 UPS 断电保护设置');
     } catch (e) {
-      onToast(`保存失败：${(e as Error).message}`);
+      const msg = (e as Error).message;
+      setSaveError(`保存失败：${msg}`);
+      onToast(`保存失败：${msg}`);
     } finally {
       setSaving(false);
     }
@@ -227,6 +253,12 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
               剩余缓冲约 {view.shutdownCountdownSec ?? 0} 秒。如市电恢复将自动取消。
             </div>
           </div>
+        </div>
+      )}
+
+      {saveError && (
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[var(--danger)]">
+          {saveError}
         </div>
       )}
 
@@ -307,6 +339,22 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 {[reading?.manufacturer, reading?.model].filter(Boolean).join(' ') || '—'}
               </div>
             </div>
+            {(reading?.batteryVoltage != null || reading?.temperatureC != null) && (
+              <>
+                {reading?.batteryVoltage != null && (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--fg-3)]">电池电压</div>
+                    <div className="text-sm font-semibold font-mono-num mt-0.5">{reading.batteryVoltage} V</div>
+                  </div>
+                )}
+                {reading?.temperatureC != null && (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/55 px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--fg-3)]">UPS 温度</div>
+                    <div className="text-sm font-semibold font-mono-num mt-0.5">{reading.temperatureC} °C</div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           {reading?.error && reading.state === 'unreachable' && (

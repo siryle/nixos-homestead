@@ -14,12 +14,15 @@ import (
 )
 
 type User struct {
-	ID           int64     `json:"id"`
-	Username     string    `json:"username"`
-	PasswordHash string    `json:"-"`
-	Role         string    `json:"role"` // "admin" | "user"
-	TokenVersion int64     `json:"-"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID                 int64     `json:"id"`
+	Username           string    `json:"username"`
+	PasswordHash       string    `json:"-"`
+	Role               string    `json:"role"` // "admin" | "user"
+	TokenVersion       int64     `json:"-"`
+	TOTPEnabled        bool      `json:"totpEnabled"`
+	TOTPSecret         string    `json:"-"`
+	TOTPRecoveryHashes string    `json:"-"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 const (
@@ -294,6 +297,9 @@ CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id,
 	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'`)
 	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`)
 
 	// Drop legacy search index tables moved to disposable cache/search-index.db.
 	var legacyExists int
@@ -333,26 +339,44 @@ func (db *DB) CreateUser(username, passwordHash, role string) (*User, error) {
 
 func (db *DB) GetUserByUsername(username string) (*User, error) {
 	u := &User{}
-	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, created_at FROM users WHERE username = ?`, username).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &u.CreatedAt)
+	var totpInt int
+	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, created_at FROM users WHERE username = ?`, username).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	u.TOTPEnabled = totpInt != 0
 	return u, err
 }
 
 func (db *DB) GetUserByID(id int64) (*User, error) {
 	u := &User{}
-	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, created_at FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &u.CreatedAt)
+	var totpInt int
+	err := db.Reader().QueryRow(`SELECT id, username, password_hash, role, token_version, totp_enabled, totp_secret, totp_recovery_hashes, created_at FROM users WHERE id = ?`, id).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.TokenVersion, &totpInt, &u.TOTPSecret, &u.TOTPRecoveryHashes, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	u.TOTPEnabled = totpInt != 0
 	return u, err
 }
 
+func (db *DB) SetUserTOTP(id int64, enabled bool, secretEnc, recoveryHashesJSON string) error {
+	flag := 0
+	if enabled {
+		flag = 1
+	}
+	_, err := db.SQL.Exec(`UPDATE users SET totp_enabled = ?, totp_secret = ?, totp_recovery_hashes = ? WHERE id = ?`, flag, secretEnc, recoveryHashesJSON, id)
+	return err
+}
+
+func (db *DB) UpdateUserTOTPRecovery(id int64, recoveryHashesJSON string) error {
+	_, err := db.SQL.Exec(`UPDATE users SET totp_recovery_hashes = ? WHERE id = ?`, recoveryHashesJSON, id)
+	return err
+}
+
 func (db *DB) ListUsers() ([]User, error) {
-	rows, err := db.Reader().Query(`SELECT id, username, role, created_at FROM users ORDER BY id ASC`)
+	rows, err := db.Reader().Query(`SELECT id, username, role, totp_enabled, created_at FROM users ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -360,9 +384,11 @@ func (db *DB) ListUsers() ([]User, error) {
 	var list []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.Role, &u.CreatedAt); err != nil {
+		var totpInt int
+		if err := rows.Scan(&u.ID, &u.Username, &u.Role, &totpInt, &u.CreatedAt); err != nil {
 			return nil, err
 		}
+		u.TOTPEnabled = totpInt != 0
 		list = append(list, u)
 	}
 	return list, rows.Err()

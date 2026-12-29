@@ -157,7 +157,10 @@ func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error)
 		s.disksCacheWait = done
 		s.disksCacheMu.Unlock()
 
-		ov, err := s.disksOverview(ctx)
+		// Use a detached bounded context so one caller aborting does not cancel coalesced waiters.
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ov, err := s.disksOverview(probeCtx)
+		probeCancel()
 
 		s.disksCacheMu.Lock()
 		s.disksCacheErr = err

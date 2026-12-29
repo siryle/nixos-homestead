@@ -498,6 +498,8 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                   try {
                     await onAction('image.prune', { all: pruneAll });
                     setPruneOpen(false);
+                  } catch (e) {
+                    setError((e as Error).message);
                   } finally {
                     setBusy(false);
                   }
@@ -552,19 +554,23 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
       {removeTarget && (
         <Modal
           title="删除这个镜像？"
-          onClose={() => setRemoveTarget(null)}
+          onClose={() => !busy && setRemoveTarget(null)}
           footer={
             <>
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setRemoveTarget(null)}
-                className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs cursor-pointer"
+                className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs cursor-pointer disabled:opacity-40"
               >
                 取消
               </button>
               <button
                 type="button"
+                disabled={busy}
                 onClick={async () => {
+                  setBusy(true);
+                  setError('');
                   try {
                     await onAction('image.remove', {
                       id: removeTarget.id,
@@ -574,21 +580,30 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                     setRemoveTarget(null);
                   } catch (e) {
                     setError((e as Error).message);
+                  } finally {
+                    setBusy(false);
                   }
                 }}
-                className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
+                className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors disabled:opacity-40"
               >
-                确认删除
+                {busy ? '删除中…' : '确认删除'}
               </button>
             </>
           }
         >
-          <p className="text-sm text-[var(--fg)] m-0">
-            <code className="font-mono-num">
-              {removeTarget.repository}:{removeTarget.tag}
-            </code>{' '}
-            将从本地删除。需要使用时可重新拉取。
-          </p>
+          <div className="space-y-2.5">
+            <p className="text-sm text-[var(--fg)] m-0">
+              <code className="font-mono-num">
+                {removeTarget.repository}:{removeTarget.tag}
+              </code>{' '}
+              将从本地删除。需要使用时可重新拉取。
+            </p>
+            {error && (
+              <p role="alert" className="text-xs text-[var(--danger)] m-0">
+                {error}
+              </p>
+            )}
+          </div>
         </Modal>
       )}
     </div>

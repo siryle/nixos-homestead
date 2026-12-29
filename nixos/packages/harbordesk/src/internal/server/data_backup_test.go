@@ -37,6 +37,50 @@ func TestDataBackupValidation(t *testing.T) {
 	if got, err := validateRestoreTargetDir("/srv/storage/Restored/2026"); err != nil || got != "/srv/storage/Restored/2026" {
 		t.Fatalf("unexpected restore target: %q %v", got, err)
 	}
+	if _, err := validateBackupTargetWithDataDir("rclone", "/srv/storage/system/harbordesk", ""); err == nil {
+		t.Fatal("expected backup target inside system dir to be rejected")
+	}
+	if _, err := validateBackupTargetWithDataDir("rclone", "/mnt/custom-data/sub", "/mnt/custom-data"); err == nil {
+		t.Fatal("expected backup target inside custom dataDir to be rejected")
+	}
+	if _, err := validateRestoreTargetDirWithDataDir("/mnt/custom-data/sub", "/mnt/custom-data"); err == nil {
+		t.Fatal("expected restore target inside custom dataDir to be rejected")
+	}
+	if got := redactTargetURL("rest:https://alice:secret123@backup.example.com/repo"); strings.Contains(got, "secret123") {
+		t.Fatalf("expected URL password redacted, got %q", got)
+	}
+	// Duplicate basenames in multi-source rclone must be rejected.
+	if _, err := applyDataBackupJobInput(DataBackupJobStored{}, DataBackupJobInput{
+		Name:        "dup-base",
+		Kind:        "rclone",
+		SourcePaths: []string{"/mnt/disk1/Photos", "/mnt/disk2/Photos"},
+		Target:      "s3:bucket/nas",
+	}, true, "2026-12-29T12:00:00Z"); err == nil {
+		t.Fatal("expected duplicate basename in rclone multi-source to be rejected")
+	}
+	// Dry-run must NOT call restic init.
+	dryMgr, err := newDataBackupManager(nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dryMgr.lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	initCalled := false
+	dryMgr.runCmd = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		if len(args) > 0 && args[0] == "init" {
+			initCalled = true
+		}
+		return "repository does not exist", errors.New("exit status 10")
+	}
+	_, _, dryErr := dryMgr.execResticBackup(context.Background(), DataBackupJobStored{
+		ID:             "dry1",
+		Kind:           "restic",
+		SourcePaths:    []string{"/srv/storage/Docs"},
+		Target:         "s3:https://s3.example.com/nas",
+		ResticPassword: "pw",
+	}, true)
+	if dryErr == nil || initCalled {
+		t.Fatalf("expected dry-run failure without init, err=%v initCalled=%v", dryErr, initCalled)
+	}
 }
 
 func TestDataBackupResticInitBackupForgetAndScrub(t *testing.T) {
@@ -103,6 +147,15 @@ func TestDataBackupUSBOneClickRejectsNonMediaAndRunsRclone(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr.lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	mgr.isMountPoint = func(string) bool { return false }
+	validUSB := "/mnt/hd-0123456789abcdef01234567"
+	if _, err := mgr.runUSBBackup(context.Background(), USBBackupRequest{
+		TargetMount: validUSB,
+		SourcePaths: []string{"/srv/storage/Docs"},
+	}); err == nil {
+		t.Fatal("expected unmounted USB target to be rejected")
+	}
+	mgr.isMountPoint = func(string) bool { return true }
 	var ran []string
 	mgr.runCmd = func(_ context.Context, name string, args []string, _ []string) (string, error) {
 		ran = append(ran, name+" "+strings.Join(args, " "))
@@ -116,7 +169,6 @@ func TestDataBackupUSBOneClickRejectsNonMediaAndRunsRclone(t *testing.T) {
 		t.Fatal("expected non-USB mount to be rejected")
 	}
 
-	validUSB := "/mnt/hd-0123456789abcdef01234567"
 	rec, err := mgr.runUSBBackup(context.Background(), USBBackupRequest{
 		TargetMount: validUSB,
 		SubDir:      "nas-copy",

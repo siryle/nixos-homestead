@@ -13,6 +13,8 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -31,14 +33,22 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
       setError('两次输入的密码不一致');
       return;
     }
+    if (!needsSetup && totpRequired && !totpCode.trim()) {
+      setError('请输入两步验证码或恢复码');
+      return;
+    }
     setBusy(true);
     try {
       const res = needsSetup
         ? await authSetup(username.trim(), password)
-        : await authLogin(username.trim(), password);
+        : await authLogin(username.trim(), password, totpCode.trim() || undefined);
       onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '认证失败');
+      const e2 = err as Error & { totpRequired?: boolean };
+      if (e2.totpRequired) {
+        setTotpRequired(true);
+      }
+      setError(e2.message || '认证失败');
     } finally {
       setBusy(false);
     }
@@ -93,6 +103,21 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+          )}
+          {!needsSetup && totpRequired && (
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">两步验证码 / 恢复码</span>
+              <input
+                type="text"
+                inputMode="text"
+                autoComplete="one-time-code"
+                autoFocus
+                placeholder="6 位动态码或 XXXX-XXXX 恢复码"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] font-mono-num outline-none focus:border-[var(--accent)]"
               />
             </label>
           )}

@@ -12,6 +12,7 @@ export default defineConfig({
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-dom/client', 'scheduler'],
           markdown: ['marked', 'dompurify'],
+          yaml: ['yaml'],
         },
       },
     },

@@ -347,9 +347,9 @@ func (v *virtualFS) OpenFile(ctx context.Context, name string, flag int, perm os
 				return nil, os.ErrPermission
 			}
 			mode := os.FileMode(0644)
-			existing, err := os.Stat(full)
+			existing, err := os.Lstat(full)
 			if err == nil {
-				if !existing.Mode().IsRegular() {
+				if existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
 					return nil, os.ErrPermission
 				}
 				mode = existing.Mode().Perm()

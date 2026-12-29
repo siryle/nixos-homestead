@@ -258,6 +258,7 @@ type queuedAlertFile struct {
 	Body     string `json:"body"`
 	At       string `json:"at"`
 	DedupKey string `json:"dedupKey"`
+	Resolve  bool   `json:"resolve,omitempty"`
 }
 
 type queuedEngineAlert struct {
@@ -2149,6 +2150,12 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 			dedupKey = entry.Name()
 		}
 		attemptsPath := fullPath + ".attempts"
+		if item.Resolve {
+			s.notifications.resolveAlert(ctx, item.Event, dedupKey, item.Body)
+			_ = os.Remove(attemptsPath)
+			_ = os.Remove(fullPath)
+			continue
+		}
 		dispatched, anyOK, suppressed := s.notifications.dispatchAlertDetailed(ctx, item.Event, item.Severity, dedupKey, item.Title, item.Body, item.At)
 		if anyOK || suppressed || !dispatched {
 			_ = os.Remove(attemptsPath)

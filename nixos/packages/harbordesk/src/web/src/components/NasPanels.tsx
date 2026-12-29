@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Activity, Cpu, Network, HardDrive, Boxes } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
@@ -44,9 +44,10 @@ function useReading<T>(path: string, delay = 0) {
       clearTimeout(timer);
     };
   }, [path, delay, revision, visible]);
+  const triggerRefresh = useCallback(() => refresh((n) => n + 1), []);
   return {
     data,
-    refresh: () => refresh((n) => n + 1),
+    refresh: triggerRefresh,
     status: error ? (
       <p role="alert" className="text-xs text-[var(--danger)]">
         {error}
@@ -279,11 +280,12 @@ export function DiskHealth({
     [testingKey, setTestingKey] = useState(''),
     [confirmLong, setConfirmLong] = useState<Disk | null>(null);
 
+  const refreshDisks = r.refresh;
   useEffect(() => {
-    const onRefresh = () => r.refresh();
+    const onRefresh = () => refreshDisks();
     window.addEventListener('harbordesk:disk-health-refresh', onRefresh);
     return () => window.removeEventListener('harbordesk:disk-health-refresh', onRefresh);
-  }, [r]);
+  }, [refreshDisks]);
 
   async function runSelfTest(path: string, mode: 'short' | 'long') {
     const key = `${path}:${mode}`;

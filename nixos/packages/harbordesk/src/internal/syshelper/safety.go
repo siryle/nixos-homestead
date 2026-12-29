@@ -469,39 +469,79 @@ func ValidateDeviceUUID(uuid string) error {
 }
 
 var forbiddenSMBDirectives = map[string]bool{
-	"root preexec":             true,
-	"root postexec":            true,
-	"postexec":                 true,
-	"include":                  true,
-	"config file":              true,
-	"magic script":             true,
-	"add user script":          true,
-	"delete user script":       true,
-	"add group script":         true,
-	"delete group script":      true,
-	"add user to group script": true,
+	"exec":                         true,
+	"root exec":                    true,
+	"root preexec":                 true,
+	"root postexec":                true,
+	"postexec":                     true,
+	"username map script":          true,
+	"wins hook":                    true,
+	"logon script":                 true,
+	"admin users":                  true,
+	"force user":                   true,
+	"smb passwd file":              true,
+	"private dir":                  true,
+	"state directory":              true,
+	"lock directory":               true,
+	"include":                      true,
+	"config file":                  true,
+	"magic script":                 true,
+	"add user script":              true,
+	"delete user script":           true,
+	"add group script":             true,
+	"delete group script":          true,
+	"add user to group script":     true,
 	"delete user from group script": true,
-	"set primary group script": true,
-	"add machine script":       true,
-	"rename user script":       true,
-	"shutdown script":          true,
-	"abort shutdown script":    true,
-	"check password script":    true,
-	"add share command":        true,
-	"change share command":     true,
-	"delete share command":     true,
-	"message command":          true,
-	"dfree command":            true,
-	"get quota command":        true,
-	"set quota command":        true,
-	"panic action":             true,
-	"print command":            true,
-	"lpq command":              true,
-	"lprm command":             true,
-	"lppause command":          true,
-	"lpresume command":         true,
-	"queuepause command":       true,
-	"queueresume command":      true,
+	"set primary group script":     true,
+	"add machine script":           true,
+	"rename user script":           true,
+	"shutdown script":              true,
+	"abort shutdown script":        true,
+	"check password script":        true,
+	"add share command":            true,
+	"change share command":         true,
+	"delete share command":         true,
+	"message command":              true,
+	"dfree command":                true,
+	"get quota command":            true,
+	"set quota command":            true,
+	"panic action":                 true,
+	"print command":                true,
+	"lpq command":                  true,
+	"lprm command":                 true,
+	"lppause command":              true,
+	"lpresume command":             true,
+	"queuepause command":           true,
+	"queueresume command":          true,
+}
+
+var allowedSMBPasswdVFS = map[string]bool{
+	"recycle": true,
+}
+
+func joinSMBContinuations(content string) []string {
+	rawLines := strings.Split(content, "\n")
+	var joined []string
+	var buf strings.Builder
+	for _, raw := range rawLines {
+		line := strings.TrimRight(raw, "\r")
+		if strings.HasSuffix(line, `\`) {
+			buf.WriteString(strings.TrimSuffix(line, `\`))
+			buf.WriteByte(' ')
+			continue
+		}
+		if buf.Len() > 0 {
+			buf.WriteString(line)
+			joined = append(joined, buf.String())
+			buf.Reset()
+		} else {
+			joined = append(joined, line)
+		}
+	}
+	if buf.Len() > 0 {
+		joined = append(joined, buf.String())
+	}
+	return joined
 }
 
 var allowedMediaPreexecPattern = regexp.MustCompile(`^/run/current-system/sw/bin/mountpoint -q (/mnt|/srv/pools)/hd-[0-9a-f]{24}$`)
@@ -512,7 +552,7 @@ func ValidateSMBConfRaw(content string) error {
 	if strings.ContainsRune(content, '\x00') {
 		return fmt.Errorf("smb.conf 包含非法空字符")
 	}
-	for _, rawLine := range strings.Split(content, "\n") {
+	for _, rawLine := range joinSMBContinuations(content) {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
 			continue
@@ -525,6 +565,13 @@ func ValidateSMBConfRaw(content string) error {
 		val := strings.TrimSpace(v)
 		if forbiddenSMBDirectives[key] {
 			return fmt.Errorf("smb.conf 包含禁止的指令 %q", key)
+		}
+		if key == "vfs objects" {
+			for _, obj := range strings.Fields(val) {
+				if !allowedSMBPasswdVFS[strings.ToLower(obj)] {
+					return fmt.Errorf("smb.conf 包含不受信任的 vfs object %q", obj)
+				}
+			}
 		}
 		if key == "preexec" && !allowedMediaPreexecPattern.MatchString(val) {
 			return fmt.Errorf("smb.conf 包含不受信任的 preexec 指令")

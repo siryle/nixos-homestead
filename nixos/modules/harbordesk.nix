@@ -71,7 +71,14 @@ let
       ${pkgs.coreutils}/bin/install -d -m 0755 -- "$data_parent"
     fi
     for directory in ${lib.concatMapStringsSep " " lib.escapeShellArg dirsToPrepare}; do
-      if [ ! -d "$directory" ]; then
+      if [ "$directory" = ${lib.escapeShellArg alertQueuePath} ]; then
+        if [ ! -d "$directory" ]; then
+          ${pkgs.coreutils}/bin/install -d -m 2770 -o ${lib.escapeShellArg adminName} -g harbordesk-alert -- "$directory"
+        else
+          ${pkgs.coreutils}/bin/chgrp harbordesk-alert -- "$directory" 2>/dev/null || true
+          ${pkgs.coreutils}/bin/chmod 2770 -- "$directory" 2>/dev/null || true
+        fi
+      elif [ ! -d "$directory" ]; then
         ${pkgs.coreutils}/bin/install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- "$directory"
       elif [ "$directory" = "$data_dir" ]; then
         owner_ug="$(${pkgs.coreutils}/bin/stat -c '%u:%g' -- "$directory")"
@@ -157,6 +164,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
 
   environment.systemPackages = [ harbordeskPkg checkRelease ];
 
+  users.groups.harbordesk-alert = { };
+
   systemd.services.homestead-recovery-check = {
     description = "Verify NAS services on the first boot after recovery";
     wantedBy = [ "multi-user.target" ];
@@ -229,7 +238,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       Type = "simple";
       User = adminName;
       Group = adminName;
-      SupplementaryGroups = [ "docker" ];
+      SupplementaryGroups = [ "docker" "harbordesk-alert" ];
       EnvironmentFile = [ "-/etc/homelab/harbordesk-bootstrap.env" ];
       ExecStartPre = [ "+${prepareDirs}" ];
       ExecStart = "${startHarborDesk}";

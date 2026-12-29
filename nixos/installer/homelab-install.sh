@@ -426,8 +426,11 @@ if [[ -n "$RECOVER" ]]; then
     harbordesk -restore "$RECOVER" -restore-companion || die "Invalid workspace archive"
   original="$RECOVERY_SCRATCH/original"
   mkdir "$original"
-  ro_opts="ro,nosuid,nodev,noexec,norecovery"
-  if [[ "$DATA_DISK_FSTYPE" == ext4 ]]; then ro_opts="ro,nosuid,nodev,noexec,noload"; fi
+  case "$DATA_DISK_FSTYPE" in
+    ext4) ro_opts="ro,nosuid,nodev,noexec,noload" ;;
+    btrfs) ro_opts="ro,nosuid,nodev,noexec,rescue=nologreplay" ;;
+    *) ro_opts="ro,nosuid,nodev,noexec,norecovery" ;;
+  esac
   mount -o "$ro_opts" "$RECOVERY_DEVICE" "$original"
   for item in system system/harbordesk stacks; do
     [[ ! -L "$original/$item" ]] || die "Refusing a symlink in a recovery path"
@@ -936,7 +939,7 @@ echo
 log "=== Installation Complete ==="
 log "1. Reboot and remove the installer USB/ISO."
 log "2. Log in via SSH: ssh ${ADMIN_USER}@${display_ip}"
-log "3. Insert the 1.8T XFS data disk (UUID $PROTECTED_DATA_UUID) at any time:"
+log "3. Insert the ${DATA_DISK_FSTYPE^^} data disk (UUID $PROTECTED_DATA_UUID) at any time:"
 log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk with user '${ADMIN_USER}' and your password."
 log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
 log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"

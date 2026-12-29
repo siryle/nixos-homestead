@@ -18,6 +18,7 @@ const (
 	metricsHistoryMaxRows      = 45000
 	metricsHistoryStartDelay   = 2 * time.Second
 	metricsFlushBatchSize      = 5
+	metricsMaxBufferPoints     = 1440
 	metricsPruneIntervalSec    = 3600
 )
 
@@ -447,6 +448,9 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 			pt := s.collectMetricsPoint(ctx, now)
 			s.metricsBufMu.Lock()
 			s.metricsBuf = append(s.metricsBuf, pt)
+			if len(s.metricsBuf) > metricsMaxBufferPoints {
+				s.metricsBuf = append([]MetricsHistoryPoint(nil), s.metricsBuf[len(s.metricsBuf)-metricsMaxBufferPoints:]...)
+			}
 			shouldFlush := len(s.metricsBuf) >= metricsFlushBatchSize
 			s.metricsBufMu.Unlock()
 			if shouldFlush {
