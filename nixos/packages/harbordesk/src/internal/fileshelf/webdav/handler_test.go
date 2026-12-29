@@ -5,10 +5,56 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"harbordesk/internal/fileshelf/auth"
 	"harbordesk/internal/fileshelf/store"
 )
+
+func TestRevocationRejectsDelayedCachePublication(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	u, err := db.CreateUser("audit", "unused", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetUserTOTP(u.ID, true, "test-placeholder", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	u, err = db.GetUserByID(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, hash, err := auth.GenerateWebDAVAppPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := db.CreateWebDAVAppPassword(u.ID, "device", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(db, auth.New(db, []byte("test-key")), nil, auth.NewAttemptLimiter())
+	key := srv.authCacheKey(u.Username, plain, u.TokenVersion)
+	_, generation := srv.cacheCheck(key, u.ID, time.Now())
+	// A has read and verified the credential before B revokes it.
+	rows, err := db.ListWebDAVAppPasswordHashes(u.ID)
+	if err != nil || len(rows) != 1 || rows[0].Hash != hash {
+		t.Fatal("credential verification failed")
+	}
+	if _, err := db.DeleteWebDAVAppPassword(u.ID, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	srv.InvalidateUser(u.ID)
+	if srv.cacheStore(key, u.ID, time.Now(), generation) {
+		t.Fatal("revoked request repopulated cache")
+	}
+	if got, err := srv.authenticateWebDAV(u.Username, plain); err != nil || got != nil {
+		t.Fatal("revoked credential accepted")
+	}
+}
 
 func TestWebDAVRequiresAuthAndRateLimitsFailures(t *testing.T) {
 	dir := t.TempDir()

@@ -77,7 +77,11 @@ let
         '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:$resolve}' > "$tmp"; then
         chmod 0660 "$tmp" || true
         chown ${lib.escapeShellArg adminName}:harbordesk-alert "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "$qdir/$(date -u +%Y%m%dT%H%M%SZ)-snapraid-$$.json"
+        local suffix
+        suffix="''${tmp##*/}"
+        suffix="''${suffix#.snapraid-}"
+        suffix="''${suffix%.tmp}"
+        mv -f "$tmp" "$qdir/$(date -u +%Y%m%dT%H%M%SZ)-snapraid-$$-$suffix.json"
       else
         rm -f "$tmp"
       fi
@@ -102,6 +106,7 @@ let
           return 1
         fi
       done
+      emit_alert "info" "SnapRAID 挂载点已恢复" "所需挂载点已全部就绪。" "snapraid:mount" true
       return 0
     }
   '';

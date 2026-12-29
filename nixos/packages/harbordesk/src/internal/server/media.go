@@ -117,7 +117,7 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 	if (req.Action == "unmount" || req.Action == "eject") && s.fsServer != nil && s.fsServer.Tasks != nil {
 		selected := s.mediaLast[req.ID]
 		for _, v := range s.mediaLast {
-			if (v.ID == req.ID || req.Action == "eject" && v.Disk == selected.Disk) && s.fsServer.Tasks.UsesMount(v.MountPoint) {
+			if (v.ID == req.ID || req.Action == "eject" && v.Disk == selected.Disk) && (s.fsServer.Tasks.UsesMount(v.MountPoint) || s.dataBackups != nil && s.dataBackups.usesMount(v.MountPoint)) {
 				return nil, fmt.Errorf("%s 仍有文件操作，请等待任务完成或取消后重试", v.Name)
 			}
 		}

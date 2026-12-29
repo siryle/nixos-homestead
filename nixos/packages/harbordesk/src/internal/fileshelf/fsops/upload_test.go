@@ -116,6 +116,34 @@ func TestUploadPreservesExistingModeAndMakesNewFilesReadable(t *testing.T) {
 	}
 }
 
+func TestUploadPreflightsChunkAndAssemblySpace(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		t.Run(map[bool]string{true: "same-volume", false: "separate-volumes"}[same], func(t *testing.T) {
+			tmp, root := t.TempDir(), t.TempDir()
+			mgr := NewUploadManager(tmp)
+			mgr.minFreeReserve = 10
+			mgr.statDisk = func(p string) DiskStats {
+				id := "temp"
+				if p == root && !same {
+					id = "destination"
+				}
+				return DiskStats{ID: id, Total: 200, Free: 100}
+			}
+			session, _, err := mgr.Init(1, 1, root, "video.bin", 60, 60)
+			if same {
+				if !errors.Is(err, ErrInsufficientSpace) {
+					t.Fatalf("needs 120 bytes plus reserve, got %v", err)
+				}
+				if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+					t.Fatal("failed preflight created session")
+				}
+			} else if err != nil || session == nil {
+				t.Fatalf("separate volumes have sufficient room: %v", err)
+			}
+		})
+	}
+}
+
 func TestUploadSessionLimitsAndFreeSpaceCheck(t *testing.T) {
 	m := NewUploadManager(t.TempDir())
 	m.maxUserSessions = 2
@@ -145,7 +173,7 @@ func TestUploadSessionLimitsAndFreeSpaceCheck(t *testing.T) {
 	// Force insufficient free space via absurd reserve.
 	ds := StatDisk(m.tmpDir)
 	if ds.Total > 0 {
-		m.minFreeReserve = ds.Free + 1024
+		m.minFreeReserve = ds.Total + 1024
 		if _, _, err := m.Init(1, 1, root, "big.bin", 10, 10); !errors.Is(err, ErrInsufficientSpace) {
 			t.Fatalf("expected ErrInsufficientSpace, got %v", err)
 		}

@@ -34,6 +34,7 @@ func TestDataBackupQueuedCancelReleasesPendingAndNeverDeadlocks(t *testing.T) {
 		},
 	}
 	mgr.isMountPoint = func(string) bool { return true }
+	mgr.probeVolume = fakeBackupVolume
 	mgr.lookPath = func(string) (string, error) { return "/usr/bin/rclone", nil }
 	mgr.runCmd = func(context.Context, string, []string, []string) (string, error) { return "ok", nil }
 
@@ -216,6 +217,7 @@ func TestDataBackupListSnapshotFilesChecksScannerErr(t *testing.T) {
 			ResticPassword: "pw",
 		},
 	}
+	mgr.probeVolume = fakeBackupVolume
 	mgr.lookPath = func(string) (string, error) { return "/usr/bin/restic", nil }
 	mgr.runCmdSplit = func(_ context.Context, _ string, args []string, _ []string) (string, string, error) {
 		if len(args) > 0 && args[0] == "snapshots" {

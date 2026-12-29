@@ -122,6 +122,67 @@ test('formatTime(0) returns fallback and formatSpeed(<1KB/s) uses B/s', async ()
   assert.deepEqual(formatSpeed(0), { value: '0', unit: 'KB/s' });
 });
 
+test('InfraStatusCard refreshes on task events and visible polling and cancels on unmount', async () => {
+  const { InfraStatusCard } = await loadModule('../src/components/InfraStatusCard.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  let poll;
+  let cleared = false;
+  let state = 'online';
+  let calls = 0;
+  let signal;
+  let hold = false;
+  env.dom.window.setInterval = (callback, ms) => {
+    assert.equal(ms, 15000);
+    poll = callback;
+    return 77;
+  };
+  env.dom.window.clearInterval = (id) => { if (id === 77) cleared = true; };
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    signal = init.signal;
+    if (hold) return await new Promise(() => {});
+    return Response.json({
+      snapraid: { installed: false },
+      https: { cookieSecure: false, trustedProxies: '' },
+      backup: { jobCount: 0 },
+      ups: { enabled: true, state },
+    });
+  };
+  try {
+    await act(async () => {
+      root.render(React.createElement(InfraStatusCard));
+      await flushMicrotasks();
+    });
+    assert.match(document.body.textContent, /市电在线/);
+    state = 'on_battery';
+    await act(async () => {
+      window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
+      await flushMicrotasks();
+    });
+    assert.match(document.body.textContent, /电池供电中/);
+    state = 'unreachable';
+    await act(async () => { poll(); await flushMicrotasks(); });
+    assert.match(document.body.textContent, /通信中断/);
+    const count = calls;
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    await act(async () => poll());
+    assert.equal(calls, count, 'hidden document must not poll');
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    hold = true;
+    await act(async () => { poll(); });
+    await act(async () => root.unmount());
+    assert.equal(signal.aborted, true);
+    assert.equal(cleared, true);
+    window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
+    assert.equal(calls, count + 1, 'event listener survived unmount');
+  } finally {
+    await act(async () => root.unmount());
+    env.cleanup();
+  }
+});
+
 test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clickable tiles', async () => {
   const { InfraStatusCard, formatUPSStateLabel } = await loadModule('../src/components/InfraStatusCard.tsx');
   assert.equal(formatUPSStateLabel('online'), '市电在线');
@@ -149,7 +210,7 @@ test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clic
   const root = createRoot(env.dom.window.document.getElementById('root'));
   try {
     await act(async () => {
-      root.render(React.createElement(InfraStatusCard, { onSelectTab: () => {}, onOpenApp: (p) => { openedApp = p; } }));
+      root.render(React.createElement(InfraStatusCard, { onOpenApp: (p) => { openedApp = p; } }));
       await flushMicrotasks();
     });
     const text = env.dom.window.document.body.textContent || '';

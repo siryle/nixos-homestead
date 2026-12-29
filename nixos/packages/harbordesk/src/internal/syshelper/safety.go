@@ -10,51 +10,22 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+
+	"harbordesk/internal/fsutil"
 )
 
 var (
 	sysBlockDir      = "/sys/block"
 	evalDevSymlink   = filepath.EvalSymlinks
-	evalPathSymlinks = defaultEvalPathSymlinks
+	evalPathSymlinks = fsutil.EvalPOSIXSymlinks
 	passwdCandidates = []string{"/run/wrappers/bin/passwd", "/usr/bin/passwd", "/bin/passwd"}
 )
 
-func defaultEvalPathSymlinks(p string) (string, error) {
-	// POSIX paths like /srv/pools/* do not have a meaningful EvalSymlinks root on Windows.
-	if runtime.GOOS == "windows" {
-		return p, nil
-	}
-	return filepath.EvalSymlinks(p)
-}
-
-// resolveWithExistingAncestor resolves symlinks on the deepest existing ancestor
-// of a cleaned POSIX absolute path and re-joins any non-existent trailing segments.
 func resolveWithExistingAncestor(cleaned string) (string, error) {
-	cur := path.Clean(cleaned)
-	var suffix []string
-	for {
-		resolved, err := evalPathSymlinks(cur)
-		if err == nil {
-			base := filepath.ToSlash(resolved)
-			for i := len(suffix) - 1; i >= 0; i-- {
-				base = path.Join(base, suffix[i])
-			}
-			return path.Clean(base), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("解析路径符号链接失败: %w", err)
-		}
-		parent := path.Dir(cur)
-		if parent == cur {
-			return path.Clean(cleaned), nil
-		}
-		suffix = append(suffix, path.Base(cur))
-		cur = parent
-	}
+	return fsutil.ResolveExistingAncestor(cleaned, evalPathSymlinks)
 }
 
 func defaultPasswdProgram() string {
@@ -469,54 +440,54 @@ func ValidateDeviceUUID(uuid string) error {
 }
 
 var forbiddenSMBDirectives = map[string]bool{
-	"exec":                         true,
-	"root exec":                    true,
-	"root preexec":                 true,
-	"root postexec":                true,
-	"postexec":                     true,
-	"username map script":          true,
-	"wins hook":                    true,
-	"logon script":                 true,
-	"admin users":                  true,
-	"force user":                   true,
-	"smb passwd file":              true,
-	"private dir":                  true,
-	"state directory":              true,
-	"lock directory":               true,
-	"include":                      true,
-	"config file":                  true,
-	"magic script":                 true,
-	"add user script":              true,
-	"delete user script":           true,
-	"add group script":             true,
-	"delete group script":          true,
-	"add user to group script":     true,
+	"exec":                          true,
+	"root exec":                     true,
+	"root preexec":                  true,
+	"root postexec":                 true,
+	"postexec":                      true,
+	"username map script":           true,
+	"wins hook":                     true,
+	"logon script":                  true,
+	"admin users":                   true,
+	"force user":                    true,
+	"smb passwd file":               true,
+	"private dir":                   true,
+	"state directory":               true,
+	"lock directory":                true,
+	"include":                       true,
+	"config file":                   true,
+	"magic script":                  true,
+	"add user script":               true,
+	"delete user script":            true,
+	"add group script":              true,
+	"delete group script":           true,
+	"add user to group script":      true,
 	"delete user from group script": true,
-	"set primary group script":     true,
-	"add machine script":           true,
-	"rename user script":           true,
-	"shutdown script":              true,
-	"abort shutdown script":        true,
-	"check password script":        true,
-	"add share command":            true,
-	"change share command":         true,
-	"delete share command":         true,
-	"message command":              true,
-	"dfree command":                true,
-	"get quota command":            true,
-	"set quota command":            true,
-	"panic action":                 true,
-	"print command":                true,
-	"lpq command":                  true,
-	"lprm command":                 true,
-	"lppause command":              true,
-	"lpresume command":             true,
-	"queuepause command":           true,
-	"queueresume command":          true,
-	"wide links":                   true,
-	"allow insecure wide links":    true,
-	"follow symlinks":              true,
-	"unix extensions":              true,
+	"set primary group script":      true,
+	"add machine script":            true,
+	"rename user script":            true,
+	"shutdown script":               true,
+	"abort shutdown script":         true,
+	"check password script":         true,
+	"add share command":             true,
+	"change share command":          true,
+	"delete share command":          true,
+	"message command":               true,
+	"dfree command":                 true,
+	"get quota command":             true,
+	"set quota command":             true,
+	"panic action":                  true,
+	"print command":                 true,
+	"lpq command":                   true,
+	"lprm command":                  true,
+	"lppause command":               true,
+	"lpresume command":              true,
+	"queuepause command":            true,
+	"queueresume command":           true,
+	"wide links":                    true,
+	"allow insecure wide links":     true,
+	"follow symlinks":               true,
+	"unix extensions":               true,
 }
 
 var allowedSMBPasswdVFS = map[string]bool{

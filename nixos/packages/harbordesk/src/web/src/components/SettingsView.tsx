@@ -370,7 +370,7 @@ export function SettingsView({
                 )}
               </section>
 
-              {isAdmin && live && <InfraStatusCard onSelectTab={handleSelectTab} onOpenApp={onOpenApp} />}
+              {isAdmin && live && <InfraStatusCard onOpenApp={onOpenApp} />}
 
               {isAdmin && <HostOverviewStrip />}
 

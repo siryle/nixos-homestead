@@ -715,7 +715,7 @@ test('InfraStatusCard degrades when sub-objects missing and routes HTTPS/DDNS to
   try {
     globalThis.fetch = async () => Response.json({ snapraid: null });
     await act(async () => {
-      root.render(React.createElement(InfraStatusCard, { onSelectTab: () => {}, onOpenApp: () => {} }));
+      root.render(React.createElement(InfraStatusCard, { onOpenApp: () => {} }));
       await flush(4);
     });
     assert.match(env.dom.window.document.body.textContent, /部分安全与保护概览数据暂不可用/);

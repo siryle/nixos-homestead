@@ -206,6 +206,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
 
     path = [
       pkgs.bash
+      pkgs.util-linux
       config.virtualisation.docker.package
       pkgs.coreutils
       pkgs.qrencode

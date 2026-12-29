@@ -9,6 +9,37 @@ import (
 	"time"
 )
 
+func TestSafeTransportDoesNotForwardThroughEnvironmentProxy(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan struct{}, 1)
+	proxy := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests <- struct{}{}; w.WriteHeader(204) })}
+	go proxy.Serve(listener)
+	defer proxy.Close()
+	t.Setenv("HTTP_PROXY", "http://"+listener.Addr().String())
+	t.Setenv("HTTPS_PROXY", "http://"+listener.Addr().String())
+	transport := NewSafeTransport(time.Second)
+	defer transport.CloseIdleConnections()
+	if transport.Proxy != nil {
+		t.Fatal("safe transport inherits environment proxy")
+	}
+	client := http.Client{Transport: transport, Timeout: time.Second}
+	response, err := client.Get("http://169.254.169.254/test")
+	if response != nil {
+		response.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("restricted destination was accepted")
+	}
+	select {
+	case <-requests:
+		t.Fatal("request reached proxy")
+	default:
+	}
+}
+
 func TestIsBlockedOutboundIP(t *testing.T) {
 	for _, s := range []string{"0.0.0.0", "0.1.2.3", "169.254.169.254", "169.254.0.1", "fe80::1", "::", "224.0.0.1", "ff02::1"} {
 		if !IsBlockedOutboundIP(net.ParseIP(s)) {

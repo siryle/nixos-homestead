@@ -19,12 +19,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"harbordesk/internal/cron"
 	fsstore "harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/fsutil"
 	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
@@ -49,29 +51,30 @@ var (
 )
 
 type DataBackupJobStored struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Kind              string   `json:"kind"` // restic | rclone
-	Enabled           bool     `json:"enabled"`
-	SourcePaths       []string `json:"sourcePaths"`
-	Target            string   `json:"target"`
-	Schedule          string   `json:"schedule"` // off | daily | weekly | 5-field cron
-	Excludes          []string `json:"excludes,omitempty"`
-	ResticPassword    string   `json:"resticPassword,omitempty"`
-	ResticKeepDaily   int      `json:"resticKeepDaily,omitempty"`
-	ResticKeepWeekly  int      `json:"resticKeepWeekly,omitempty"`
-	ResticKeepMonthly int      `json:"resticKeepMonthly,omitempty"`
-	RcloneMode        string   `json:"rcloneMode,omitempty"` // copy | sync
-	RcloneConfig      string   `json:"rcloneConfig,omitempty"`
-	NotifyOnSuccess   bool     `json:"notifyOnSuccess,omitempty"`
-	NotifyOnFailure   bool     `json:"notifyOnFailure"`
-	CreatedAt         string   `json:"createdAt"`
-	UpdatedAt         string   `json:"updatedAt"`
-	LastRunAt         string   `json:"lastRunAt,omitempty"`
-	LastStatus        string   `json:"lastStatus,omitempty"` // ok | error | running
-	LastSummary       string   `json:"lastSummary,omitempty"`
-	LastError         string   `json:"lastError,omitempty"`
-	LastDurationMs    int64    `json:"lastDurationMs,omitempty"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	Kind              string         `json:"kind"` // restic | rclone
+	Enabled           bool           `json:"enabled"`
+	SourcePaths       []string       `json:"sourcePaths"`
+	Target            string         `json:"target"`
+	Schedule          string         `json:"schedule"` // off | daily | weekly | 5-field cron
+	Excludes          []string       `json:"excludes,omitempty"`
+	ResticPassword    string         `json:"resticPassword,omitempty"`
+	ResticKeepDaily   int            `json:"resticKeepDaily,omitempty"`
+	ResticKeepWeekly  int            `json:"resticKeepWeekly,omitempty"`
+	ResticKeepMonthly int            `json:"resticKeepMonthly,omitempty"`
+	RcloneMode        string         `json:"rcloneMode,omitempty"` // copy | sync
+	RcloneConfig      string         `json:"rcloneConfig,omitempty"`
+	NotifyOnSuccess   bool           `json:"notifyOnSuccess,omitempty"`
+	NotifyOnFailure   bool           `json:"notifyOnFailure"`
+	CreatedAt         string         `json:"createdAt"`
+	UpdatedAt         string         `json:"updatedAt"`
+	LastRunAt         string         `json:"lastRunAt,omitempty"`
+	LastStatus        string         `json:"lastStatus,omitempty"` // ok | error | running
+	LastSummary       string         `json:"lastSummary,omitempty"`
+	LastError         string         `json:"lastError,omitempty"`
+	LastDurationMs    int64          `json:"lastDurationMs,omitempty"`
+	Volumes           []backupVolume `json:"volumes,omitempty"`
 	resticCredErr     string
 	rcloneCredErr     string
 }
@@ -140,7 +143,7 @@ type DataBackupRunRecord struct {
 	ID         string   `json:"id"`
 	JobID      string   `json:"jobId"`
 	JobName    string   `json:"jobName"`
-	Kind       string   `json:"kind"` // restic | rclone | usb
+	Kind       string   `json:"kind"`    // restic | rclone | usb
 	Trigger    string   `json:"trigger"` // manual | schedule | usb
 	DryRun     bool     `json:"dryRun,omitempty"`
 	StartedAt  string   `json:"startedAt"`
@@ -187,26 +190,28 @@ type dataBackupCmdFunc func(ctx context.Context, name string, args []string, ext
 type dataBackupSplitCmdFunc func(ctx context.Context, name string, args []string, extraEnv []string) (stdout string, stderr string, err error)
 
 type dataBackupManager struct {
-	mu            sync.Mutex
-	wg            sync.WaitGroup
-	dataDir       string
-	jobsDoc       *workspace.Document
-	historyDoc    *workspace.Document
-	jobs          []DataBackupJobStored
-	history       []DataBackupRunRecord
-	running       map[string]bool
-	pending       map[string]bool
-	nowFn         func() time.Time
-	runCmd        dataBackupCmdFunc
-	runCmdSplit   dataBackupSplitCmdFunc
-	lookPath      func(string) (string, error)
-	isMountPoint  func(string) bool
-	notifyFn      func(event, severity, dedupKey, title, body string)
-	toolCacheAt   time.Time
-	toolCacheRst  bool
-	toolCacheRstV string
-	toolCacheRcl  bool
-	toolCacheRclV string
+	mu             sync.Mutex
+	wg             sync.WaitGroup
+	dataDir        string
+	jobsDoc        *workspace.Document
+	historyDoc     *workspace.Document
+	jobs           []DataBackupJobStored
+	history        []DataBackupRunRecord
+	running        map[string]bool
+	restoreTargets map[string]string
+	pending        map[string]bool
+	nowFn          func() time.Time
+	runCmd         dataBackupCmdFunc
+	runCmdSplit    dataBackupSplitCmdFunc
+	lookPath       func(string) (string, error)
+	isMountPoint   func(string) bool
+	probeVolume    func(context.Context, string) (backupVolume, error)
+	notifyFn       func(event, severity, dedupKey, title, body string)
+	toolCacheAt    time.Time
+	toolCacheRst   bool
+	toolCacheRstV  string
+	toolCacheRcl   bool
+	toolCacheRclV  string
 }
 
 func defaultDataBackupRunCmd(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
@@ -307,19 +312,21 @@ func newDataBackupManager(jobsDoc, historyDoc *workspace.Document, notifyFn func
 
 func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, dataDir string, notifyFn func(event, severity, dedupKey, title, body string)) (*dataBackupManager, error) {
 	m := &dataBackupManager{
-		dataDir:      dataDir,
-		jobsDoc:      jobsDoc,
-		historyDoc:   historyDoc,
-		jobs:         []DataBackupJobStored{},
-		history:      []DataBackupRunRecord{},
-		running:      map[string]bool{},
-		pending:      map[string]bool{},
-		nowFn:        time.Now,
-		runCmd:       defaultDataBackupRunCmd,
-		runCmdSplit:  defaultDataBackupRunCmdSplit,
-		lookPath:     exec.LookPath,
-		isMountPoint: defaultIsMountPoint,
-		notifyFn:     notifyFn,
+		dataDir:        dataDir,
+		jobsDoc:        jobsDoc,
+		historyDoc:     historyDoc,
+		jobs:           []DataBackupJobStored{},
+		history:        []DataBackupRunRecord{},
+		running:        map[string]bool{},
+		restoreTargets: map[string]string{},
+		pending:        map[string]bool{},
+		nowFn:          time.Now,
+		runCmd:         defaultDataBackupRunCmd,
+		runCmdSplit:    defaultDataBackupRunCmdSplit,
+		lookPath:       exec.LookPath,
+		isMountPoint:   defaultIsMountPoint,
+		probeVolume:    defaultBackupProbe(),
+		notifyFn:       notifyFn,
 	}
 	if jobsDoc != nil {
 		if raw, err := jobsDoc.Load(); err == nil && len(raw) > 0 {
@@ -418,30 +425,7 @@ func newDataBackupID() string {
 }
 
 func resolveBackupPathWithAncestor(cleaned string) (string, error) {
-	if runtime.GOOS == "windows" {
-		return path.Clean(cleaned), nil
-	}
-	cur := path.Clean(cleaned)
-	var suffix []string
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			base := filepath.ToSlash(resolved)
-			for i := len(suffix) - 1; i >= 0; i-- {
-				base = path.Join(base, suffix[i])
-			}
-			return path.Clean(base), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("解析路径符号链接失败：%w", err)
-		}
-		parent := path.Dir(cur)
-		if parent == cur {
-			return path.Clean(cleaned), nil
-		}
-		suffix = append(suffix, path.Base(cur))
-		cur = parent
-	}
+	return fsutil.ResolveExistingAncestor(cleaned, fsutil.EvalPOSIXSymlinks)
 }
 
 func isProtectedSystemPath(target, extraDataDir string) bool {
@@ -457,7 +441,7 @@ func isProtectedSystemPath(target, extraDataDir string) bool {
 		}
 	}
 	for _, b := range blocked {
-		if target == b || strings.HasPrefix(target, b+"/") {
+		if target == b || strings.HasPrefix(target, b+"/") || strings.HasPrefix(b, target+"/") {
 			return true
 		}
 	}
@@ -1255,6 +1239,9 @@ func isResticRepoMissing(out string, err error) bool {
 }
 
 func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackupJobStored, dryRun bool) (string, string, error) {
+	if err := m.ensureBackupVolumes(ctx, job); err != nil {
+		return "", "", err
+	}
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", "", errors.New("宿主机未安装 restic（请确认 homestead.dataBackup.enable = true）")
 	}
@@ -1342,6 +1329,9 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 }
 
 func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackupJobStored, dryRun bool) (string, string, error) {
+	if err := m.ensureBackupVolumes(ctx, job); err != nil {
+		return "", "", err
+	}
 	if _, err := m.lookPath("rclone"); err != nil {
 		return "", "", errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
 	}
@@ -1400,20 +1390,45 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 	return strings.Join(logs, "\n"), summary, nil
 }
 
-func (m *dataBackupManager) verifySnapshotBelongsToJob(ctx context.Context, job DataBackupJobStored, snapshotID string) error {
-	if snapshotID == "latest" {
-		return nil
-	}
-	snaps, err := m.listResticSnapshots(ctx, job.ID)
+// Resolve latest within the task, then restore a fixed ID even if another task
+// creates a newer snapshot in the same repository while the restore is queued.
+func (m *dataBackupManager) resolveJobSnapshot(ctx context.Context, job DataBackupJobStored, id string) (string, error) {
+	snapshots, err := m.listResticSnapshots(ctx, job.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for _, s := range snaps {
-		if s.ID == snapshotID || s.ShortID == snapshotID || (len(snapshotID) >= 4 && strings.HasPrefix(s.ID, snapshotID)) {
-			return nil
+	if id == "latest" {
+		if len(snapshots) == 0 {
+			return "", errors.New("当前备份任务暂无可恢复快照")
+		}
+		latest := snapshots[0]
+		for _, snapshot := range snapshots[1:] {
+			stamp, e := time.Parse(time.RFC3339Nano, snapshot.Time)
+			latestStamp, _ := time.Parse(time.RFC3339Nano, latest.Time)
+			if e == nil && stamp.After(latestStamp) {
+				latest = snapshot
+			}
+		}
+		return latest.ID, nil
+	}
+	match := ""
+	for _, snapshot := range snapshots {
+		if snapshot.ID == id || snapshot.ShortID == id || len(id) >= 4 && strings.HasPrefix(snapshot.ID, id) {
+			if match != "" && match != snapshot.ID {
+				return "", errors.New("快照 ID 不唯一，请使用完整 ID")
+			}
+			match = snapshot.ID
 		}
 	}
-	return fmt.Errorf("快照 %s 不属于当前备份任务（%s）", snapshotID, job.Name)
+	if match == "" {
+		return "", fmt.Errorf("快照 %s 不属于当前备份任务（%s）", id, job.Name)
+	}
+	return match, nil
+}
+
+func (m *dataBackupManager) verifySnapshotBelongsToJob(ctx context.Context, job DataBackupJobStored, snapshotID string) error {
+	_, err := m.resolveJobSnapshot(ctx, job, snapshotID)
+	return err
 }
 
 func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) ([]ResticSnapshot, error) {
@@ -1555,6 +1570,7 @@ func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Con
 			cp := m.jobs[i]
 			job = &cp
 			m.running[id] = true
+			m.restoreTargets[id] = cleanTarget
 			break
 		}
 	}
@@ -1565,6 +1581,7 @@ func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Con
 	defer func() {
 		m.mu.Lock()
 		delete(m.running, id)
+		delete(m.restoreTargets, id)
 		m.mu.Unlock()
 	}()
 	if job.Kind != "restic" {
@@ -1573,7 +1590,11 @@ func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Con
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
 	}
-	if err := m.verifySnapshotBelongsToJob(ctx, *job, snapshotID); err != nil {
+	snapshotID, err = m.resolveJobSnapshot(ctx, *job, snapshotID)
+	if err != nil {
+		return "", err
+	}
+	if err := m.checkRestoreVolumes(ctx, *job, cleanTarget); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
@@ -1715,7 +1736,10 @@ func (m *dataBackupManager) runUSBBackupWithReservation(ctx context.Context, req
 	}
 	if runErr == nil && !req.DryRun && runtime.GOOS == "linux" {
 		syncCtx, syncCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_, _ = m.runCmd(syncCtx, "sync", []string{"-f", mount}, nil)
+		out, err := m.runCmd(syncCtx, "sync", []string{"-f", mount}, nil)
+		if err != nil {
+			runErr = fmt.Errorf("文件已复制，但磁盘缓存落盘失败，请勿拔盘：%s", scrubBackupOutput(out+" "+err.Error(), req.ResticPassword))
+		}
 		syncCancel()
 	}
 
@@ -1873,7 +1897,8 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			m.wg.Add(1)
-			task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, release, func(ctx context.Context, _ func(int64, int64)) error {
+			roots := m.taskMounts(r.Context(), append(append([]string(nil), req.SourcePaths...), mount))
+			task := s.fsServer.Tasks.StartOnMountsWithDrop(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, roots, release, func(ctx context.Context, _ func(int64, int64)) error {
 				defer release()
 				_, err := m.runUSBBackupWithReservation(ctx, req, true)
 				return err
@@ -1928,6 +1953,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 			job, err := applyDataBackupJobInputWithDataDir(DataBackupJobStored{}, in, true, nowStr, dataDir)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			job.Volumes, err = m.captureVolumes(r.Context(), localBackupPaths(job))
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
 			m.mu.Lock()
@@ -2001,6 +2031,13 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 					return
+				}
+				if !slices.Equal(prev.SourcePaths, updated.SourcePaths) || prev.Target != updated.Target {
+					updated.Volumes, err = m.captureVolumes(r.Context(), localBackupPaths(updated))
+					if err != nil {
+						writeJSON(w, 400, map[string]string{"error": err.Error()})
+						return
+					}
 				}
 				m.mu.Lock()
 				if m.isBusyLocked(id) {
@@ -2100,11 +2137,13 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				}
 				m.mu.Lock()
 				var jobName string
+				var mountPaths []string
 				var found, busy bool
 				for _, j := range m.jobs {
 					if j.ID == id {
 						found = true
 						jobName = j.Name
+						mountPaths = localBackupPaths(j)
 						busy = m.isBusyLocked(id)
 						if !busy {
 							m.pending[id] = true
@@ -2135,7 +2174,8 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 				m.wg.Add(1)
-				task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", title, jobName, release, func(ctx context.Context, _ func(int64, int64)) error {
+				roots := m.taskMounts(r.Context(), mountPaths)
+				task := s.fsServer.Tasks.StartOnMountsWithDrop(user.ID, "data-backup", title, jobName, roots, release, func(ctx context.Context, _ func(int64, int64)) error {
 					defer release()
 					_, err := m.runJobWithReservation(ctx, id, "manual", req.DryRun, true)
 					return err
@@ -2278,10 +2318,12 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				m.mu.Lock()
 				var found, busy bool
 				var isRestic bool
+				var repository string
 				for _, j := range m.jobs {
 					if j.ID == id {
 						found = true
 						isRestic = j.Kind == "restic"
+						repository = j.Target
 						busy = m.isBusyLocked(id)
 						if !busy && isRestic {
 							m.pending[id] = true
@@ -2312,7 +2354,8 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 				m.wg.Add(1)
-				task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, release, func(ctx context.Context, _ func(int64, int64)) error {
+				roots := m.taskMounts(r.Context(), []string{req.TargetDir, repository})
+				task := s.fsServer.Tasks.StartOnMountsWithDrop(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, roots, release, func(ctx context.Context, _ func(int64, int64)) error {
 					defer release()
 					_, err := m.restoreResticSnapshotWithReservation(ctx, id, snapID, req.TargetDir, true)
 					return err

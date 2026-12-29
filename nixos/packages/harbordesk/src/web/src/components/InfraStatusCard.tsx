@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, Lock, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
 import { request } from '../api';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { formatTime } from '../lib/format';
 import type { PageId } from '../types';
 
@@ -57,18 +59,18 @@ function pillClass(tone: 'ok' | 'warn' | 'muted') {
   return 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]';
 }
 
-export function InfraStatusCard({
-  onSelectTab: _onSelectTab,
-  onOpenApp,
-}: {
-  onSelectTab?: (tab: 'general' | 'system' | 'notifications' | 'updates') => void;
-  onOpenApp?: (page: PageId) => void;
-}) {
+export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
+    const visible=useWindowVisible();
+    const abortRef=useRef<AbortController|null>(null);
   const [data, setData] = useState<InfraStatus | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load=useCallback(async()=>{
+    abortRef.current?.abort();
+    const controller=new AbortController();
+    abortRef.current=controller;
+    const signal=controller.signal;
     setLoading(true);
     try {
       const res = await request<InfraStatus>('/api/harbordesk/infra/status', { signal });
@@ -85,11 +87,18 @@ export function InfraStatusCard({
     }
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    void load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useEffect(()=>{
+    void load();
+    const refresh=()=>void load();
+    window.addEventListener('harbordesk:snapshot-refresh',refresh);
+    window.addEventListener('harbordesk:files-refresh',refresh);
+    return ()=>{
+        abortRef.current?.abort();
+        window.removeEventListener('harbordesk:snapshot-refresh',refresh);
+        window.removeEventListener('harbordesk:files-refresh',refresh);
+    };
+  },[load]);
+  useVisibilityPoll(()=>void load(),15000,visible);
 
   if (loading && !data) {
     return (

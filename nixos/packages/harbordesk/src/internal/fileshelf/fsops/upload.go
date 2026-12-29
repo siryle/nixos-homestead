@@ -42,6 +42,7 @@ type UploadManager struct {
 	maxSessions     int
 	maxUserSessions int
 	minFreeReserve  uint64
+	statDisk        func(string) DiskStats
 	lockMu          sync.Mutex
 	locks           map[string]*uploadLock
 }
@@ -58,6 +59,7 @@ func NewUploadManager(tmpDir string) *UploadManager {
 		maxSessions:     defaultMaxUploadSessions,
 		maxUserSessions: defaultMaxUserSessions,
 		minFreeReserve:  defaultMinFreeReserve,
+		statDisk:        StatDisk,
 		locks:           make(map[string]*uploadLock),
 	}
 }
@@ -66,7 +68,7 @@ func (m *UploadManager) checkFreeSpace(dir string, needed uint64) error {
 	if dir == "" {
 		return nil
 	}
-	ds := StatDisk(dir)
+	ds := m.statDisk(dir)
 	if ds.Total == 0 {
 		return nil
 	}
@@ -164,7 +166,13 @@ func (m *UploadManager) Init(userID, mountID int64, mountRoot, relPath string, t
 		m.lockMu.Unlock()
 		return nil, nil, ErrTooManyUploads
 	}
-	if err := m.checkFreeSpace(m.tmpDir, uint64(totalSize)); err != nil {
+	required := uint64(totalSize)
+	tempDisk := m.statDisk(m.tmpDir)
+	targetDisk := m.statDisk(mountRoot)
+	if filepath.Clean(mountRoot) == filepath.Clean(m.tmpDir) || tempDisk.ID != "" && tempDisk.ID == targetDisk.ID {
+		required *= 2 // retain chunks until the complete file has been published
+	}
+	if err := m.checkFreeSpace(m.tmpDir, required); err != nil {
 		m.lockMu.Unlock()
 		return nil, nil, err
 	}

@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.4.4"
+const Version = "1.4.5"
 
 type Config struct {
 	Host             string

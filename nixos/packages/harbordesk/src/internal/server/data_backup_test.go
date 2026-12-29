@@ -3,11 +3,20 @@ package server
 import (
 	"context"
 	"errors"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Synthetic mounted volumes for command-runner unit tests. Real mount checks
+// are exercised separately on Linux and in the VMware integration test.
+func fakeBackupVolume(_ context.Context, p string) (backupVolume, error) {
+	parts := strings.Split(strings.TrimPrefix(path.Clean(p), "/"), "/")
+	root := "/" + strings.Join(parts[:min(2, len(parts))], "/")
+	return backupVolume{Path: p, MountPoint: root, Identity: "uuid:test-volume"}, nil
+}
 
 func TestDataBackupValidation(t *testing.T) {
 	if _, err := isAllowedBackupSourcePath("/etc/shadow"); err == nil {
@@ -88,6 +97,7 @@ func TestDataBackupResticInitBackupForgetAndScrub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.probeVolume = fakeBackupVolume
 	mgr.lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
 	var calls [][]string
 	var sawPasswordInEnv bool
@@ -146,6 +156,7 @@ func TestDataBackupUSBOneClickRejectsNonMediaAndRunsRclone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.probeVolume = fakeBackupVolume
 	mgr.lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
 	mgr.isMountPoint = func(string) bool { return false }
 	validUSB := "/mnt/hd-0123456789abcdef01234567"
@@ -212,6 +223,7 @@ func TestDataBackupOverlapAndSnapshotJobTagging(t *testing.T) {
 		ResticPassword: "pw",
 	}
 	mgr.jobs = []DataBackupJobStored{job}
+	mgr.probeVolume = fakeBackupVolume
 	mgr.lookPath = func(string) (string, error) { return "/usr/bin/restic", nil }
 	var captured []string
 	mgr.runCmdSplit = func(_ context.Context, name string, args []string, _ []string) (string, string, error) {

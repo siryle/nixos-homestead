@@ -59,24 +59,26 @@ type IndexHooks struct {
 }
 
 type Server struct {
-	db        *store.DB
-	authSvc   *auth.Service
-	storage   *storage.Manager
-	lockSys   xwebdav.LockSystem
-	attempts  *auth.AttemptLimiter
-	Hooks     IndexHooks
-	cacheMu   sync.Mutex
-	authCache map[string]cachedAuthEntry
+	db             *store.DB
+	authSvc        *auth.Service
+	storage        *storage.Manager
+	lockSys        xwebdav.LockSystem
+	attempts       *auth.AttemptLimiter
+	Hooks          IndexHooks
+	cacheMu        sync.Mutex
+	authCache      map[string]cachedAuthEntry
+	authGeneration map[int64]uint64
 }
 
 func New(db *store.DB, authSvc *auth.Service, st *storage.Manager, attempts *auth.AttemptLimiter) *Server {
 	return &Server{
-		db:        db,
-		authSvc:   authSvc,
-		storage:   st,
-		lockSys:   xwebdav.NewMemLS(),
-		attempts:  attempts,
-		authCache: make(map[string]cachedAuthEntry),
+		db:             db,
+		authSvc:        authSvc,
+		storage:        st,
+		lockSys:        xwebdav.NewMemLS(),
+		attempts:       attempts,
+		authCache:      make(map[string]cachedAuthEntry),
+		authGeneration: make(map[int64]uint64),
 	}
 }
 
@@ -97,7 +99,8 @@ func (s *Server) authenticateWebDAV(username, password string) (*store.User, err
 	}
 	key := s.authCacheKey(username, password, u.TokenVersion)
 	now := time.Now()
-	if !s.cacheCheck(key, u.ID, now) {
+	hit, generation := s.cacheCheck(key, u.ID, now)
+	if !hit {
 		ok := false
 		if u.TOTPEnabled {
 			// Enforce revocable WebDAV app passwords when TOTP 2FA is enabled.
@@ -119,26 +122,31 @@ func (s *Server) authenticateWebDAV(username, password string) (*store.User, err
 		if !ok {
 			return nil, nil
 		}
-		s.cacheStore(key, u.ID, now)
+		if !s.cacheStore(key, u.ID, now, generation) {
+			return nil, nil
+		}
 	}
 	return u, nil
 }
 
-func (s *Server) cacheCheck(key string, userID int64, now time.Time) bool {
+func (s *Server) cacheCheck(key string, userID int64, now time.Time) (bool, uint64) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	if entry, ok := s.authCache[key]; ok {
 		if entry.userID == userID && now.Before(entry.expires) {
-			return true
+			return true, s.authGeneration[userID]
 		}
 		delete(s.authCache, key)
 	}
-	return false
+	return false, s.authGeneration[userID]
 }
 
-func (s *Server) cacheStore(key string, userID int64, now time.Time) {
+func (s *Server) cacheStore(key string, userID int64, now time.Time, generation uint64) bool {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	if s.authGeneration[userID] != generation {
+		return false
+	}
 	if len(s.authCache) >= webdavAuthCacheMaxSize {
 		var oldestKey string
 		var oldestExp time.Time
@@ -157,6 +165,7 @@ func (s *Server) cacheStore(key string, userID int64, now time.Time) {
 		}
 	}
 	s.authCache[key] = cachedAuthEntry{userID: userID, expires: now.Add(webdavAuthCacheTTL)}
+	return true
 }
 
 // InvalidateUser removes all cached WebDAV credentials belonging to userID immediately.
@@ -165,6 +174,10 @@ func (s *Server) InvalidateUser(userID int64) {
 		return
 	}
 	s.cacheMu.Lock()
+	if s.authGeneration == nil {
+		s.authGeneration = make(map[int64]uint64)
+	}
+	s.authGeneration[userID]++
 	for k, v := range s.authCache {
 		if v.userID == userID {
 			delete(s.authCache, k)

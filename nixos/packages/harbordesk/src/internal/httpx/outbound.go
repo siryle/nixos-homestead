@@ -95,7 +95,9 @@ func NewSafeTransport(timeout time.Duration) *http.Transport {
 		timeout = 15 * time.Second
 	}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		// DialContext must validate and pin the actual destination. Environment
+		// proxies resolve destinations themselves and bypass this check.
+		Proxy:                 nil,
 		DialContext:           DefaultSafeDialContext(timeout),
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,

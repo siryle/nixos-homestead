@@ -9,6 +9,7 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-29 | `cf70356` 后本地审计修复 / HarborDesk `v1.4.4` | 本地 + VMware `192.168.80.129` | 12 项审计修复；真实 Rclone/Restic、缺盘/换盘、刷盘失败、WebDAV 撤销、代理、上传空间与 SnapRAID 告警回归通过；未提交、未部署生产、未重打 ISO |
 | 2026-12-29 | `46cfece` / `system-81-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.3` 上线（存储挂载迁入「文件空间 → 存储挂载」、工作台备份常驻「控制面板 → 更新与备份」、标签页精简；离线 ISO 仍为 `v1.3.6` / `da7b4a7`，待本批修复部署稳定后按需重打） |
 | 2026-12-29 | `6d7a540` / HarborDesk `v1.4.2` | 生产 `10.10.10.10` + VMware | 拆分独立「数据备份」与「UPS 保护」桌面应用、「容器与栈」整合镜像仓库/维护/栈备份、v1.4.1 审计修复 |
 | 2026-12-29 | `6e1ed87` / `system-79-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.1` 上线（`/var/lib/harbordesk-alerts`、管理员 TOTP 重置 UI、Restic 快照浏览/校验、`options.nix` 优先级修复） |
@@ -22,6 +23,29 @@
 | 2026-12-22 | Dockge → HarborDesk | VMware | 完成双盘 XFS、多共享 Samba、`ssdData` 故障隔离与 HarborDesk 替换 Dockge 演练 |
 
 ---
+
+## 2026-12-29：v1.4.4 审计修复与 VMware 故障回归（基线 `cf70356`）
+
+完成 12 项审计修复：备份保护目录的父路径拦截、任务运行前的挂载和磁盘身份核对、按任务解析 Restic `latest`、WebDAV 撤销后拒绝旧认证请求回填、受保护出站请求的代理边界、备份磁盘占用登记、USB 刷盘失败判定、上传合并峰值空间预检、保护概览自动刷新、SnapRAID 挂载告警恢复、稳定上传空间单测，以及共用路径解析和清除无效组件参数。另修复 SnapRAID 同秒告警文件覆盖，并在 HarborDesk 服务 PATH 中显式加入 `util-linux`，供 `findmnt` 使用。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 本地回归 | `go test ./...` 的 22 个包、`go vet ./...`、前端 155 项测试、类型检查、前端构建和 `git diff --check` 通过 |
+| VMware 构建 | 在 NixOS VMware 虚拟机离线构建 HarborDesk、Linux 回归测试程序和实际生成的 SnapRAID 服务脚本；最终 HarborDesk 包为 `/nix/store/1yjnq5pkwj44gvxq3azfdrfqzm121y94-harbordesk-1.4.4` |
+| NixOS 配置 | `homeserver`、`homeserver-prod`、`installer` 的 `system.build.toplevel.drvPath` 求值通过；未执行系统切换或 ISO 构建 |
+| Rclone / 磁盘身份 | 在三个临时 EXT4 loop 卷上真实复制和同步；卸载源卷、换成不同 UUID 卷后，任务均在执行命令前失败，目标原文件保留 |
+| USB 刷盘 | 真实 Rclone 复制完成后注入 `sync -f` 失败；任务记录错误且不发送成功通知 |
+| Restic 恢复 | 两个任务写入同一真实仓库；恢复 photos 的 `latest` 只得到 photos 文件，不恢复 documents 文件；单测另覆盖允许恢复到替换目标盘、拒绝替换仓库盘 |
+| 认证 / 出站请求 | Linux 测试确认撤销后旧缓存发布失败；受限目标请求未发送到环境代理 |
+| 上传空间 | 同卷双份空间及不足空间回归连续运行 20 次通过 |
+| SnapRAID | 执行 Nix 实际生成脚本中的挂载检查和告警队列函数；缺盘后恢复使用同一去重键，同秒三条告警均保留；不执行真实 parity sync、不发送实际通知 |
+| 隔离与清理 | `nixos/tests/audit-backup-vm.sh` 在 private mount namespace 内执行；只格式化测试工作目录下的三个 192 MiB sparse 文件，结束后确认临时挂载点和关联 loop 设备均已释放，原有 HarborDesk、Docker 仍为 active |
+
+兼容行为：Linux 本地备份路径必须位于可识别的独立挂载卷，拒绝回落到根文件系统；旧任务在首次验证运行时记录卷身份，后续运行核对该身份。恢复目标允许使用替换磁盘，仓库身份仍需匹配。受保护的镜像仓库检查与通知 HTTP 客户端使用直连，不再继承 `HTTP_PROXY` / `HTTPS_PROXY`；Restic、Rclone 子进程的代理行为未改动。
+
+复测入口：`bash nixos/tests/audit-backup-vm.sh WORK TEST_BIN_DIR SNAPRAID_SCRIPT`；仅用于可丢弃的 VMware 测试机，工作目录需匹配 `/srv/data-ssd/hd-audit-144.*`，并为 PATH 提供 Rclone、Restic 和 jq。ShellCheck 通过。
+
+本轮未提交或推送代码、未部署 `10.10.10.10`、未重打离线 ISO。未覆盖真实云端仓库、物理 USB 热拔插、硬件断电或新 ISO 重装。
 
 ## 2026-12-29：生产发布与 Docker 桥接访问验证（`da7b4a7`、`cd4929c`）
 
