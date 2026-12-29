@@ -47,6 +47,7 @@ func TestDiskUnmountRollbackUsesSystemdMount(t *testing.T) {
 		}
 	}
 	writeStub("findmnt", "exit 0")
+	writeStub("systemctl", "echo inactive; exit 0")
 	writeStub("smbstatus", "exit 0")
 	writeStub("fuser", "exit 1")
 	writeStub("blkid", `echo "11111111-2222-3333-4444-555555555555"`)
@@ -75,6 +76,8 @@ func TestDiskUnmountRollbackUsesSystemdMount(t *testing.T) {
 	}
 	if _, err := s.diskUnmount(context.Background(), DiskUnmountRequest{ID: "m1", Remove: true}); err == nil {
 		t.Fatal("expected saveStorageState failure")
+	} else {
+		t.Logf("diskUnmount returned expected error: %v", err)
 	}
 	raw, _ := os.ReadFile(logFile)
 	lines := string(raw)
@@ -91,9 +94,9 @@ func TestWifiConnectDeletesNewlyCreatedProfileOnUpFailure(t *testing.T) {
 	nmcli := filepath.Join(binDir, "nmcli")
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> ` + logFile + `
-case "$1 $2" in
-  "con show") exit 1 ;;
-  "con up") exit 10 ;;
+case "$*" in
+  *" con show "*) exit 1 ;;
+  "con up "*) exit 10 ;;
   *) exit 0 ;;
 esac
 `
