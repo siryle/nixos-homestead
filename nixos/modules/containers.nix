@@ -17,6 +17,7 @@ let
   fwServiceEnabled = hostFwEnabled || macvlanFwEnabled || trustedFwEnabled;
   manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall;
   sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
+  httpsProxyEnabled = if cfg.httpsProxy.enable then "1" else "0";
 
   dockerHostFwScript = pkgs.writeShellApplication {
     name = "homelab-docker-host-fw";
@@ -44,6 +45,7 @@ let
       ALLOW_BRIDGE_HOST_ACCESS=${if allowBridgeHostAccess then "1" else "0"}
       MANAGE_HD=${if manageHarborDesk then "1" else "0"}
       SAMBA_FW_ENABLED=${lib.escapeShellArg sambaFwEnabled}
+      HTTPS_PROXY_ENABLED=${lib.escapeShellArg httpsProxyEnabled}
       CONFIGURED_IFACES=(${lib.concatMapStringsSep " " lib.escapeShellArg trustedInterfaces})
 
       ensure_chain() {
@@ -306,7 +308,7 @@ let
         done <<< "$hd_ports"
         mv_routes="$(read_macvlan_routes)"
         tr_sources="$(read_docker_bridges)"
-        mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; } | sed '/^$/d' | sort -un)"
+        mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; if [ "$HTTPS_PROXY_ENABLED" = 1 ]; then echo 80; echo 443; fi; } | sed '/^$/d' | sort -un)"
         mv_rules="$(expected_source_rules "$MV_CHAIN" "$mv_routes" "$ports_text" "$mv_tcp_ports" 1)"
         tr_rules="$(expected_source_rules "$TR_CHAIN" "$tr_sources" "$ports_text" "$mv_tcp_ports" 0)"
         sig="pid=[$hd_pid]|ifaces=[$ifaces_text]|ports=[$lan_ports]|mv=[$mv_routes]|tr=[$tr_sources]|mvtcp=[$mv_tcp_ports]"

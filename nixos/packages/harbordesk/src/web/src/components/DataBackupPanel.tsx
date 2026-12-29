@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Clock,
@@ -180,20 +180,49 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   const [restoreDir, setRestoreDir] = useState('/srv/storage/Restored');
   const [restoring, setRestoring] = useState(false);
 
+  const abortRef = useRef<AbortController | null>(null);
+  const snapReqSeq = useRef(0);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [snapFiles, setSnapFiles] = useState<Array<{ name: string; type: string; path: string; size?: number }>>([]);
+  const [snapFilesLoading, setSnapFilesLoading] = useState(false);
+  const [snapFilesError, setSnapFilesError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const loadAll = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setLoading(true);
     try {
       const [stRes, jobsRes, histRes, mediaRes] = await Promise.allSettled([
-        request<DataBackupStatus>('/api/harbordesk/data-backups/status'),
-        request<{ items: DataBackupJob[] }>('/api/harbordesk/data-backups/jobs'),
-        request<{ items: DataBackupRunRecord[] }>('/api/harbordesk/data-backups/history'),
-        request<ExternalVolume[]>('/api/host/disks/media'),
+        request<DataBackupStatus>('/api/harbordesk/data-backups/status', { signal: ac.signal }),
+        request<{ items: DataBackupJob[] }>('/api/harbordesk/data-backups/jobs', { signal: ac.signal }),
+        request<{ items: DataBackupRunRecord[] }>('/api/harbordesk/data-backups/history', { signal: ac.signal }),
+        request<ExternalVolume[]>('/api/host/disks/media', { signal: ac.signal }),
       ]);
+      if (ac.signal.aborted) return;
       const errs: string[] = [];
       if (stRes.status === 'fulfilled' && stRes.value) setStatus(stRes.value);
       else if (stRes.status === 'rejected') errs.push((stRes.reason as Error)?.message || '状态读取失败');
       if (jobsRes.status === 'fulfilled') {
-        setJobs(Array.isArray(jobsRes.value?.items) ? jobsRes.value.items : []);
+        const list = Array.isArray(jobsRes.value?.items) ? jobsRes.value.items : [];
+        setJobs(list);
+        setRunningIds((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const j of list) {
+            if (!j.running && next[j.id] === false) {
+              delete next[j.id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       } else if (jobsRes.status === 'rejected') {
         errs.push((jobsRes.reason as Error)?.message || '任务读取失败');
       }
@@ -214,9 +243,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       }
       setError(errs.join('；'));
     } catch (e) {
-      setError((e as Error).message);
+      if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
+        setError((e as Error).message);
+      }
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted) setLoading(false);
     }
   }, []);
 
@@ -336,40 +367,77 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   async function runJobNow(job: DataBackupJob, dryRun = false) {
     if (runningIds[job.id] || job.running) return;
     setRunningIds((prev) => ({ ...prev, [job.id]: true }));
-    let dispatchedAsync = false;
     try {
       const res = await request<{ task?: { id: string }; summary?: string }>(
         `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/run?async=1`,
         { method: 'POST', body: JSON.stringify({ dryRun }) },
       );
       if (res.task) {
-        dispatchedAsync = true;
         window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
         onToast(`已提交任务「${job.name}${dryRun ? '（演练）' : ''}」，可在操作中心查看进度`);
       } else {
         onToast(res.summary || `${job.name} 执行完成`);
-      }
-      await loadAll();
-    } catch (e) {
-      onToast(`执行失败：${(e as Error).message}`);
-      await loadAll();
-    } finally {
-      // Keep running marker briefly on async dispatch until polling confirms start/end.
-      if (dispatchedAsync) {
-        window.setTimeout(() => {
-          setRunningIds((prev) => {
-            const next = { ...prev };
-            delete next[job.id];
-            return next;
-          });
-        }, 4000);
-      } else {
         setRunningIds((prev) => {
           const next = { ...prev };
           delete next[job.id];
           return next;
         });
       }
+      await loadAll();
+      if (res.task) {
+        // Clear optimistic marker once loadAll refreshes the authoritative server state.
+        setRunningIds((prev) => {
+          const next = { ...prev };
+          delete next[job.id];
+          return next;
+        });
+      }
+    } catch (e) {
+      onToast(`执行失败：${(e as Error).message}`);
+      setRunningIds((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+      await loadAll();
+    }
+  }
+
+  async function checkJobRepo(job: DataBackupJob) {
+    if (checkingId) return;
+    setCheckingId(job.id);
+    try {
+      const res = await request<{ ok: boolean; output?: string }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/check`,
+        { method: 'POST', body: '{}' },
+      );
+      onToast(res.output?.trim() ? `校验通过：${job.name}` : `已完成仓库完整性校验：${job.name}`);
+    } catch (e) {
+      onToast(`仓库校验失败：${(e as Error).message}`);
+    } finally {
+      setCheckingId(null);
+    }
+  }
+
+  async function loadSnapshotFiles(job: DataBackupJob, snapId: string) {
+    if (!snapId) return;
+    const seq = ++snapReqSeq.current;
+    setSnapFilesLoading(true);
+    setSnapFilesError('');
+    setSnapFiles([]);
+    try {
+      const res = await request<{ items: Array<{ name: string; type: string; path: string; size?: number }> }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/snapshot-files?snapshotId=${encodeURIComponent(snapId)}`,
+      );
+      if (snapReqSeq.current === seq) {
+        setSnapFiles(Array.isArray(res?.items) ? res.items : []);
+      }
+    } catch (e) {
+      if (snapReqSeq.current === seq) {
+        setSnapFilesError((e as Error).message);
+      }
+    } finally {
+      if (snapReqSeq.current === seq) setSnapFilesLoading(false);
     }
   }
 
@@ -391,8 +459,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   }
 
   async function openSnapshots(job: DataBackupJob) {
+    const seq = ++snapReqSeq.current;
     setSnapJob(job);
     setSnapshots([]);
+    setSnapFiles([]);
+    setSnapFilesError('');
     setSnapsError('');
     setRestoreSnapId('');
     setSnapsLoading(true);
@@ -400,15 +471,17 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       const res = await request<{ items: ResticSnapshot[] }>(
         `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/snapshots`,
       );
+      if (snapReqSeq.current !== seq) return;
       const list = res.items ?? [];
       setSnapshots(list);
       if (list.length > 0) {
         setRestoreSnapId(list[list.length - 1].short_id || list[list.length - 1].id);
       }
     } catch (e) {
+      if (snapReqSeq.current !== seq) return;
       setSnapsError((e as Error).message);
     } finally {
-      setSnapsLoading(false);
+      if (snapReqSeq.current === seq) setSnapsLoading(false);
     }
   }
 
@@ -587,6 +660,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                           <AlertTriangle className="w-3 h-3" /> 失败
                         </span>
                       )}
+                      {job.lastStatus === 'canceled' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
+                          已取消
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-[var(--fg-2)] font-mono-num truncate">
                       {job.sourcePaths.join(', ')} → {job.target}
@@ -635,6 +713,15 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                           className={`inline-flex items-center gap-1 h-7 px-2.5 ${buttonClass}`}
                         >
                           <RotateCcw className="w-3 h-3" /> 快照与恢复
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || checkingId === job.id}
+                          title="执行 restic check --read-data-subset=5% 完整性校验"
+                          onClick={() => void checkJobRepo(job)}
+                          className={`h-7 px-2.5 ${buttonClass}`}
+                        >
+                          {checkingId === job.id ? '校验中…' : '校验'}
                         </button>
                         <button
                           type="button"
@@ -808,10 +895,12 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                         className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
                           rec.status === 'ok'
                             ? 'bg-[var(--success-soft)] text-[var(--success)]'
-                            : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                            : rec.status === 'canceled'
+                              ? 'bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]'
+                              : 'bg-[var(--danger-soft)] text-[var(--danger)]'
                         }`}
                       >
-                        {rec.status === 'ok' ? '成功' : '失败'}
+                        {rec.status === 'ok' ? '成功' : rec.status === 'canceled' ? '已取消' : '失败'}
                       </span>
                     </td>
                     <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
@@ -1161,15 +1250,38 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                       );
                     })}
                 </div>
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">恢复目标目录（建议新建目录，避免覆盖原文件）</span>
-                  <input
-                    value={restoreDir}
-                    onChange={(e) => setRestoreDir(e.target.value)}
-                    placeholder="/srv/storage/Restored"
-                    className={`${fieldClass} h-9 font-mono-num`}
-                  />
-                </label>
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <label className="flex flex-col gap-1.5 flex-1 min-w-[200px]">
+                    <span className="font-medium text-[var(--fg-2)]">恢复目标目录（建议新建目录，避免覆盖原文件）</span>
+                    <input
+                      value={restoreDir}
+                      onChange={(e) => setRestoreDir(e.target.value)}
+                      placeholder="/srv/storage/Restored"
+                      className={`${fieldClass} h-9 font-mono-num`}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!restoreSnapId || snapFilesLoading}
+                    onClick={() => snapJob && void loadSnapshotFiles(snapJob, restoreSnapId)}
+                    className={`h-9 px-3 shrink-0 ${buttonClass}`}
+                  >
+                    {snapFilesLoading ? '读取中…' : '浏览文件'}
+                  </button>
+                </div>
+                {snapFilesError && (
+                  <p role="alert" className="text-[var(--danger)] m-0">{snapFilesError}</p>
+                )}
+                {snapFiles.length > 0 && (
+                  <div className="max-h-40 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-2 font-mono-num text-[11px] space-y-0.5">
+                    {snapFiles.map((f) => (
+                      <div key={f.path} className="truncate text-[var(--fg-2)]">
+                        {f.type === 'dir' ? '📁 ' : '📄 '}
+                        {f.path}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

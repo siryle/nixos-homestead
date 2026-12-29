@@ -76,7 +76,7 @@ var (
 	reIfaceName  = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
 	reFSLabel    = regexp.MustCompile(`^[A-Za-z0-9_-]{0,16}$`)
 	reMinFree    = regexp.MustCompile(`^[0-9]{1,8}[KMGTP]?$`)
-	reBlockDev   = regexp.MustCompile(`^/dev/(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+)$`)
+	reBlockDev   = regexp.MustCompile(`^/dev/(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$`)
 	rePartDev    = regexp.MustCompile(`^/dev/(sd[a-z]+[0-9]+|vd[a-z]+[0-9]+|hd[a-z]+[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+|mmcblk[0-9]+p[0-9]+)$`)
 	reDeviceUUID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
 	reNVMePart   = regexp.MustCompile(`^(nvme[0-9]+n[0-9]+)p[0-9]+$`)

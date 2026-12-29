@@ -307,24 +307,35 @@ CREATE INDEX IF NOT EXISTS idx_recent_access_user_time ON recent_access(user_id,
 		}
 	}
 	// Idempotent column migrations for existing databases
-	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'`)
-	_, _ = db.SQL.Exec(`ALTER TABLE mounts ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_pending_secret TEXT NOT NULL DEFAULT ''`)
-	_, _ = db.SQL.Exec(`ALTER TABLE users ADD COLUMN totp_pending_expires INTEGER NOT NULL DEFAULT 0`)
-	_, _ = db.SQL.Exec(`CREATE TABLE IF NOT EXISTS webdav_app_passwords (
+	alterStmts := []string{
+		`ALTER TABLE mounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'`,
+		`ALTER TABLE mounts ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN totp_recovery_hashes TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN totp_pending_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN totp_pending_expires INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range alterStmts {
+		if _, err := db.SQL.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	if _, err := db.SQL.Exec(`CREATE TABLE IF NOT EXISTS webdav_app_passwords (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 		label TEXT NOT NULL,
 		password_hash TEXT NOT NULL,
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		last_used_at TEXT NOT NULL DEFAULT ''
-	)`)
-	_, _ = db.SQL.Exec(`CREATE INDEX IF NOT EXISTS idx_webdav_app_pw_user ON webdav_app_passwords(user_id)`)
+	)`); err != nil {
+		return err
+	}
+	if _, err := db.SQL.Exec(`CREATE INDEX IF NOT EXISTS idx_webdav_app_pw_user ON webdav_app_passwords(user_id)`); err != nil {
+		return err
+	}
 
 	// Drop legacy search index tables moved to disposable cache/search-index.db.
 	var legacyExists int
@@ -392,11 +403,15 @@ func (db *DB) SetUserTOTPPending(id int64, secretEnc string, expiresUnix int64) 
 }
 
 func (db *DB) SetUserTOTP(id int64, enabled bool, secretEnc, recoveryHashesJSON string) error {
+	return db.SetUserTOTPWithStep(id, enabled, secretEnc, recoveryHashesJSON, 0)
+}
+
+func (db *DB) SetUserTOTPWithStep(id int64, enabled bool, secretEnc, recoveryHashesJSON string, initialLastStep int64) error {
 	flag := 0
 	if enabled {
 		flag = 1
 	}
-	_, err := db.SQL.Exec(`UPDATE users SET totp_enabled = ?, totp_secret = ?, totp_recovery_hashes = ?, totp_last_step = 0, totp_pending_secret = '', totp_pending_expires = 0, token_version = token_version + 1 WHERE id = ?`, flag, secretEnc, recoveryHashesJSON, id)
+	_, err := db.SQL.Exec(`UPDATE users SET totp_enabled = ?, totp_secret = ?, totp_recovery_hashes = ?, totp_last_step = ?, totp_pending_secret = '', totp_pending_expires = 0, token_version = token_version + 1 WHERE id = ?`, flag, secretEnc, recoveryHashesJSON, initialLastStep, id)
 	return err
 }
 
@@ -423,13 +438,39 @@ func (db *DB) UpdateUserTOTPRecovery(id int64, recoveryHashesJSON string) error 
 	return err
 }
 
-func (db *DB) CreateWebDAVAppPassword(userID int64, label, hash string) (*WebDAVAppPassword, error) {
-	res, err := db.SQL.Exec(`INSERT INTO webdav_app_passwords(user_id, label, password_hash) VALUES(?, ?, ?)`, userID, label, hash)
+var ErrWebDAVAppPasswordLimit = errors.New("WebDAV 应用密码数量已达上限（16 个）")
+
+func (db *DB) CreateWebDAVAppPasswordLimited(userID int64, label, hash string, maxCount int) (*WebDAVAppPassword, error) {
+	tx, err := db.SQL.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM webdav_app_passwords WHERE user_id = ?`, userID).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count >= maxCount {
+		return nil, ErrWebDAVAppPasswordLimit
+	}
+	res, err := tx.Exec(`INSERT INTO webdav_app_passwords(user_id, label, password_hash) VALUES(?, ?, ?)`, userID, label, hash)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &WebDAVAppPassword{ID: id, UserID: userID, Label: label, CreatedAt: time.Now().UTC()}, nil
+}
+
+func (db *DB) CreateWebDAVAppPassword(userID int64, label, hash string) (*WebDAVAppPassword, error) {
+	return db.CreateWebDAVAppPasswordLimited(userID, label, hash, 1000)
+}
+
+func (db *DB) DeleteAllWebDAVAppPasswords(userID int64) error {
+	_, err := db.SQL.Exec(`DELETE FROM webdav_app_passwords WHERE user_id = ?`, userID)
+	return err
 }
 
 func (db *DB) ListWebDAVAppPasswords(userID int64) ([]WebDAVAppPassword, error) {
@@ -508,8 +549,24 @@ func (db *DB) ListUsers() ([]User, error) {
 }
 
 func (db *DB) UpdateUserPassword(id int64, passwordHash string) error {
-	_, err := db.SQL.Exec(`UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?`, passwordHash, id)
-	return err
+	tx, err := db.SQL.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?`, passwordHash, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	// Revoke WebDAV app passwords when the account password is changed or reset.
+	if _, err := tx.Exec(`DELETE FROM webdav_app_passwords WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (db *DB) DeleteUser(id int64) error {

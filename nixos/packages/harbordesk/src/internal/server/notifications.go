@@ -1413,17 +1413,14 @@ func (nm *notificationManager) dispatchAlertDetailed(ctx context.Context, event,
 	return true, anyOK, false
 }
 
-// resolveAlert sends a recovery notification (severity=info, resolved=true) if the
-// given alert key is currently active, records it in history, and clears both the
-// active alert state and cooldown entry.
-func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey, summary string) bool {
+func (nm *notificationManager) resolveAlertDetailed(ctx context.Context, event, dedupKey, summary string) (activeFound, anyOK, suppressed bool) {
 	if nm == nil {
-		return false
+		return false, false, true
 	}
 	event = strings.TrimSpace(event)
 	dedupKey = strings.TrimSpace(dedupKey)
 	if event == "" || dedupKey == "" {
-		return false
+		return false, false, true
 	}
 	fullKey := event + ":" + dedupKey
 
@@ -1431,17 +1428,18 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 	active, ok := nm.activeAlerts[fullKey]
 	if !ok {
 		nm.mu.Unlock()
-		return false
+		return false, false, false
 	}
+	startedAt := active.StartedAt
 	st := nm.settings
 	if !st.Enabled || !nm.isEventEnabledLocked(event) {
 		nm.mu.Unlock()
-		return false
+		return true, false, true
 	}
 	targets := enabledChannels(st)
 	if len(targets) == 0 {
 		nm.mu.Unlock()
-		return false
+		return true, false, true
 	}
 	now := nm.nowFn().UTC()
 	duration := formatAlertDuration(now.Sub(active.StartedAt))
@@ -1462,7 +1460,6 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 		At:       at,
 	}
 	results := make([]NotificationChannelResult, 0, len(targets))
-	anyOK := false
 	for _, ch := range targets {
 		err := nm.sendToChannel(ctx, st, ch, payload)
 		res := NotificationChannelResult{Channel: ch, OK: err == nil}
@@ -1476,10 +1473,13 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 	}
 	if anyOK {
 		nm.mu.Lock()
-		delete(nm.activeAlerts, fullKey)
-		delete(nm.cooldowns, fullKey)
-		nm.persistActiveAlertsLocked()
-		nm.persistCooldownsLocked()
+		// Only delete if no newer alert with the same key replaced it while sending.
+		if cur, exists := nm.activeAlerts[fullKey]; exists && cur.StartedAt.Equal(startedAt) {
+			delete(nm.activeAlerts, fullKey)
+			delete(nm.cooldowns, fullKey)
+			nm.persistActiveAlertsLocked()
+			nm.persistCooldownsLocked()
+		}
 		nm.mu.Unlock()
 	}
 	nm.appendHistory(NotificationHistoryEntry{
@@ -1493,6 +1493,14 @@ func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey
 		Resolved: true,
 		Results:  results,
 	})
+	return true, anyOK, false
+}
+
+// resolveAlert sends a recovery notification (severity=info, resolved=true) if the
+// given alert key is currently active, records it in history, and clears both the
+// active alert state and cooldown entry.
+func (nm *notificationManager) resolveAlert(ctx context.Context, event, dedupKey, summary string) bool {
+	_, anyOK, _ := nm.resolveAlertDetailed(ctx, event, dedupKey, summary)
 	return anyOK
 }
 
@@ -2111,9 +2119,21 @@ func (s *Server) processAlertQueue(ctx context.Context) {
 	if envDir := strings.TrimSpace(os.Getenv("HD_ALERT_QUEUE_DIR")); envDir != "" {
 		dirs = append(dirs, filepath.Clean(envDir))
 	}
-	legacyDir := filepath.Join(s.cfg.DataDir, "runtime", "alert-queue")
-	if len(dirs) == 0 || dirs[0] != legacyDir {
-		dirs = append(dirs, legacyDir)
+	for _, fallback := range []string{
+		"/var/lib/harbordesk-alerts",
+		filepath.Join(filepath.Dir(s.cfg.DataDir), "harbordesk-alerts"),
+		filepath.Join(s.cfg.DataDir, "runtime", "alert-queue"),
+	} {
+		dup := false
+		for _, d := range dirs {
+			if d == fallback {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dirs = append(dirs, fallback)
+		}
 	}
 	for _, dir := range dirs {
 		s.processAlertQueueDir(ctx, dir)
@@ -2184,12 +2204,8 @@ func (s *Server) processAlertQueueDir(ctx context.Context, dir string) {
 		}
 		attemptsPath := fullPath + ".attempts"
 		if item.Resolve {
-			// Check if there is actually an active alert; if delivery fails, retry via attemptsPath.
-			key := strings.TrimSpace(item.Event) + ":" + dedupKey
-			s.notifications.mu.Lock()
-			_, isActive := s.notifications.activeAlerts[key]
-			s.notifications.mu.Unlock()
-			if !isActive || s.notifications.resolveAlert(ctx, item.Event, dedupKey, item.Body) {
+			activeFound, anyOK, suppressed := s.notifications.resolveAlertDetailed(ctx, item.Event, dedupKey, item.Body)
+			if !activeFound || anyOK || suppressed {
 				_ = os.Remove(attemptsPath)
 				_ = os.Remove(fullPath)
 				continue

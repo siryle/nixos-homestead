@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { request } from '../api';
 import { avatarUrl } from '../lib/avatar';
+import { copyText as writeClipboard } from '../lib/clipboard';
 import type { AuthUser } from '../types';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 
@@ -56,17 +57,53 @@ export function UsersPanel({
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpStatusError, setTotpStatusError] = useState('');
   const [qrFailed, setQrFailed] = useState(false);
+  const [qrNonce, setQrNonce] = useState(0);
   const [webdavItems, setWebdavItems] = useState<Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }>>([]);
+  const [webdavLoaded, setWebdavLoaded] = useState(false);
+  const [webdavError, setWebdavError] = useState('');
   const [webdavLabel, setWebdavLabel] = useState('');
   const [webdavPw, setWebdavPw] = useState('');
   const [webdavNewOpen, setWebdavNewOpen] = useState(false);
   const [webdavNewPlain, setWebdavNewPlain] = useState('');
   const [copiedNote, setCopiedNote] = useState('');
+  const copiedTimerRef = useRef<number | null>(null);
+  const isAdmin = currentUser?.role === 'admin';
+  const [adminUsers, setAdminUsers] = useState<Array<{ id: number; username: string; role: string; totpEnabled: boolean; createdAt?: string }>>([]);
+  const [adminUsersError, setAdminUsersError] = useState('');
+  const [adminResetTarget, setAdminResetTarget] = useState<{ id: number; username: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadWebdavPasswords = () => {
     void request<{ items: Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }> }>('/api/auth/webdav-passwords')
-      .then((res) => setWebdavItems(Array.isArray(res?.items) ? res.items : []))
-      .catch(() => {});
+      .then((res) => {
+        setWebdavItems(Array.isArray(res?.items) ? res.items : []);
+        setWebdavError('');
+      })
+      .catch((e) => {
+        setWebdavError((e as Error).message || '读取 WebDAV 应用密码失败');
+      })
+      .finally(() => {
+        setWebdavLoaded(true);
+      });
+  };
+
+  const loadAdminUsers = () => {
+    if (!isAdmin) return;
+    void request<{ users: Array<{ id: number; username: string; role: string; totpEnabled: boolean; createdAt?: string }> }>('/api/admin/users')
+      .then((res) => {
+        setAdminUsers(Array.isArray(res?.users) ? res.users : []);
+        setAdminUsersError('');
+      })
+      .catch((e) => {
+        setAdminUsersError((e as Error).message || '读取用户列表失败');
+      });
   };
 
   useEffect(() => {
@@ -83,16 +120,23 @@ export function UsersPanel({
         if (active) setTotpStatusError((e as Error).message || '读取两步验证状态失败');
       });
     loadWebdavPasswords();
+    if (isAdmin) loadAdminUsers();
     return () => {
       active = false;
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, isAdmin]);
 
   async function copyText(text: string, label: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboard(text);
       setCopiedNote(`已复制${label}`);
-      window.setTimeout(() => setCopiedNote(''), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedNote('');
+        copiedTimerRef.current = null;
+      }, 2000);
     } catch {
       setError(`复制${label}失败，请手动选中复制`);
     }
@@ -106,7 +150,9 @@ export function UsersPanel({
     const a = document.createElement('a');
     a.href = url;
     a.download = 'harbordesk-recovery-codes.txt';
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
@@ -413,6 +459,30 @@ export function UsersPanel({
           </div>
         </section>
       )}
+      {webdavError && (
+        <p role="alert" className="text-[var(--danger)] text-xs m-0">
+          {webdavError}
+        </p>
+      )}
+      {totpEnabled && webdavLoaded && !webdavError && webdavItems.length === 0 && (
+        <div
+          role="status"
+          className="rounded-xl border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-4 py-2.5 text-xs text-[var(--warning)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>已启用两步验证：WebDAV（/dav）仅接受应用密码，当前尚未创建任何应用密码。</span>
+          <button
+            type="button"
+            className={`h-7 px-2.5 shrink-0 ${buttonClass}`}
+            onClick={() => {
+              setWebdavLabel('');
+              setWebdavPw('');
+              setWebdavNewOpen(true);
+            }}
+          >
+            立即创建
+          </button>
+        </div>
+      )}
       {webdavItems.length > 0 && (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2 text-xs">
           <div className="font-semibold text-[var(--fg)]">
@@ -498,14 +568,29 @@ export function UsersPanel({
           <p className="text-xs text-[var(--fg-2)] m-0">
             在验证器应用（Google Authenticator / Bitwarden / 1Password）中扫码或手动添加密钥：
           </p>
-          {!qrFailed && (
+          {!qrFailed ? (
             <div className="flex justify-center py-2">
               <img
-                src={`/api/auth/totp/qr?t=${encodeURIComponent(totpSetup.secret.slice(0, 6))}`}
+                key={qrNonce}
+                src={`/api/auth/totp/qr?t=${encodeURIComponent(totpSetup.secret.slice(0, 6))}&n=${qrNonce}`}
                 alt="TOTP 二维码"
                 className="w-40 h-40 rounded-lg border border-[var(--border)] bg-white p-2"
                 onError={() => setQrFailed(true)}
               />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-3 py-2 text-xs text-[var(--warning)]">
+              <span>二维码加载失败，可使用下方密钥手动添加。</span>
+              <button
+                type="button"
+                className={`h-7 px-2.5 shrink-0 ${buttonClass}`}
+                onClick={() => {
+                  setQrFailed(false);
+                  setQrNonce((n) => n + 1);
+                }}
+              >
+                重试二维码
+              </button>
             </div>
           )}
           <div className="flex items-center gap-2">
@@ -645,6 +730,90 @@ export function UsersPanel({
             />
           </label>
         </ActionDialog>
+      )}
+      {isAdmin && (
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-semibold text-[var(--fg)]">账户列表与两步验证管理</div>
+            <button type="button" className={`h-7 px-2.5 ${buttonClass}`} onClick={() => loadAdminUsers()}>
+              刷新
+            </button>
+          </div>
+          {adminUsersError && (
+            <p role="alert" className="text-[var(--danger)] m-0">
+              {adminUsersError}
+            </p>
+          )}
+          {adminUsers.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead className="text-[var(--fg-3)] border-b border-[var(--border)]">
+                  <tr>
+                    <th className="text-left py-2 pr-3 font-medium">用户名</th>
+                    <th className="text-left py-2 px-3 font-medium">角色</th>
+                    <th className="text-left py-2 px-3 font-medium">两步验证</th>
+                    <th className="text-right py-2 pl-3 font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {adminUsers.map((u) => {
+                    const isSelf = currentUser?.id === u.id;
+                    return (
+                      <tr key={u.id}>
+                        <td className="py-2 pr-3 font-medium text-[var(--fg)]">
+                          {u.username}
+                          {isSelf && <span className="ml-1.5 text-[10.5px] text-[var(--fg-3)]">(当前)</span>}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--fg-2)]">
+                          {u.role === 'admin' ? '管理员' : '普通用户'}
+                        </td>
+                        <td className="py-2 px-3">
+                          {u.totpEnabled ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
+                              已开启
+                            </span>
+                          ) : (
+                            <span className="text-[var(--fg-3)]">未开启</span>
+                          )}
+                        </td>
+                        <td className="py-2 pl-3 text-right">
+                          {u.totpEnabled && !isSelf ? (
+                            <button
+                              type="button"
+                              className={`h-7 px-2.5 text-[var(--warning)] ${buttonClass}`}
+                              onClick={() => setAdminResetTarget({ id: u.id, username: u.username })}
+                            >
+                              重置两步验证
+                            </button>
+                          ) : (
+                            <span className="text-[var(--fg-3)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+      {adminResetTarget && (
+        <ActionDialog
+          danger
+          title={`重置两步验证 · ${adminResetTarget.username}`}
+          label="确认重置"
+          message={`确认清除用户「${adminResetTarget.username}」的两步验证密钥与全部恢复码？重置后该用户仅凭密码即可登录。`}
+          onClose={() => setAdminResetTarget(null)}
+          onSubmit={async () => {
+            await request(`/api/admin/users/${adminResetTarget.id}/totp/reset`, {
+              method: 'POST',
+              body: '{}',
+            });
+            setAdminResetTarget(null);
+            loadAdminUsers();
+          }}
+        />
       )}
       {passwordOpen && (
         <ActionDialog

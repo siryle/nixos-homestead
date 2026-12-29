@@ -684,7 +684,9 @@ func (m *dataBackupManager) appendHistory(rec DataBackupRunRecord) {
 	}
 	if m.historyDoc != nil {
 		if data, err := json.Marshal(m.history); err == nil {
-			_ = m.historyDoc.Save(data)
+			if serr := m.historyDoc.Save(data); serr != nil {
+				log.Printf("[data-backup] warning: save history failed: %v", serr)
+			}
 		}
 	}
 }
@@ -807,6 +809,29 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 	return st
 }
 
+func checkNoSourceTargetOverlap(sources []string, target string) error {
+	if !strings.HasPrefix(target, "/") {
+		return nil
+	}
+	cleanT := path.Clean(target)
+	resT, err := resolveBackupPathWithAncestor(cleanT)
+	if err != nil {
+		resT = cleanT
+	}
+	for _, src := range sources {
+		cleanS := path.Clean(src)
+		resS, serr := resolveBackupPathWithAncestor(cleanS)
+		if serr != nil {
+			resS = cleanS
+		}
+		if cleanT == cleanS || strings.HasPrefix(cleanT, cleanS+"/") || strings.HasPrefix(cleanS, cleanT+"/") ||
+			resT == resS || strings.HasPrefix(resT, resS+"/") || strings.HasPrefix(resS, resT+"/") {
+			return fmt.Errorf("备份目标 %q 与源目录 %q 存在重叠或包含关系，请使用独立目录或外接盘", target, src)
+		}
+	}
+	return nil
+}
+
 func applyDataBackupJobInput(base DataBackupJobStored, in DataBackupJobInput, isNew bool, now string) (DataBackupJobStored, error) {
 	return applyDataBackupJobInputWithDataDir(base, in, isNew, now, "")
 }
@@ -838,6 +863,9 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	}
 	target, err := validateBackupTargetWithDataDir(kind, in.Target, dataDir)
 	if err != nil {
+		return base, err
+	}
+	if err := checkNoSourceTargetOverlap(sources, target); err != nil {
 		return base, err
 	}
 	schedRaw := strings.TrimSpace(in.Schedule)
@@ -940,7 +968,7 @@ func writeTempRcloneConfigIn(dataDir, content string) (string, func(), error) {
 	if strings.TrimSpace(dataDir) != "" {
 		dir = filepath.Join(dataDir, "runtime", "tmp")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			dir = ""
+			return "", func() {}, fmt.Errorf("创建临时 rclone 配置目录失败：%w", err)
 		}
 	}
 	f, err := os.CreateTemp(dir, "hd-rclone-*.conf")
@@ -1079,7 +1107,7 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", "", errors.New("宿主机未安装 restic（请确认 homestead.dataBackup.enable = true）")
 	}
-	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
 		return "", "", err
 	}
@@ -1166,7 +1194,7 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 	if _, err := m.lookPath("rclone"); err != nil {
 		return "", "", errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
 	}
-	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
 		return "", "", err
 	}
@@ -1221,6 +1249,22 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 	return strings.Join(logs, "\n"), summary, nil
 }
 
+func (m *dataBackupManager) verifySnapshotBelongsToJob(ctx context.Context, job DataBackupJobStored, snapshotID string) error {
+	if snapshotID == "latest" {
+		return nil
+	}
+	snaps, err := m.listResticSnapshots(ctx, job.ID)
+	if err != nil {
+		return err
+	}
+	for _, s := range snaps {
+		if s.ID == snapshotID || s.ShortID == snapshotID || (len(snapshotID) >= 4 && strings.HasPrefix(s.ID, snapshotID)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("快照 %s 不属于当前备份任务（%s）", snapshotID, job.Name)
+}
+
 func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) ([]ResticSnapshot, error) {
 	m.mu.Lock()
 	var job *DataBackupJobStored
@@ -1241,7 +1285,7 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 	if _, err := m.lookPath("restic"); err != nil {
 		return nil, errors.New("宿主机未安装 restic")
 	}
-	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -1257,9 +1301,9 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 	defer cancel()
 	var stdout, stderr string
 	if m.runCmdSplit != nil {
-		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"snapshots", "--json"}, env)
+		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"snapshots", "--tag", job.ID, "--json"}, env)
 	} else {
-		stdout, err = m.runCmd(qCtx, "restic", []string{"snapshots", "--json"}, env)
+		stdout, err = m.runCmd(qCtx, "restic", []string{"snapshots", "--tag", job.ID, "--json"}, env)
 	}
 	if err != nil {
 		detail := strings.TrimSpace(stderr)
@@ -1308,7 +1352,7 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
 	}
-	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
 		return "", err
 	}
@@ -1368,10 +1412,13 @@ func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snaps
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
 	}
+	if err := m.verifySnapshotBelongsToJob(ctx, *job, snapshotID); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
 		return "", fmt.Errorf("创建恢复目录失败：%w", err)
 	}
-	cfgPath, cleanupCfg, err := writeTempRcloneConfig(job.RcloneConfig)
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
 		return "", err
 	}
@@ -1508,12 +1555,17 @@ func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupReque
 		Target:     target,
 	}
 	if runErr != nil {
-		rec.Status = "error"
-		rec.Error = scrubBackupOutput(runErr.Error(), req.ResticPassword)
+		if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			rec.Status = "canceled"
+			rec.Error = "任务已手动取消"
+		} else {
+			rec.Status = "error"
+			rec.Error = scrubBackupOutput(runErr.Error(), req.ResticPassword)
+		}
 	}
 	m.appendHistory(rec)
 
-	if m.notifyFn != nil && !req.DryRun {
+	if m.notifyFn != nil && !req.DryRun && rec.Status != "canceled" {
 		if runErr != nil {
 			m.notifyFn("backup", "critical", usbLockKey, "USB 一键备份失败", fmt.Sprintf("目标：%s\n错误：%s", target, rec.Error))
 		} else {
@@ -2001,7 +2053,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				snapID := strings.TrimSpace(req.SnapshotID)
-				if !reBackupSnapshotID.MatchString(snapID) {
+				if snapID != "latest" && !reBackupSnapshotID.MatchString(snapID) {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "快照 ID 格式无效"})
 					return
 				}
@@ -2159,6 +2211,16 @@ func (s *Server) handleDataBackupsDemo(w http.ResponseWriter, r *http.Request) {
 				},
 			},
 		})
+	case strings.HasSuffix(sub, "/snapshot-files"):
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": []ResticFileEntry{
+				{Name: "Documents", Type: "dir", Path: "/srv/storage/Documents"},
+				{Name: "family-budget.xlsx", Type: "file", Path: "/srv/storage/Documents/family-budget.xlsx", Size: 245760},
+				{Name: "Photos", Type: "dir", Path: "/srv/storage/Photos"},
+			},
+		})
+	case strings.HasSuffix(sub, "/check"):
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": "演示模式：仓库完整性校验通过（read-data-subset=5%）"})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "demo": true, "summary": "演示模式已模拟执行"})
 	}
@@ -2245,6 +2307,9 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	}
 	if _, err := m.lookPath("restic"); err != nil {
 		return nil, errors.New("宿主机未安装 restic")
+	}
+	if err := m.verifySnapshotBelongsToJob(ctx, *job, snapshotID); err != nil {
+		return nil, err
 	}
 	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {

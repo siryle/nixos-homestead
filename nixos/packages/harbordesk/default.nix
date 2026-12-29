@@ -74,6 +74,7 @@ in
       ./internal/syshelper \
       ./internal/stackpier \
       ./internal/cron \
+      ./internal/fsutil \
       ./internal/httpx \
       ./internal/webui \
       ./internal/workspace \

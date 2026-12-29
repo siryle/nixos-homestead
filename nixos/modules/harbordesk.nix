@@ -24,10 +24,7 @@ let
   dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
   legacyDataPath = "${storageMount}/appdata/harbordesk";
   mountsPath = "${dataPath}/mounts";
-  alertQueuePath =
-    if cfg.dataDir != null
-    then "${builtins.dirOf dataPath}/harbordesk-alerts"
-    else "${storageMount}/system/harbordesk-alerts";
+  alertQueuePath = "/var/lib/harbordesk-alerts";
   stacksPath = "${storageMount}/stacks";
   ssdFilesPath = "${ssd.mountPoint}/files";
   defaultMountsValue =
@@ -72,13 +69,6 @@ let
     data_parent="$(${pkgs.coreutils}/bin/dirname -- "$data_dir")"
     if [ "$data_parent" != "/" ] && [ ! -d "$data_parent" ]; then
       ${pkgs.coreutils}/bin/install -d -m 0755 -- "$data_parent"
-    fi
-    alert_parent="$(${pkgs.coreutils}/bin/dirname -- ${lib.escapeShellArg alertQueuePath})"
-    if [ "$alert_parent" != "/" ] && [ ! -d "$alert_parent" ]; then
-      ${pkgs.coreutils}/bin/install -d -m 0755 -- "$alert_parent"
-    elif [ "$alert_parent" != "/" ]; then
-      # Ensure alert queue parent is traversable by non-admin producers (e.g. nutmon).
-      ${pkgs.coreutils}/bin/chmod a+rx -- "$alert_parent" 2>/dev/null || true
     fi
     for directory in ${lib.concatMapStringsSep " " lib.escapeShellArg dirsToPrepare}; do
       if [ "$directory" = ${lib.escapeShellArg alertQueuePath} ]; then
@@ -196,6 +186,10 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     '';
   };
 
+  systemd.tmpfiles.rules = [
+    "d ${alertQueuePath} 2770 ${adminName} harbordesk-alert -"
+  ];
+
   systemd.services.harbordesk = {
     description = "HarborDesk NAS workbench";
     wantedBy = [ "multi-user.target" ] ++ serviceDeps;
@@ -211,7 +205,10 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       pkgs.qrencode
     ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg
       ++ lib.optionals homestead.dataBackup.enable [ pkgs.restic pkgs.rclone ]
-      ++ lib.optional (homestead.ups.installClient || homestead.ups.enable) pkgs.nut;
+      ++ lib.optional (homestead.ups.installClient || homestead.ups.enable) pkgs.nut
+      ++ lib.optional homestead.snapraid.enable pkgs.snapraid
+      ++ lib.optional homestead.httpsProxy.enable pkgs.caddy
+      ++ lib.optional (homestead.httpsProxy.enable && homestead.httpsProxy.ddns.enable) pkgs.ddclient;
 
     environment = {
       HOME = dataPath;

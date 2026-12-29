@@ -103,7 +103,7 @@ sudo nixos-rebuild switch --flake path:./nixos#<flakeAttr>
 - **Samba 密码**：离线 ISO 装机会自动导入；手动安装需执行 `sudo smbpasswd -a <用户名>`。Windows 可直接访问 `\\<服务器IP>\data`、`\\homeserver.local\media` 或在“网络”中双击发现图标。
 - **HarborDesk 入口**：浏览器访问 `http://<服务器IP>`（默认监听 `0.0.0.0:80`）。若改为 `127.0.0.1`，可用 SSH 隧道 `ssh -N -L 8090:127.0.0.1:80 <用户名>@<服务器IP>` 访问。
 - **常用开关**：`harbordesk.enableFFmpeg`（视频缩略图，默认 `true`）、`harbordesk.cookieSecure`（纯 HTTPS 反代时设 `true`）、`harbordesk.trustedProxies`、`hardware.lecooEcHwmon`（Lecoo MINI PRO-AHP 风扇驱动）。
-- **系统维护项**：通过 `homestead.maintenance.*` 配置 `gc`、`optimise`、`journald`、`fstrim`、`smartd` 与 `unitAlerts`。告警会写入 HarborDesk `alert-queue`；`smartd.email` 仅在配置了可用 `sendmail` 时同时发邮件。
+- **系统维护项**：通过 `homestead.maintenance.*` 配置 `gc`、`optimise`、`journald`、`fstrim`、`smartd` 与 `unitAlerts`。告警统一写入 `/var/lib/harbordesk-alerts`（兼容读取旧路径 `alert-queue`）；`smartd.email` 仅在配置了可用 `sendmail` 时同时发邮件。
 
 健康检查命令：
 

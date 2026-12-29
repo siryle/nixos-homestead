@@ -146,6 +146,7 @@ in
     harbordeskPkg
     parted
     xfsprogs
+    btrfs-progs
     dosfstools
     e2fsprogs
     gptfdisk

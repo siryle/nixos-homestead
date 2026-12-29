@@ -170,3 +170,38 @@ func TestUPSMonitorAlertsAndAutoShutdown(t *testing.T) {
 		t.Fatalf("expected retry after backoff, got %d", powerCalls)
 	}
 }
+
+func TestUPSStatusViewCoalescesConcurrentProbes(t *testing.T) {
+	um, err := newUPSManager(nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	um.lookPath = func(string) (string, error) { return "/usr/bin/upsc", nil }
+	um.mu.Lock()
+	um.settings.Enabled = true
+	um.settings.UPSName = "ups"
+	um.settings.Host = "127.0.0.1"
+	um.settings.Port = 3493
+	um.lastReading = UPSReading{}
+	um.mu.Unlock()
+
+	started := make(chan struct{}, 10)
+	release := make(chan struct{})
+	um.execUpsc = func(_ context.Context, _ string) (string, error) {
+		started <- struct{}{}
+		<-release
+		return "ups.status: OL\nbattery.charge: 100\n", nil
+	}
+
+	_ = um.statusView(context.Background())
+	_ = um.statusView(context.Background())
+	_ = um.statusView(context.Background())
+
+	<-started
+	time.Sleep(80 * time.Millisecond)
+	close(release)
+	time.Sleep(50 * time.Millisecond)
+	if len(started) != 0 {
+		t.Fatalf("expected concurrent statusView calls to coalesce into 1 probe, saw %d extra", len(started))
+	}
+}

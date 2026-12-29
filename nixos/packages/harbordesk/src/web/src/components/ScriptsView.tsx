@@ -135,6 +135,15 @@ export function ScriptsView({ onToast }: { onToast: (msg: string) => void }) {
   const [runTarget, setRunTarget] = useState<UserScriptItem | null>(null);
   const [logTarget, setLogTarget] = useState<UserScriptItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UserScriptItem | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadScripts = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -474,7 +483,13 @@ export function ScriptsView({ onToast }: { onToast: (msg: string) => void }) {
           script={runTarget}
           onClose={() => {
             setRunTarget(null);
-            window.setTimeout(() => void loadScripts(true), 200);
+            if (refreshTimerRef.current !== null) {
+              window.clearTimeout(refreshTimerRef.current);
+            }
+            refreshTimerRef.current = window.setTimeout(() => {
+              refreshTimerRef.current = null;
+              void loadScripts(true);
+            }, 200);
           }}
         />
       )}

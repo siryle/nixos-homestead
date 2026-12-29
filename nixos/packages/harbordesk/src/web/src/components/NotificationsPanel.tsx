@@ -416,8 +416,10 @@ function SecretField({
 
 export function NotificationsPanel({
   onToast,
+  onDirtyChange,
 }: {
   onToast: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [draft, setDraft] = useState<NotificationSettings>(DEFAULT_SETTINGS);
   const [secrets, setSecrets] = useState<SecretDrafts>(EMPTY_SECRETS);
@@ -446,6 +448,18 @@ export function NotificationsPanel({
   const dirtyRef = useRef(false);
   const filterMountedRef = useRef(false);
   const [dirty, setDirty] = useState(false);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(dirty);
+  }, [dirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
 
   useEffect(() => {
     if (!dirty) return;
@@ -594,6 +608,35 @@ export function NotificationsPanel({
 
   async function handleSave() {
     if (busy) return;
+    if (draft.webhook.enabled && !/^https?:\/\//i.test(draft.webhook.url.trim())) {
+      setOpenChannels((prev) => ({ ...prev, webhook: true }));
+      setTestBanner({ ok: false, text: 'Webhook 已启用，请填写有效的 http(s):// 回调 URL' });
+      return;
+    }
+    if (draft.wecom.enabled) {
+      const hasWecomSecret = (Boolean(draft.wecom.hasSecret) && !secrets.clearWecomSecret) || Boolean(secrets.wecomSecret.trim());
+      if (!draft.wecom.corpId.trim() || !(Number(draft.wecom.agentId) > 0) || !hasWecomSecret) {
+        setOpenChannels((prev) => ({ ...prev, wecom: true }));
+        setTestBanner({ ok: false, text: '企业微信已启用，请填写 CorpID、AgentID 与应用 Secret' });
+        return;
+      }
+    }
+    if (draft.telegram.enabled) {
+      const hasTgToken = (Boolean(draft.telegram.hasBotToken) && !secrets.clearTelegramBotToken) || Boolean(secrets.telegramBotToken.trim());
+      if (!draft.telegram.chatId.trim() || !hasTgToken) {
+        setOpenChannels((prev) => ({ ...prev, telegram: true }));
+        setTestBanner({ ok: false, text: 'Telegram 已启用，请填写 Bot Token 与 Chat ID' });
+        return;
+      }
+    }
+    if (draft.smtp.enabled) {
+      const portNum = Math.round(Number(draft.smtp.port) || 0);
+      if (!draft.smtp.host.trim() || portNum < 1 || portNum > 65535 || !draft.smtp.from.trim() || !draft.smtp.to.trim()) {
+        setOpenChannels((prev) => ({ ...prev, smtp: true }));
+        setTestBanner({ ok: false, text: 'SMTP 已启用，请填写主机、有效端口、发件人与收件人' });
+        return;
+      }
+    }
     setSaving(true);
     setTestBanner(null);
     try {
@@ -939,6 +982,7 @@ export function NotificationsPanel({
             <button
               type="button"
               aria-expanded={openChannels.webhook}
+              aria-controls="notif-panel-webhook"
               onClick={() => toggleChannelOpen('webhook')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -985,7 +1029,7 @@ export function NotificationsPanel({
             </div>
           </div>
           {openChannels.webhook && (
-            <div className="p-4 space-y-3">
+            <div id="notif-panel-webhook" className="p-4 space-y-3">
               <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">回调 URL</span>
                 <input
@@ -1025,6 +1069,7 @@ export function NotificationsPanel({
             <button
               type="button"
               aria-expanded={openChannels.wecom}
+              aria-controls="notif-panel-wecom"
               onClick={() => toggleChannelOpen('wecom')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1071,7 +1116,7 @@ export function NotificationsPanel({
             </div>
           </div>
           {openChannels.wecom && (
-            <div className="p-4 space-y-3">
+            <div id="notif-panel-wecom" className="p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-[var(--fg-2)]">CorpID（企业 ID）</span>
@@ -1169,6 +1214,7 @@ export function NotificationsPanel({
             <button
               type="button"
               aria-expanded={openChannels.telegram}
+              aria-controls="notif-panel-telegram"
               onClick={() => toggleChannelOpen('telegram')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1215,7 +1261,7 @@ export function NotificationsPanel({
             </div>
           </div>
           {openChannels.telegram && (
-            <div className="p-4 space-y-3">
+            <div id="notif-panel-telegram" className="p-4 space-y-3">
               <SecretField
                 label="Bot Token"
                 ariaLabel="Telegram Bot Token"
@@ -1255,6 +1301,7 @@ export function NotificationsPanel({
             <button
               type="button"
               aria-expanded={openChannels.smtp}
+              aria-controls="notif-panel-smtp"
               onClick={() => toggleChannelOpen('smtp')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
@@ -1301,7 +1348,7 @@ export function NotificationsPanel({
             </div>
           </div>
           {openChannels.smtp && (
-            <div className="p-4 space-y-3">
+            <div id="notif-panel-smtp" className="p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="flex flex-col gap-1.5 sm:col-span-2">
                   <span className="font-medium text-[var(--fg-2)]">SMTP 主机</span>

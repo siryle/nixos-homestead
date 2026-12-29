@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -494,7 +496,11 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -508,8 +514,15 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.DB.UpdateUserPassword(id, hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

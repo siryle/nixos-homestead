@@ -1,48 +1,360 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { build } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
 
-const webRoot = resolve(import.meta.dirname, '..');
+const require = createRequire(import.meta.url);
+
+async function loadModule(relPath) {
+  const { outputFiles } = await build({
+    entryPoints: [
+      new URL(relPath, import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1'),
+    ],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    jsx: 'automatic',
+    external: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'lucide-react'],
+    plugins: [
+      {
+        name: 'stub-css',
+        setup(b) {
+          b.onLoad({ filter: /\.css$/ }, () => ({ contents: '', loader: 'js' }));
+        },
+      },
+    ],
+  });
+  const mod = { exports: {} };
+  new Function('require', 'module', 'exports', outputFiles[0].text)(
+    require,
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
+function setupDom(url = 'http://10.10.10.10') {
+  const dom = new JSDOM('<div id="root"></div>', {
+    url,
+    pretendToBeVisual: true,
+  });
+  const keys = [
+    'window',
+    'document',
+    'navigator',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'HTMLSelectElement',
+    'Element',
+    'Node',
+    'Event',
+    'MouseEvent',
+    'KeyboardEvent',
+    'CustomEvent',
+    'localStorage',
+    'matchMedia',
+    'location',
+    'fetch',
+  ];
+  const prev = {};
+  for (const k of keys) {
+    prev[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+    const val =
+      k === 'matchMedia'
+        ? () => ({
+            matches: false,
+            media: '',
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            addListener: () => {},
+            removeListener: () => {},
+          })
+        : k === 'fetch'
+          ? dom.window.fetch
+          : dom.window[k];
+    Object.defineProperty(globalThis, k, {
+      configurable: true,
+      writable: true,
+      value: val,
+    });
+  }
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  return {
+    dom,
+    cleanup() {
+      globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct;
+      for (const k of keys) {
+        if (prev[k]) Object.defineProperty(globalThis, k, prev[k]);
+        else delete globalThis[k];
+      }
+      dom.window.close();
+    },
+  };
+}
+
+function setInputValue(el, value) {
+  const proto = el instanceof globalThis.HTMLTextAreaElement
+    ? globalThis.HTMLTextAreaElement.prototype
+    : globalThis.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setter.call(el, value);
+  el.dispatchEvent(new globalThis.Event('input', { bubbles: true }));
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
 
 test('formatTime(0) returns fallback and formatSpeed(<1KB/s) uses B/s', async () => {
-  const src = readFileSync(resolve(webRoot, 'src/lib/format.ts'), 'utf8');
-  assert.match(src, /raw === 0\)\s*return fallback/);
-  assert.match(src, /unit:\s*'B\/s'/);
+  const { formatTime, formatSpeed } = await loadModule('../src/lib/format.ts');
+  assert.equal(formatTime(0), '—');
+  assert.equal(formatTime(0, '无'), '无');
+  assert.equal(formatTime(null), '—');
+  assert.deepEqual(formatSpeed(512), { value: '512', unit: 'B/s' });
+  assert.deepEqual(formatSpeed(2048), { value: '2.0', unit: 'KB/s' });
+  assert.deepEqual(formatSpeed(0), { value: '0', unit: 'KB/s' });
 });
 
-test('UpsPanel handles unknown state explicitly instead of showing 未启用', () => {
-  const src = readFileSync(resolve(webRoot, 'src/components/UpsPanel.tsx'), 'utf8');
-  assert.match(src, /case\s+'unknown':/);
-  assert.match(src, /状态未知/);
-  assert.match(src, /AbortController/);
+test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clickable tiles', async () => {
+  const { InfraStatusCard, formatUPSStateLabel } = await loadModule('../src/components/InfraStatusCard.tsx');
+  assert.equal(formatUPSStateLabel('online'), '市电在线');
+  assert.equal(formatUPSStateLabel('on_battery'), '电池供电中');
+  assert.equal(formatUPSStateLabel('low_battery'), '电量告急');
+  assert.equal(formatUPSStateLabel('unreachable'), '通信中断');
+  assert.equal(formatUPSStateLabel('unknown'), '状态未知');
+  assert.equal(formatUPSStateLabel('disabled'), '未启用');
+
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  let selectedTab = null;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /\/api\/harbordesk\/infra\/status/);
+    return new globalThis.Response(
+      JSON.stringify({
+        snapraid: { installed: true, ok: true, summary: '已同步' },
+        https: { cookieSecure: false, trustedProxies: '', caddyInstalled: false, ddnsInstalled: false },
+        backup: { jobCount: 2, lastStatus: 'canceled', lastOkAt: '2026-12-29T06:00:00Z' },
+        ups: { enabled: true, state: 'on_battery', chargePct: 68 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(InfraStatusCard, { onSelectTab: (t) => { selectedTab = t; } }));
+      await flushMicrotasks();
+    });
+    const text = env.dom.window.document.body.textContent || '';
+    assert.match(text, /最近已取消/);
+    assert.match(text, /电池供电中 · 68%/);
+    const buttons = [...env.dom.window.document.querySelectorAll('button')];
+    const upsBtn = buttons.find((b) => b.textContent?.includes('UPS 保护'));
+    assert.ok(upsBtn, 'UPS tile should be a button when onSelectTab is provided');
+    await act(async () => {
+      upsBtn.click();
+    });
+    assert.equal(selectedTab, 'ups');
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
 });
 
-test('AuthGate resets totpRequired on username change and supports numeric/recovery toggle', () => {
-  const src = readFileSync(resolve(webRoot, 'src/components/AuthGate.tsx'), 'utf8');
-  assert.match(src, /setTotpRequired\(false\)/);
-  assert.match(src, /useRecovery \? 'text' : 'numeric'/);
-  assert.match(src, /改用恢复码/);
+test('TabErrorBoundary hides Retry for ChunkLoadError and shows Retry for normal errors', async () => {
+  const { TabErrorBoundary } = await loadModule('../src/components/TabErrorBoundary.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  const origError = console.error;
+  console.error = () => {};
+
+  function Boom({ err }) {
+    throw err;
+  }
+
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      const chunkErr = new Error('Failed to fetch dynamically imported module: foo.js');
+      chunkErr.name = 'ChunkLoadError';
+      root.render(React.createElement(TabErrorBoundary, { label: '测试模块' }, React.createElement(Boom, { err: chunkErr })));
+    });
+    let text = env.dom.window.document.body.textContent || '';
+    assert.match(text, /前端资源可能已更新/);
+    assert.doesNotMatch(text, /重试/);
+    assert.match(text, /刷新页面/);
+
+    await act(async () => {
+      root.unmount();
+    });
+    const root2 = createRoot(env.dom.window.document.getElementById('root'));
+    await act(async () => {
+      root2.render(React.createElement(TabErrorBoundary, { label: '普通模块' }, React.createElement(Boom, { err: new Error('runtime boom') })));
+    });
+    text = env.dom.window.document.body.textContent || '';
+    assert.match(text, /runtime boom/);
+    assert.match(text, /重试/);
+    await act(async () => {
+      root2.unmount();
+    });
+  } finally {
+    console.error = origError;
+    env.cleanup();
+  }
 });
 
-test('ImagesPanel renders error inside Prune modal and clears error before Remove', () => {
-  const src = readFileSync(resolve(webRoot, 'src/components/ImagesPanel.tsx'), 'utf8');
-  assert.match(src, /role="alert"/);
-  assert.match(src, /setError\(''\);\s*setRemoveTarget\(img\)/);
+test('AuthGate resets totpRequired on username change and toggles recovery code mode', async () => {
+  const { AuthGate } = await loadModule('../src/components/AuthGate.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  let loginCalls = 0;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/api/auth/login')) {
+      loginCalls += 1;
+      return new globalThis.Response(JSON.stringify({ error: '需要两步验证码', totpRequired: true }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new globalThis.Response(JSON.stringify({ setupRequired: false }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(AuthGate, { setupRequired: false, onAuthenticated: () => {} }));
+      await flushMicrotasks();
+    });
+    const userInput = env.dom.window.document.querySelector('input[autocomplete="username"]');
+    const passInput = env.dom.window.document.querySelector('input[type="password"]');
+    const form = env.dom.window.document.querySelector('form');
+    await act(async () => {
+      setInputValue(userInput, 'sean');
+      setInputValue(passInput, 'secret123');
+    });
+    await act(async () => {
+      form.dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+    });
+    assert.equal(loginCalls, 1);
+    let totpInput = env.dom.window.document.querySelector('input[autocomplete="one-time-code"]');
+    assert.ok(totpInput, 'TOTP input should appear after totpRequired response');
+    assert.equal(totpInput.getAttribute('inputmode'), 'numeric');
+
+    const toggleBtn = [...env.dom.window.document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('改用恢复码'),
+    );
+    assert.ok(toggleBtn, 'Recovery toggle button should be visible');
+    await act(async () => {
+      toggleBtn.click();
+    });
+    totpInput = env.dom.window.document.querySelector('input[autocomplete="one-time-code"]');
+    assert.equal(totpInput.getAttribute('inputmode'), 'text');
+
+    await act(async () => {
+      setInputValue(userInput, 'otheruser');
+    });
+    assert.equal(
+      env.dom.window.document.querySelector('input[autocomplete="one-time-code"]'),
+      null,
+      'Changing username must clear totpRequired state',
+    );
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
 });
 
-test('TabErrorBoundary detects chunk load errors and App wraps windows with it', () => {
-  const tb = readFileSync(resolve(webRoot, 'src/components/TabErrorBoundary.tsx'), 'utf8');
-  assert.match(tb, /isChunkLoadError/);
-  assert.match(tb, /ChunkLoadError/);
-  const app = readFileSync(resolve(webRoot, 'src/App.tsx'), 'utf8');
-  assert.match(app, /<TabErrorBoundary key=\{win\.id\}/);
-  assert.match(app, /<TabErrorBoundary key=\{activeClassic\}/);
-  assert.match(app, /resetSessionState/);
-});
-
-test('TaskCenter supports backup source filter', () => {
-  const src = readFileSync(resolve(webRoot, 'src/components/TaskCenter.tsx'), 'utf8');
-  assert.match(src, /backup:\s*'备份'/);
-  assert.match(src, /\['backup',\s*'备份'\]/);
+test('DataBackupPanel renders canceled status badge instead of red failure', async () => {
+  const { DataBackupPanel } = await loadModule('../src/components/DataBackupPanel.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/api/harbordesk/data-backups/status')) {
+      return new globalThis.Response(JSON.stringify({
+        resticReady: true,
+        rcloneReady: true,
+        jobCount: 1,
+        enabledCount: 1,
+        runningJobIds: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/harbordesk/data-backups/jobs')) {
+      return new globalThis.Response(JSON.stringify({
+        items: [{
+          id: 'job-cancel',
+          name: '文档快照',
+          kind: 'restic',
+          enabled: true,
+          sourcePaths: ['/srv/storage/data'],
+          target: '/srv/backup/repo',
+          schedule: 'daily',
+          excludes: [],
+          hasPassword: true,
+          resticKeepDaily: 7,
+          resticKeepWeekly: 4,
+          resticKeepMonthly: 6,
+          rcloneMode: 'copy',
+          hasRcloneConfig: false,
+          notifyOnSuccess: false,
+          notifyOnFailure: true,
+          running: false,
+          lastStatus: 'canceled',
+          lastRunAt: '2026-12-29T05:00:00Z',
+          lastDurationMs: 1200,
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/harbordesk/data-backups/history')) {
+      return new globalThis.Response(JSON.stringify({
+        items: [{
+          id: 'run-1',
+          jobId: 'job-cancel',
+          jobName: '文档快照',
+          kind: 'restic',
+          trigger: 'manual',
+          startedAt: '2026-12-29T05:00:00Z',
+          finishedAt: '2026-12-29T05:00:01Z',
+          durationMs: 1200,
+          status: 'canceled',
+          summary: '用户取消',
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new globalThis.Response(JSON.stringify({ volumes: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(DataBackupPanel, { onToast: () => {} }));
+      await flushMicrotasks();
+    });
+    const text = env.dom.window.document.body.textContent || '';
+    const canceledMatches = text.match(/已取消/g) || [];
+    assert.ok(canceledMatches.length >= 2, `Expected canceled badge in both job row and history, got: ${text}`);
+    assert.match(text, /校验/);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
 });

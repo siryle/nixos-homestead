@@ -117,10 +117,17 @@ function stateBadge(state: string) {
   }
 }
 
-export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
+export function UpsPanel({
+  onToast,
+  onDirtyChange,
+}: {
+  onToast: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const visible = useWindowVisible();
   const [view, setView] = useState<UPSStatusView | null>(null);
   const [draft, setDraft] = useState<UPSSettings>(DEFAULT_UPS);
+  const [numText, setNumText] = useState<Partial<Record<'port' | 'pollSeconds' | 'lowBatteryPct' | 'criticalBatteryPct' | 'shutdownDelaySec', string>>>({});
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -131,10 +138,17 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const dirtyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(dirty);
+  }, [dirty]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      onDirtyChangeRef.current?.(false);
     };
   }, []);
 
@@ -160,6 +174,7 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
       setView(res);
       if (force || !dirtyRef.current) {
         setDraft(res.settings);
+        setNumText({});
         dirtyRef.current = false;
         setDirty(false);
       }
@@ -196,6 +211,14 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
     setSaveError('');
     setTestResult(null);
     setDraft((prev) => ({ ...prev, ...patch }));
+  }
+
+  function updateNumber(
+    key: 'port' | 'pollSeconds' | 'lowBatteryPct' | 'criticalBatteryPct' | 'shutdownDelaySec',
+    raw: string,
+  ) {
+    setNumText((prev) => ({ ...prev, [key]: raw }));
+    update({ [key]: raw.trim() === '' ? NaN : Number(raw) } as Partial<UPSSettings>);
   }
 
   async function handleSave() {
@@ -238,6 +261,7 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
       });
       setView(saved);
       setDraft(saved.settings);
+      setNumText({});
       dirtyRef.current = false;
       setDirty(false);
       onToast('已保存 UPS 断电保护设置');
@@ -253,6 +277,7 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
   async function handleTest() {
     if (testing) return;
     setTesting(true);
+    setSaveError('');
     setTestResult(null);
     try {
       const res = await request<{ ok: boolean; reading: UPSReading }>(
@@ -498,8 +523,8 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 min={1}
                 max={65535}
                 aria-label="NUT 端口"
-                value={draft.port}
-                onChange={(e) => update({ port: Number(e.target.value) })}
+                value={numText.port ?? (Number.isFinite(draft.port) ? String(draft.port) : '')}
+                onChange={(e) => updateNumber('port', e.target.value)}
                 className={`${fieldClass} h-9 font-mono-num`}
               />
             </label>
@@ -510,8 +535,8 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 min={5}
                 max={300}
                 aria-label="UPS 轮询间隔"
-                value={draft.pollSeconds}
-                onChange={(e) => update({ pollSeconds: Number(e.target.value) })}
+                value={numText.pollSeconds ?? (Number.isFinite(draft.pollSeconds) ? String(draft.pollSeconds) : '')}
+                onChange={(e) => updateNumber('pollSeconds', e.target.value)}
                 className={`${fieldClass} h-9 font-mono-num`}
               />
             </label>
@@ -525,8 +550,8 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 min={5}
                 max={90}
                 aria-label="低电量告警阈值"
-                value={draft.lowBatteryPct}
-                onChange={(e) => update({ lowBatteryPct: Number(e.target.value) })}
+                value={numText.lowBatteryPct ?? (Number.isFinite(draft.lowBatteryPct) ? String(draft.lowBatteryPct) : '')}
+                onChange={(e) => updateNumber('lowBatteryPct', e.target.value)}
                 className={`${fieldClass} h-9 font-mono-num`}
               />
             </label>
@@ -537,8 +562,8 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 min={3}
                 max={80}
                 aria-label="自动关机电量阈值"
-                value={draft.criticalBatteryPct}
-                onChange={(e) => update({ criticalBatteryPct: Number(e.target.value) })}
+                value={numText.criticalBatteryPct ?? (Number.isFinite(draft.criticalBatteryPct) ? String(draft.criticalBatteryPct) : '')}
+                onChange={(e) => updateNumber('criticalBatteryPct', e.target.value)}
                 className={`${fieldClass} h-9 font-mono-num`}
               />
             </label>
@@ -549,8 +574,8 @@ export function UpsPanel({ onToast }: { onToast: (msg: string) => void }) {
                 min={10}
                 max={600}
                 aria-label="关机缓冲时间"
-                value={draft.shutdownDelaySec}
-                onChange={(e) => update({ shutdownDelaySec: Number(e.target.value) })}
+                value={numText.shutdownDelaySec ?? (Number.isFinite(draft.shutdownDelaySec) ? String(draft.shutdownDelaySec) : '')}
+                onChange={(e) => updateNumber('shutdownDelaySec', e.target.value)}
                 className={`${fieldClass} h-9 font-mono-num`}
               />
             </label>

@@ -73,6 +73,7 @@ type upsManager struct {
 	settingsGen       uint64
 	lastReading       UPSReading
 	failStreak        int
+	probing           bool
 	shutdownSince     time.Time
 	shutdownTriggered bool
 	poweroffRetryAt   time.Time
@@ -513,12 +514,25 @@ func (um *upsManager) statusView(ctx context.Context) UPSStatusView {
 	um.mu.Unlock()
 
 	if st.Enabled && (reading.CheckedAt == "" || reading.State == "disabled") {
-		// Trigger a non-blocking background probe instead of stalling concurrent GET handlers.
-		go func() {
-			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer pCancel()
-			um.pollOnce(pCtx)
-		}()
+		// Coalesce background probes so concurrent GETs cannot spawn unbounded upsc processes.
+		um.mu.Lock()
+		shouldProbe := !um.probing
+		if shouldProbe {
+			um.probing = true
+		}
+		um.mu.Unlock()
+		if shouldProbe {
+			go func() {
+				defer func() {
+					um.mu.Lock()
+					um.probing = false
+					um.mu.Unlock()
+				}()
+				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer pCancel()
+				um.pollOnce(pCtx)
+			}()
+		}
 	}
 
 	countdown := 0

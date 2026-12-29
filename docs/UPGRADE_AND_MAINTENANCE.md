@@ -49,7 +49,7 @@
 > **旧数据库迁移保护**：若检测到 `/srv/storage/appdata/harbordesk/harbordesk.db` 存在而 `/srv/storage/system/harbordesk/harbordesk.db` 不存在，脚本会自动中止切换并打印迁移命令，防止以空库启动。迁移步骤：
 > ```bash
 > sudo systemctl stop harbordesk harbordesk-syshelper
-> sudo install -d -m 0770 -o sean -g sean /srv/storage/system
+> sudo install -d -m 0755 -o root -g root /srv/storage/system
 > sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk
 > ```
 

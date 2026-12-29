@@ -1267,8 +1267,9 @@ export default function App() {
   };
 
   const globalModals = (
-    <Suspense fallback={null}>
-      {searchOpen && snapshot && (
+    <TabErrorBoundary label="全局弹窗">
+      <Suspense fallback={null}>
+        {searchOpen && snapshot && (
         <FileSearchModal
           mounts={snapshot.mounts}
           isAdmin={isAdmin}
@@ -1320,18 +1321,19 @@ export default function App() {
           }}
         />
       )}
-      {activeModalTaskId && !isDemo && (
-        <TaskDialog
-          taskId={activeModalTaskId}
-          onClose={() => setActiveModalTaskId(null)}
-          onOpenTaskCenter={() => {
-            setPendingTaskId(activeModalTaskId);
-            setActiveModalTaskId(null);
-            openApp('tasks');
-          }}
-        />
-      )}
-    </Suspense>
+        {activeModalTaskId && !isDemo && (
+          <TaskDialog
+            taskId={activeModalTaskId}
+            onClose={() => setActiveModalTaskId(null)}
+            onOpenTaskCenter={() => {
+              setPendingTaskId(activeModalTaskId);
+              setActiveModalTaskId(null);
+              openApp('tasks');
+            }}
+          />
+        )}
+      </Suspense>
+    </TabErrorBoundary>
   );
 
   const toastBanner = toast ? (

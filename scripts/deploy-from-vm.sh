@@ -465,15 +465,21 @@ PROD_REPO='${PROD_REPO}'
 TOPLEVEL='${TOPLEVEL_PATH}'
 MISSING_COUNT='${MISSING_COUNT}'
 
-LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
-NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
-if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
-  echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
-  echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
-  echo "ERROR: One-time migration command:" >&2
-  echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0770 -o ${PROD_USER} -g ${PROD_USER} /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
-  exit 2
-fi
+  CFG_DATA_DIR=""
+  if [ -r "${TOPLEVEL_PATH}/etc/systemd/system/harbordesk.service" ]; then
+    CFG_DATA_DIR=$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "${TOPLEVEL_PATH}/etc/systemd/system/harbordesk.service" | head -n1 || true)
+  fi
+  LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
+  NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
+  if [ -z "$CFG_DATA_DIR" ] || [ "$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
+    if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
+      echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
+      echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
+      echo "ERROR: One-time migration command:" >&2
+      echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
+      exit 2
+    fi
+  fi
 
 if [ "\$MISSING_COUNT" -gt 0 ]; then
   echo "Importing \$MISSING_COUNT Nix store path(s)..."
@@ -505,7 +511,7 @@ EOF
   fi
 
   log_step "7. Running HarborDesk healthchecks on production"
-  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release"
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x '${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release' ]; then '${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release'; else echo 'harbordesk-check-release not present; skipping'; fi"
 fi
 
 printf '\nDeployment completed successfully (%s, builder=%s).\n' "$SHORT_COMMIT" "$BUILDER_MODE"

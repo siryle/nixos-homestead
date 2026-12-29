@@ -9,6 +9,7 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-29 | `64dea9d` / `system-78-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.0` 上线（全量审计修复：备份锁/回滚、WebDAV 应用密码、TOTP 恢复与速率限制） |
 | 2026-12-29 | `89dee1a` / `system-77-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.3.9` 上线（SnapRAID / Caddy HTTPS+DDNS 按需模块、任务中心异步备份、TOTP 2FA、22/22 Go 包 + 140/140 前端测试通过） |
 | 2026-12-29 | `6af63f5` / `system-76-link` | 生产 `10.10.10.10` + VMware | Restic / Rclone / USB 一键备份与 NUT UPS 断电保护上线 |
 | 2026-12-29 | `cd4929c` / `system-74-link` | 生产 `10.10.10.10` + VMware | `allowBridgeHostAccess = true` 覆盖全部 16 个 Docker 桥接网卡；`mirage` 访问 HTTP `80` 与 SMB2 `445` 实测通过 |

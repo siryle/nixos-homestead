@@ -706,7 +706,7 @@ NIX
   fi
   cat <<NIX
   storage = {
-    # Existing 1.8T XFS data disk: auto-mounts on boot or hotplug via udev.
+    # Primary data disk (auto-mounts on boot or hotplug via udev).
     enable = true;
     uuid = "${PROTECTED_DATA_UUID}";
     fsType = "${DATA_DISK_FSTYPE}";
@@ -943,7 +943,11 @@ log "2. Log in via SSH: ssh ${ADMIN_USER}@${display_ip}"
 log "3. Insert the ${DATA_DISK_FSTYPE^^} data disk (UUID $PROTECTED_DATA_UUID) at any time:"
 log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk with user '${ADMIN_USER}' and your password."
 log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
-log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
+if [[ -n "${RECOVERY_SHARES:-}" ]]; then
+  log "   Restored Samba shares from recovery backup (see settings.nix)"
+else
+  log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
+fi
 log "5. Reminder: on existing Unraid data, adjust 99:100 ownership to ${ADMIN_UID}:${ADMIN_GID} when ready."
 if ((! is_interactive)); then
   log "6. Note: /mnt and $part2 swap were left active for inspection; run 'sync && umount -R /mnt && swapoff $part2' if not rebooting immediately."

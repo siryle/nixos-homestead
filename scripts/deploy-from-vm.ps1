@@ -30,6 +30,7 @@ param(
     [string]$FlakeAttr = "homeserver-prod",
     [switch]$BuildIso,
     [switch]$SkipProd,
+    [switch]$SkipLegacyDbCheck,
     [switch]$AutoRollback,
     [switch]$DryRun,
     [string]$SudoPasswordFile = "",
@@ -493,9 +494,18 @@ fi
 
     if (-not $SkipProd) {
         Write-Step "6. Deploying closure diff and git bundle to production ($ProdTarget)"
-        $ProdReachable = Test-SshHost -Target $ProdTarget -KeyPath "" -KnownHostsPath ""
+        $ProdReachable = Test-SshHost -Target $ProdTarget -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts
         if (-not $ProdReachable) {
             throw "Cannot reach production host $ProdTarget via SSH (BatchMode)."
+        }
+
+        $PrevSystem = ""
+        if ($AutoRollback) {
+            $PrevSystem = (Invoke-Capture -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "readlink -f /run/current-system")) -ErrorMessage "Failed to capture current system path for rollback").Trim()
+            if ($PrevSystem -notmatch '^/nix/store/[A-Za-z0-9._+-]+$') {
+                throw "Unexpected current system path for rollback: $PrevSystem"
+            }
+            Write-Info "Captured rollback baseline: $PrevSystem"
         }
 
         # Query production /run/current-system closure and normalize line endings to LF.
@@ -563,21 +573,31 @@ fi
             Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalClosureGz, "${ProdTarget}:$ProdTmpDir/closure-diff.nar.gz")) -ErrorMessage "Failed to upload closure diff to prod"
         }
 
+        $SkipLegacyFlag = if ($SkipLegacyDbCheck) { "1" } else { "0" }
         $ApplyScript = @"
 set -euo pipefail
 PROD_TMP='$ProdTmpDir'
 PROD_REPO='$ProdRepoPath'
 TOPLEVEL='$ToplevelPath'
 MISSING_COUNT='$MissingCount'
+SKIP_LEGACY_DB_CHECK='$SkipLegacyFlag'
 
-LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
-NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
-if [ -e "`$LEGACY_DB" ] && [ ! -e "`$NEW_DB" ]; then
-  echo "ERROR: Found legacy HarborDesk DB at `$LEGACY_DB while `$NEW_DB does not exist." >&2
-  echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
-  echo "ERROR: One-time migration command:" >&2
-  echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0770 -o $ProdUser -g $ProdUser /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
-  exit 2
+if [ "`$SKIP_LEGACY_DB_CHECK" != "1" ]; then
+  LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
+  NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
+  CFG_DATA_DIR=""
+  if [ -r "`$TOPLEVEL/etc/systemd/system/harbordesk.service" ]; then
+    CFG_DATA_DIR=`$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "`$TOPLEVEL/etc/systemd/system/harbordesk.service" | head -n1 || true)
+  fi
+  if [ -z "`$CFG_DATA_DIR" ] || [ "`$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
+    if [ -e "`$LEGACY_DB" ] && [ ! -e "`$NEW_DB" ]; then
+      echo "ERROR: Found legacy HarborDesk DB at `$LEGACY_DB while `$NEW_DB does not exist." >&2
+      echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
+      echo "ERROR: One-time migration command:" >&2
+      echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
+      exit 2
+    fi
+  fi
 fi
 
 if [ "`$MISSING_COUNT" -gt 0 ]; then
@@ -611,24 +631,19 @@ nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL"
             Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash '$ProdTmpDir/apply.sh'")) -ErrorMessage "Production apply failed"
         }
 
-        $PrevSystem = ""
-        if ($AutoRollback) {
-            $PrevSystem = (Invoke-Capture -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "readlink -f /run/current-system")) -ErrorMessage "Failed to capture current system path for rollback").Trim()
-        }
-
         Write-Step "7. Running HarborDesk healthchecks on production"
         try {
             Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x '$ToplevelPath/sw/bin/harbordesk-check-release' ]; then '$ToplevelPath/sw/bin/harbordesk-check-release'; else echo 'harbordesk-check-release not present; skipping'; fi")) -ErrorMessage "Production healthchecks failed"
         }
         catch {
-            if ($AutoRollback -and $PrevSystem -and $PrevSystem.StartsWith("/nix/store/")) {
+            if ($AutoRollback -and $PrevSystem -match '^/nix/store/[A-Za-z0-9._+-]+$') {
                 Write-WarnMsg "Healthchecks failed; rolling back production to $PrevSystem..."
-                $rbCmd = "nix-env -p /nix/var/nix/profiles/system --set '$PrevSystem' && '$PrevSystem/bin/switch-to-configuration' switch"
+                $rbScript = "set -euo pipefail`nnix-env -p /nix/var/nix/profiles/system --set '$PrevSystem'`n'$PrevSystem/bin/switch-to-configuration' switch`n"
                 if ($null -ne $SudoPassword) {
-                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash -c `"$rbCmd`"")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Auto-rollback failed"
+                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash -s")) -StdinText ($SudoPassword + "`n" + $rbScript) -ErrorMessage "Auto-rollback failed"
                 }
                 else {
-                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash -c `"$rbCmd`"")) -ErrorMessage "Auto-rollback failed"
+                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash -s")) -StdinText $rbScript -ErrorMessage "Auto-rollback failed"
                 }
             }
             throw
@@ -651,6 +666,10 @@ finally {
             elseif ($BuilderMode -eq "local-nix") {
                 if (Test-Path -LiteralPath $BuilderWorkDir) {
                     Remove-Item -LiteralPath $BuilderWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                $winFallbackDir = Join-Path ([System.IO.Path]::GetTempPath()) (Split-Path -Leaf $BuilderWorkDir)
+                if ($winFallbackDir -ne $BuilderWorkDir -and (Test-Path -LiteralPath $winFallbackDir)) {
+                    Remove-Item -LiteralPath $winFallbackDir -Recurse -Force -ErrorAction SilentlyContinue
                 }
             }
         }

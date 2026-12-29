@@ -8,16 +8,13 @@ let
     if homestead.harbordesk.dataDir != null
     then homestead.harbordesk.dataDir
     else "${storageMount}/system/harbordesk";
-  alertQueuePath =
-    if homestead.harbordesk.dataDir != null
-    then "${builtins.dirOf dataPath}/harbordesk-alerts"
-    else "${storageMount}/system/harbordesk-alerts";
+  alertQueuePath = "/var/lib/harbordesk-alerts";
   adminName = homestead.admin.name;
   statusFile = "/var/lib/harbordesk-status/snapraid.json";
   lockFile = "/run/harbordesk-snapraid.lock";
   dataMountDirs = lib.attrValues cfg.dataDisks;
-  parityMountDirs = lib.unique (map builtins.dirOf cfg.parityFiles);
-  allMountDirs = lib.unique (dataMountDirs ++ parityMountDirs);
+  parityDirs = lib.unique (map builtins.dirOf cfg.parityFiles);
+  allCheckDirs = lib.unique (dataMountDirs ++ parityDirs);
   contentDirs = lib.unique (map builtins.dirOf cfg.contentFiles);
 
   emitSnapraidAlert = ''
@@ -71,10 +68,18 @@ let
     }
 
     check_mounts() {
-      local d
-      for d in ${lib.concatMapStringsSep " " lib.escapeShellArg allMountDirs}; do
-        if ! mountpoint -q -- "$d"; then
-          local msg="SnapRAID 所需挂载点未就绪：$d"
+      local d target
+      for d in ${lib.concatMapStringsSep " " lib.escapeShellArg allCheckDirs}; do
+        if [ ! -d "$d" ]; then
+          local msg="SnapRAID 所需目录不存在：$d"
+          echo "ERROR: $msg" >&2
+          write_status "$1" false 1 "$msg"
+          emit_alert "critical" "SnapRAID 挂载点未就绪" "$msg" "snapraid:mount" false
+          return 1
+        fi
+        target="$(findmnt -no TARGET -T "$d" 2>/dev/null || true)"
+        if [ -z "$target" ] || [ "$target" = "/" ]; then
+          local msg="SnapRAID 目录 $d 未挂载独立文件系统（拒绝写入根分区）"
           echo "ERROR: $msg" >&2
           write_status "$1" false 1 "$msg"
           emit_alert "critical" "SnapRAID 挂载点未挂载" "$msg" "snapraid:mount" false
@@ -102,15 +107,23 @@ let
       diff_rc=0
       snapraid diff || diff_rc=$?
       # Exit code 0 = no changes, 2 = pending changes (expected before sync).
-      # Exit code 1 can occur on first run before the content file exists.
+      # Only treat exit code 1 as initial run when zero content files exist yet.
       if [ "$diff_rc" -ne 0 ] && [ "$diff_rc" -ne 2 ]; then
-        if [ -e ${lib.escapeShellArg (builtins.head cfg.contentFiles)} ]; then
+        any_content=0
+        for cf in ${lib.concatMapStringsSep " " lib.escapeShellArg cfg.contentFiles}; do
+          if [ -e "$cf" ]; then
+            any_content=1
+            break
+          fi
+        done
+        if [ "$diff_rc" -eq 1 ] && [ "$any_content" -eq 0 ]; then
+          echo "No SnapRAID content files exist yet; proceeding with initial snapraid sync." >&2
+        else
           msg="snapraid diff 执行异常（退出码 $diff_rc），请检查 journalctl -u harbordesk-snapraid-sync.service。"
           write_status "sync" false "$diff_rc" "$msg"
           emit_alert "critical" "SnapRAID 校验差异检查失败" "$msg" "snapraid:sync" false
           exit "$diff_rc"
         fi
-        echo "Content file not yet created; proceeding with initial snapraid sync." >&2
       fi
 
       sync_rc=0
@@ -168,6 +181,10 @@ lib.mkIf cfg.enable {
     {
       assertion = builtins.length cfg.contentFiles >= 2;
       message = "homestead.snapraid.contentFiles should contain at least 2 paths on separate disks for redundancy.";
+    }
+    {
+      assertion = lib.all (p: builtins.dirOf p != "/") cfg.parityFiles;
+      message = "homestead.snapraid.parityFiles entries must reside on dedicated mounted parity disk(s), not '/'.";
     }
     {
       assertion = builtins.length contentDirs >= 2;

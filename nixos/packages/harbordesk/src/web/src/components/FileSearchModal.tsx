@@ -396,6 +396,11 @@ export function FileSearchModal({
             <Search className="w-4 h-4 text-[var(--fg-3)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               autoFocus
+              role="combobox"
+              aria-expanded={combinedItems.length > 0}
+              aria-controls="hd-palette-listbox"
+              aria-autocomplete="list"
+              aria-activedescendant={combinedItems[activeIdx] ? `hd-palette-opt-${activeIdx}` : undefined}
               aria-label="全局搜索关键词"
               className={`${fieldClass} pl-9 h-10 text-sm`}
               value={query}
@@ -468,7 +473,7 @@ export function FileSearchModal({
             </p>
           )}
 
-          <div ref={listRef} role="listbox" aria-label="命令与搜索结果" className="max-h-[50vh] overflow-auto divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+          <div id="hd-palette-listbox" ref={listRef} role="listbox" aria-label="命令与搜索结果" className="max-h-[50vh] overflow-auto divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
             {commandItems.length > 0 && (
               <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--fg-3)] bg-[var(--surface-2)]/65">
                 快捷操作与导航
@@ -488,6 +493,7 @@ export function FileSearchModal({
                     </div>
                   )}
                   <div
+                    id={`hd-palette-opt-${idx}`}
                     role="option"
                     aria-selected={selected}
                     data-active-idx={idx}

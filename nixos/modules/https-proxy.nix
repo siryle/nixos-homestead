@@ -37,9 +37,10 @@ lib.mkIf cfg.enable {
     }
   ];
 
-  # Enforce Cookie Secure and matching trusted proxy automatically when HTTPS proxy is active.
+  # Enforce Cookie Secure, matching trusted proxy, and disable direct plaintext firewall port by default.
   homestead.harbordesk.cookieSecure = lib.mkDefault true;
   homestead.harbordesk.trustedProxies = lib.mkDefault trustedProxiesDefault;
+  homestead.harbordesk.openFirewall = lib.mkDefault false;
 
   services.caddy = {
     enable = true;

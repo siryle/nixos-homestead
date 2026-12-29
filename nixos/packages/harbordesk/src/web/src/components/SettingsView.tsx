@@ -165,6 +165,21 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [mountModal, setMountModal] = useState<DemoMount | null>(null);
+  const [notificationsDirty, setNotificationsDirty] = useState(false);
+  const [upsDirty, setUpsDirty] = useState(false);
+
+  const handleSelectTab = (next: SettingsTab) => {
+    if (next === tab) return;
+    if (tab === 'notifications' && notificationsDirty) {
+      if (!window.confirm('「通知与告警」有未保存修改，确定离开并放弃？')) return;
+      setNotificationsDirty(false);
+    }
+    if (tab === 'ups' && upsDirty) {
+      if (!window.confirm('「电源与 UPS」有未保存修改，确定离开并放弃？')) return;
+      setUpsDirty(false);
+    }
+    setTab(next);
+  };
 
   useEffect(() => {
     if (!initialTab) return;
@@ -281,7 +296,7 @@ export function SettingsView({
     <WindowSidebarLayout
       items={sidebarItems}
       activeId={tab}
-      onSelect={setTab}
+      onSelect={handleSelectTab}
       ariaLabel="系统设置导航"
     >
       <header className="hd-topbar hd-page-header">
@@ -914,7 +929,7 @@ export function SettingsView({
           {/* Tab 3: Users & Backups */}
           {tab === 'system' && live && (
             <div className="space-y-5">
-              {isAdmin && <InfraStatusCard />}
+              {isAdmin && <InfraStatusCard onSelectTab={handleSelectTab} />}
               <UsersPanel currentUser={currentUser} onPasswordChanged={onPasswordChanged} />
               {isAdmin && (
                 <>
@@ -947,7 +962,7 @@ export function SettingsView({
           {tab === 'notifications' && isAdmin && (
             <TabErrorBoundary label="通知与告警">
               <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载通知设置…</div>}>
-                <NotificationsPanel onToast={onToast} />
+                <NotificationsPanel onToast={onToast} onDirtyChange={setNotificationsDirty} />
               </Suspense>
             </TabErrorBoundary>
           )}
@@ -956,7 +971,7 @@ export function SettingsView({
           {tab === 'ups' && isAdmin && (
             <TabErrorBoundary label="电源与 UPS">
               <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载 UPS 断电保护…</div>}>
-                <UpsPanel onToast={onToast} />
+                <UpsPanel onToast={onToast} onDirtyChange={setUpsDirty} />
               </Suspense>
             </TabErrorBoundary>
           )}

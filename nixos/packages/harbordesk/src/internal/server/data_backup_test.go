@@ -186,3 +186,53 @@ func TestDataBackupUSBOneClickRejectsNonMediaAndRunsRclone(t *testing.T) {
 		t.Fatalf("unexpected rclone command: %v", ran)
 	}
 }
+
+func TestDataBackupOverlapAndSnapshotJobTagging(t *testing.T) {
+	if err := checkNoSourceTargetOverlap([]string{"/srv/storage/data"}, "/srv/storage/data/backup"); err == nil {
+		t.Fatal("expected target inside source to be rejected")
+	}
+	if err := checkNoSourceTargetOverlap([]string{"/srv/storage/data/sub"}, "/srv/storage/data"); err == nil {
+		t.Fatal("expected source inside target to be rejected")
+	}
+	if err := checkNoSourceTargetOverlap([]string{"/srv/storage/data"}, "/srv/backup/restic"); err != nil {
+		t.Fatalf("expected disjoint paths allowed, got %v", err)
+	}
+
+	mgr, err := newDataBackupManager(nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.dataDir = t.TempDir()
+	job := DataBackupJobStored{
+		ID:             "job-123",
+		Name:           "重要文档",
+		Kind:           "restic",
+		SourcePaths:    []string{"/srv/storage/data"},
+		Target:         "/srv/backup/repo",
+		ResticPassword: "pw",
+	}
+	mgr.jobs = []DataBackupJobStored{job}
+	mgr.lookPath = func(string) (string, error) { return "/usr/bin/restic", nil }
+	var captured []string
+	mgr.runCmdSplit = func(_ context.Context, name string, args []string, _ []string) (string, string, error) {
+		captured = append(captured, name+" "+strings.Join(args, " "))
+		return `[{"id":"abcdef1234567890","short_id":"abcdef12","time":"2026-12-29T00:00:00Z","hostname":"nas","paths":["/srv/storage/data"],"tags":["job-123"]}]`, "", nil
+	}
+
+	snaps, err := mgr.listResticSnapshots(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("listResticSnapshots failed: %v", err)
+	}
+	if len(snaps) != 1 || snaps[0].ShortID != "abcdef12" {
+		t.Fatalf("unexpected snapshots: %+v", snaps)
+	}
+	if len(captured) != 1 || !strings.Contains(captured[0], "--tag job-123") {
+		t.Fatalf("expected --tag job-123 in restic snapshots args, got %v", captured)
+	}
+	if err := mgr.verifySnapshotBelongsToJob(context.Background(), job, "abcdef12"); err != nil {
+		t.Fatalf("expected matching snapshot accepted, got %v", err)
+	}
+	if err := mgr.verifySnapshotBelongsToJob(context.Background(), job, "deadbeef"); err == nil {
+		t.Fatal("expected foreign snapshot ID to be rejected")
+	}
+}

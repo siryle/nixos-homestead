@@ -498,6 +498,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                 disabled={busy}
                 onClick={async () => {
                   setBusy(true);
+                  setError('');
                   try {
                     await onAction('image.prune', { all: pruneAll });
                     setPruneOpen(false);

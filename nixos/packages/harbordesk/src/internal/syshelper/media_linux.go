@@ -343,17 +343,21 @@ func mediaBusy(ctx context.Context, v MediaVolume) error {
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(out) > 0 {
 		return fmt.Errorf("%s 正在使用或无法检查占用，请关闭文件、共享连接和容器后重试", v.Name)
 	}
-	// A container bind mount may keep a disk busy even without open files.
+	// A container bind mount may keep a disk busy even without open files,
+	// including same-path bind mounts inside a different mount namespace.
 	dev := sysValue("/sys/class/block/" + filepath.Base(v.Device) + "/dev")
+	selfMntNS, _ := os.Readlink("/proc/self/ns/mnt")
 	files, _ := filepath.Glob("/proc/[0-9]*/mountinfo")
 	for _, p := range files {
+		procMntNS, _ := os.Readlink(filepath.Join(filepath.Dir(p), "ns", "mnt"))
+		sameNS := selfMntNS != "" && procMntNS == selfMntNS
 		b, e := os.ReadFile(p)
 		if e != nil {
 			continue
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			f := strings.Fields(line)
-			if len(f) > 4 && f[2] == dev && f[4] != v.MountPoint {
+			if len(f) > 4 && f[2] == dev && (f[4] != v.MountPoint || !sameNS) {
 				return fmt.Errorf("%s 仍有容器或其他挂载引用", v.Name)
 			}
 		}

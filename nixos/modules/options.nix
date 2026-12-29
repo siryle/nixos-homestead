@@ -5,8 +5,11 @@ let
 
   hasHost = host != null && builtins.isAttrs host;
   hasPath = path: hasHost && lib.hasAttrByPath path host;
+  # Priority 900 beats module mkDefault (1000) so explicit settings.nix values
+  # do not conflict with e.g. https-proxy.nix defaults, while remaining
+  # overridable by explicit NixOS module definitions (priority 100).
   mapHost = path:
-    lib.mkIf (hasPath path) (lib.mkDefault (lib.getAttrFromPath path host));
+    lib.mkIf (hasPath path) (lib.mkOverride 900 (lib.getAttrFromPath path host));
 
   allowedSchema = {
     hostName = null;
@@ -873,7 +876,7 @@ in
     ];
 
     # Backwards-compatible shim mapping legacy specialArgs.host (settings.nix)
-    # into typed options.homestead.* with mkDefault so explicit NixOS module
+    # into typed options.homestead.* at priority 900 so explicit NixOS module
     # settings always win.
     homestead = {
       hostName = mapHost [ "hostName" ];

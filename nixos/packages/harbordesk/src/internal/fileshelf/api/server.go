@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.4.0"
+const Version = "1.4.1"
 
 type ctxKey string
 
@@ -485,10 +485,16 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "请求过于频繁")
 		return
 	}
+	if allowed, _ := s.authLimiter.AllowAccount("password", u.Username); !allowed {
+		writeError(w, http.StatusTooManyRequests, "密码验证失败次数过多，请稍后再试")
+		return
+	}
 	if !auth.CheckPassword(u.PasswordHash, req.OldPassword) {
+		s.authLimiter.RecordAccountFailure("password", u.Username)
 		writeError(w, http.StatusForbidden, "原密码错误")
 		return
 	}
+	s.authLimiter.ResetAccountFailure("password", u.Username)
 	hash, err := auth.HashPassword(req.NewPassword)
 	if err != nil {
 		writeError(w, 500, "密码保存失败")
@@ -497,6 +503,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := s.DB.UpdateUserPassword(u.ID, hash); err != nil {
 		writeError(w, 500, "密码保存失败")
 		return
+	}
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(u.ID)
 	}
 	s.Auth.ClearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

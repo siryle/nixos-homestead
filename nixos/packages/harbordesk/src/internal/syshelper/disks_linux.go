@@ -144,7 +144,7 @@ func (s *Service) disksOverviewCached(ctx context.Context) (DiskOverview, error)
 				valid := !s.disksCacheAt.IsZero()
 				s.disksCacheMu.Unlock()
 				if err != nil {
-					return ov, err
+					return DiskOverview{}, err
 				}
 				if valid {
 					return ov, nil
@@ -735,6 +735,8 @@ func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[
 	if req.Remove {
 		st.Mounts = append(st.Mounts[:idx], st.Mounts[idx+1:]...)
 		if err := s.saveStorageState(st); err != nil {
+			// Best-effort remount so state and live mount stay consistent.
+			_ = s.mountFS(ctx, mm.FSType, mm.DeviceUUID, mm.PartPath, mm.MountPoint, false)
 			return nil, err
 		}
 	}

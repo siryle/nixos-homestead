@@ -7,10 +7,7 @@ let
   storageMount = homestead.storage.mountPoint;
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
   dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
-  alertQueuePath =
-    if cfg.dataDir != null
-    then "${builtins.dirOf dataPath}/harbordesk-alerts"
-    else "${storageMount}/system/harbordesk-alerts";
+  alertQueuePath = "/var/lib/harbordesk-alerts";
   legacyDataPath = "${storageMount}/appdata/harbordesk";
   stateDir = "${dataPath}/syshelper";
   socketDir = "/run/harbordesk-syshelper";
@@ -54,7 +51,6 @@ let
       MODE="''${1:-}"
       ARG="''${2:-}"
       JOB_ID="''${HARBORDESK_JOB_ID:-manual}"
-      DATA_DIR="''${HARBORDESK_DATA_DIR:-${dataPath}}"
       STATE_DIR="''${HARBORDESK_STATE_DIR:-${stateDir}}"
       FLAKE_ROOT="''${HARBORDESK_FLAKE_ROOT:-${flakeRoot}}"
       FLAKE_ATTR="''${HARBORDESK_FLAKE_ATTR:-${flakeAttr}}"
@@ -144,16 +140,6 @@ let
       emit_alert() {
         local severity="$1" title="$2" body="$3"
         if ! should_emit_alert; then
-          return 0
-        fi
-        case "$DATA_DIR" in
-          "$STORAGE_MP"|"$STORAGE_MP"/*)
-            if ! mountpoint -q -- "$STORAGE_MP"; then
-              return 0
-            fi
-            ;;
-        esac
-        if [ ! -d "$DATA_DIR" ]; then
           return 0
         fi
         local queue_dir=${lib.escapeShellArg alertQueuePath}

@@ -92,3 +92,47 @@ func TestWebDAVAuthCacheAndTokenVersionInvalidation(t *testing.T) {
 		t.Fatalf("stale cached password must be rejected after password change, got %+v %v", got3, err)
 	}
 }
+
+func TestWebDAVInvalidateUserClearsCache(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "dav-inv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	hash, err := auth.HashPassword("pw123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.CreateUser("carol", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, appHash, err := auth.GenerateWebDAVAppPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := db.CreateWebDAVAppPasswordLimited(u.ID, "phone", appHash, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetUserTOTP(u.ID, true, "enc-secret", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	authSvc := auth.New(db, []byte("test-secret-key-for-webdav-inv"))
+	srv := New(db, authSvc, nil, auth.NewAttemptLimiter())
+
+	got, err := srv.authenticateWebDAV("carol", plain)
+	if err != nil || got == nil || got.ID != u.ID {
+		t.Fatalf("app password auth failed: %+v %v", got, err)
+	}
+	if deleted, err := db.DeleteWebDAVAppPassword(u.ID, item.ID); err != nil || !deleted {
+		t.Fatalf("delete app password failed: %v %v", deleted, err)
+	}
+	srv.InvalidateUser(u.ID)
+	gotAfter, err := srv.authenticateWebDAV("carol", plain)
+	if err != nil || gotAfter != nil {
+		t.Fatalf("revoked app password must fail immediately after InvalidateUser, got %+v %v", gotAfter, err)
+	}
+}

@@ -81,12 +81,24 @@ func (s *Server) workspaceBackups(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
+			backupMetaCache.Lock()
+			delete(backupMetaCache.entries, filename)
+			backupMetaCache.Unlock()
 			writeJSON(w, 200, map[string]bool{"ok": true})
 			return
 		}
 		if r.Method != "GET" {
 			w.Header().Set("Allow", "GET, DELETE")
 			w.WriteHeader(405)
+			return
+		}
+		linfo, lerr := os.Lstat(filename)
+		if lerr != nil {
+			writeJSON(w, 404, map[string]string{"error": "备份不存在"})
+			return
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			writeJSON(w, 400, map[string]string{"error": "备份文件无效"})
 			return
 		}
 		file, err := os.Open(filename)

@@ -2,8 +2,8 @@
 
 基于 **NixOS 26.11** 的自托管家庭 NAS 项目：系统与服务配置全部纳入 Git 管理，应用数据独立保留在数据盘。
 
-- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-77-link`）
-- **管理工作台**：HarborDesk `v1.3.9`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
+- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-78-link`）
+- **管理工作台**：HarborDesk `v1.4.0`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
 - **目标硬件**：`x86_64`、16 GB 内存、UEFI，系统盘与数据盘物理隔离
 
 ## 核心能力

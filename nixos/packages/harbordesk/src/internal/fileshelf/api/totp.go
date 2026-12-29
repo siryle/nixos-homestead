@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -106,6 +107,14 @@ func (s *Server) handleTOTPStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	if !s.allowAuthAttempt(r, "totp", u.Username) {
+		writeError(w, http.StatusTooManyRequests, "请求过于频繁，请稍后重试")
+		return
+	}
+	if u.TOTPEnabled {
+		writeError(w, http.StatusConflict, "当前已启用两步验证，请先关闭后再重新绑定")
+		return
+	}
 	secret, err := auth.GenerateTOTPSecret()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "生成两步验证密钥失败")
@@ -160,7 +169,6 @@ func (s *Server) handleTOTPQR(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
-		Secret   string `json:"secret"`
 		Code     string `json:"code"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
@@ -168,6 +176,10 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
+	if u.TOTPEnabled {
+		writeError(w, http.StatusConflict, "当前已启用两步验证，请先关闭后再重新绑定")
+		return
+	}
 	if !s.allowAuthAttempt(r, "totp", u.Username) {
 		writeError(w, http.StatusTooManyRequests, "验证请求过于频繁")
 		return
@@ -207,13 +219,19 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawHashes, _ := json.Marshal(hashes)
-	if err := s.DB.SetUserTOTP(u.ID, true, encSecret, string(rawHashes)); err != nil {
+	if err := s.DB.SetUserTOTPWithStep(u.ID, true, encSecret, string(rawHashes), step); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存两步验证设置失败")
 		return
 	}
-	_, _ = s.DB.ConsumeUserTOTPStep(u.ID, step)
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(u.ID)
+	}
 	s.authLimiter.ResetAccountFailure("totp", u.Username)
-	tok, _ := s.reissueSessionCookie(w, r, u.ID)
+	tok, rerr := s.reissueSessionCookie(w, r, u.ID)
+	if rerr != nil {
+		writeError(w, http.StatusInternalServerError, "两步验证已启用，但刷新登录会话失败，请重新登录")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"enabled":       true,
@@ -261,8 +279,15 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "关闭两步验证失败")
 		return
 	}
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(u.ID)
+	}
 	s.authLimiter.ResetAccountFailure("totp", u.Username)
-	tok, _ := s.reissueSessionCookie(w, r, u.ID)
+	tok, rerr := s.reissueSessionCookie(w, r, u.ID)
+	if rerr != nil {
+		writeError(w, http.StatusInternalServerError, "两步验证已关闭，但刷新登录会话失败，请重新登录")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "token": tok})
 }
 
@@ -323,6 +348,10 @@ func (s *Server) handleAdminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
+	if currentUser(r).ID == id {
+		writeError(w, http.StatusBadRequest, "不能通过管理员重置接口关闭本人两步验证，请在账号设置中输入密码与验证码关闭")
+		return
+	}
 	target, err := s.DB.GetUserByID(id)
 	if err != nil || target == nil {
 		writeError(w, http.StatusNotFound, "用户不存在")
@@ -332,12 +361,11 @@ func (s *Server) handleAdminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "重置两步验证失败")
 		return
 	}
-	s.authLimiter.ResetAccountFailure("totp", target.Username)
-	var tok string
-	if currentUser(r).ID == id {
-		tok, _ = s.reissueSessionCookie(w, r, id)
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(id)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false, "token": tok})
+	s.authLimiter.ResetAccountFailure("totp", target.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false})
 }
 
 func (s *Server) handleListWebDAVPasswords(w http.ResponseWriter, r *http.Request) {
@@ -360,22 +388,23 @@ func (s *Server) handleCreateWebDAVPassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	u := currentUser(r)
+	if !s.allowAuthAttempt(r, "password", u.Username) {
+		writeError(w, http.StatusTooManyRequests, "请求过于频繁，请稍后重试")
+		return
+	}
+	if allowed, _ := s.authLimiter.AllowAccount("password", u.Username); !allowed {
+		writeError(w, http.StatusTooManyRequests, "密码验证失败次数过多，请稍后再试")
+		return
+	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {
+		s.authLimiter.RecordAccountFailure("password", u.Username)
 		writeError(w, http.StatusForbidden, "当前密码错误")
 		return
 	}
+	s.authLimiter.ResetAccountFailure("password", u.Username)
 	label := strings.TrimSpace(req.Label)
 	if label == "" || len([]rune(label)) > maxWebDAVLabelLength {
 		writeError(w, http.StatusBadRequest, "备注名称长度需在 1–64 字符之间")
-		return
-	}
-	existing, err := s.DB.ListWebDAVAppPasswords(u.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if len(existing) >= maxWebDAVPasswords {
-		writeError(w, http.StatusBadRequest, "WebDAV 应用密码数量已达上限（16 个）")
 		return
 	}
 	plain, hash, err := auth.GenerateWebDAVAppPassword()
@@ -383,8 +412,12 @@ func (s *Server) handleCreateWebDAVPassword(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "生成应用密码失败")
 		return
 	}
-	item, err := s.DB.CreateWebDAVAppPassword(u.ID, label, hash)
+	item, err := s.DB.CreateWebDAVAppPasswordLimited(u.ID, label, hash, maxWebDAVPasswords)
 	if err != nil {
+		if errors.Is(err, store.ErrWebDAVAppPasswordLimit) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "保存应用密码失败")
 		return
 	}
@@ -409,6 +442,9 @@ func (s *Server) handleDeleteWebDAVPassword(w http.ResponseWriter, r *http.Reque
 	if !deleted {
 		writeError(w, http.StatusNotFound, "应用密码不存在")
 		return
+	}
+	if s.WebDAV != nil {
+		s.WebDAV.InvalidateUser(u.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

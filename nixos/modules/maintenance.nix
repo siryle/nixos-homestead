@@ -9,10 +9,7 @@ let
     if homestead.harbordesk.dataDir != null
     then homestead.harbordesk.dataDir
     else "${storageMount}/system/harbordesk";
-  alertQueuePath =
-    if homestead.harbordesk.dataDir != null
-    then "${builtins.dirOf dataPath}/harbordesk-alerts"
-    else "${storageMount}/system/harbordesk-alerts";
+  alertQueuePath = "/var/lib/harbordesk-alerts";
 
   # Always enqueue a SMART alert JSON for HarborDesk when dataPath is available
   # (guarding with mountpoint only when dataPath resides under storageMount),
@@ -47,14 +44,6 @@ let
     title="SMART alert ($failtype): $device"
 
     can_queue=1
-    case "$data_dir" in
-      "$storage_mp"|"$storage_mp"/*)
-        if ! ${pkgs.util-linux}/bin/mountpoint -q -- "$storage_mp"; then
-          can_queue=0
-        fi
-        ;;
-    esac
-
     if [ "$can_queue" -eq 1 ]; then
       if [ ! -d "$queue_dir" ]; then
         ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
@@ -114,19 +103,6 @@ let
     data_dir=${lib.escapeShellArg dataPath}
     admin_user=${lib.escapeShellArg adminName}
     queue_dir=${lib.escapeShellArg alertQueuePath}
-
-    can_queue=1
-    case "$data_dir" in
-      "$storage_mp"|"$storage_mp"/*)
-        if ! ${pkgs.util-linux}/bin/mountpoint -q -- "$storage_mp"; then
-          can_queue=0
-        fi
-        ;;
-    esac
-
-    if [ "$can_queue" -ne 1 ]; then
-      exit 0
-    fi
 
     if [ ! -d "$queue_dir" ]; then
       ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || exit 0
@@ -199,6 +175,12 @@ let
     "harbordesk-storage-mount.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk-syshelper.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk.service" = homestead.storage.enable && homestead.harbordesk.enable;
+    "caddy.service" = homestead.httpsProxy.enable;
+    "ddclient.service" = homestead.httpsProxy.enable && homestead.httpsProxy.ddns.enable;
+    "harbordesk-snapraid-sync.service" = homestead.snapraid.enable;
+    "harbordesk-snapraid-scrub.service" = homestead.snapraid.enable && homestead.snapraid.scrubEnable;
+    "nut-monitor.service" = homestead.ups.enable;
+    "nut-server.service" = homestead.ups.enable && homestead.ups.mode == "standalone";
   };
   activeWatchedUnits =
     if cfg.unitAlerts.enable then

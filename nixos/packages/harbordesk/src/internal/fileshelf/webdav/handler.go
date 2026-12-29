@@ -145,6 +145,20 @@ func (s *Server) cacheStore(key string, userID int64, now time.Time) {
 	s.authCache[key] = cachedAuthEntry{userID: userID, expires: now.Add(webdavAuthCacheTTL)}
 }
 
+// InvalidateUser removes all cached WebDAV credentials belonging to userID immediately.
+func (s *Server) InvalidateUser(userID int64) {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	for k, v := range s.authCache {
+		if v.userID == userID {
+			delete(s.authCache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, pass, ok := r.BasicAuth()
 	if !ok {
@@ -158,7 +172,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.authenticateWebDAV(user, pass)
-	if err != nil || u == nil {
+	if err != nil {
+		http.Error(w, "Authentication backend error", http.StatusInternalServerError)
+		return
+	}
+	if u == nil {
 		s.attempts.Failed(r, user)
 		w.Header().Set("WWW-Authenticate", `Basic realm="FileShelf WebDAV"`)
 		http.Error(w, "Invalid credentials", http.StatusUnauthorized)

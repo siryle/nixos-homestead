@@ -236,7 +236,16 @@ func CreateBackupWithOptions(ctx context.Context, db *sql.DB, root, stacks, outp
 		err = add("data/harbordesk.db", snapshot)
 	}
 	if err == nil {
-		err = add("data/secret.key", filepath.Join(root, "secret.key"))
+		sk := filepath.Join(root, "secret.key")
+		if info, lerr := os.Lstat(sk); lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				err = errors.New("secret.key 不能是符号链接或非常规文件")
+			} else {
+				err = add("data/secret.key", sk)
+			}
+		} else if !errors.Is(lerr, os.ErrNotExist) {
+			err = lerr
+		}
 	}
 	for _, dir := range []string{"certificates", "docker", "tasks", "logs"} {
 		if err != nil {
