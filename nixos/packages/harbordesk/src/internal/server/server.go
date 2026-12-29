@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.4.5"
+const Version = "1.4.6"
 
 type Config struct {
 	Host             string
@@ -159,6 +159,7 @@ type Server struct {
 	hostMu                 sync.Mutex
 	host                   *hostRuntime
 	metricsCPU             cpuSampleState
+	metricsIO              ioSampleState
 	metricsBufMu           sync.Mutex
 	metricsBuf             []MetricsHistoryPoint
 	metricsLastTrim        int64

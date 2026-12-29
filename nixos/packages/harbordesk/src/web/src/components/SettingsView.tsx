@@ -31,7 +31,6 @@ import type {
   ThemeMode,
 } from '../types';
 import { HostOverviewStrip } from './HostOverviewStrip';
-import { MetricsHistoryPanel } from './MetricsHistoryPanel';
 import { buttonClass } from './ManagementUI';
 import { UsersPanel } from './UsersPanel';
 import { InfraStatusCard } from './InfraStatusCard';
@@ -373,8 +372,6 @@ export function SettingsView({
               {isAdmin && live && <InfraStatusCard onOpenApp={onOpenApp} />}
 
               {isAdmin && <HostOverviewStrip />}
-
-              {isAdmin && <MetricsHistoryPanel />}
 
               <section className="rounded-[14px] hd-card p-5 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

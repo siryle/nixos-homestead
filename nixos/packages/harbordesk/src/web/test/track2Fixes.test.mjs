@@ -222,7 +222,7 @@ test('SettingsView redirects legacy initialTab backups/resources and guards noti
   const stubPlugin = {
     name: 'stub-settings-panels',
     setup(b) {
-      b.onResolve({ filter: /^\.\/(NotificationsPanel|SystemUpdateView|HostOverviewStrip|MetricsHistoryPanel|UsersPanel|InfraStatusCard)$/ }, (args) => ({
+      b.onResolve({ filter: /^\.\/(NotificationsPanel|SystemUpdateView|HostOverviewStrip|UsersPanel|InfraStatusCard)$/ }, (args) => ({
         path: args.path,
         namespace: 'stub-settings',
       }));

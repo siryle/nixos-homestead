@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 func floatPtr(v float64) *float64 { return &v }
 func intPtr(v int) *int           { return &v }
+func int64Ptr(v int64) *int64     { return &v }
 
 func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 	db, err := fsstore.Open(filepath.Join(t.TempDir(), "metrics.db"))
@@ -46,16 +48,21 @@ func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Recent point with all sensors populated.
+	// Recent point with all sensors and net/disk metrics populated.
 	pNow := MetricsHistoryPoint{
-		At:        now.Unix(),
-		CPUPct:    12.4,
-		MemPct:    41.2,
-		Load1:     0.45,
-		CPUTempC:  floatPtr(44.0),
-		DiskTempC: floatPtr(32.0),
-		Fan1RPM:   intPtr(1650),
-		Fan2RPM:   intPtr(0),
+		At:           now.Unix(),
+		CPUPct:       12.4,
+		MemPct:       41.2,
+		Load1:        0.45,
+		CPUTempC:     floatPtr(44.0),
+		DiskTempC:    floatPtr(32.0),
+		Fan1RPM:      intPtr(1650),
+		Fan2RPM:      intPtr(0),
+		NetRxBps:     int64Ptr(12500000),
+		NetTxBps:     int64Ptr(3800000),
+		DiskReadBps:  int64Ptr(28600000),
+		DiskWriteBps: int64Ptr(11200000),
+		DiskIOPS:     int64Ptr(412),
 	}
 	if err := recordMetricsPoint(ctx, db.SQL, pNow); err != nil {
 		t.Fatal(err)
@@ -79,10 +86,14 @@ func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 	if len(pts24) != 2 {
 		t.Fatalf("expected 2 points in 24h window (old pruned), got %d: %+v", len(pts24), pts24)
 	}
-	if pts24[0].CPUTempC != nil || pts24[0].DiskTempC != nil || pts24[0].Fan1RPM != nil || pts24[0].Fan2RPM != nil {
-		t.Fatalf("expected nil sensors for p3h, got %+v", pts24[0])
+	if pts24[0].CPUTempC != nil || pts24[0].DiskTempC != nil || pts24[0].Fan1RPM != nil || pts24[0].Fan2RPM != nil ||
+		pts24[0].NetRxBps != nil || pts24[0].DiskReadBps != nil || pts24[0].DiskIOPS != nil {
+		t.Fatalf("expected nil sensors/io for p3h, got %+v", pts24[0])
 	}
-	if pts24[1].CPUPct != 15.8 || pts24[1].CPUTempC == nil || *pts24[1].CPUTempC != 44.0 || pts24[1].Fan1RPM == nil || *pts24[1].Fan1RPM != 1650 {
+	if pts24[1].CPUPct != 15.8 || pts24[1].CPUTempC == nil || *pts24[1].CPUTempC != 44.0 || pts24[1].Fan1RPM == nil || *pts24[1].Fan1RPM != 1650 ||
+		pts24[1].NetRxBps == nil || *pts24[1].NetRxBps != 12500000 ||
+		pts24[1].DiskReadBps == nil || *pts24[1].DiskReadBps != 28600000 ||
+		pts24[1].DiskIOPS == nil || *pts24[1].DiskIOPS != 412 {
 		t.Fatalf("unexpected replaced point: %+v", pts24[1])
 	}
 
@@ -175,6 +186,87 @@ func TestMetricsParsersAndSensors(t *testing.T) {
 	}
 	if h := parseMetricsHoursParam("6"); h != 6 {
 		t.Fatalf("hours = %d, want 6", h)
+	}
+}
+
+func TestMetricsHistoryLegacyMigrationAndIOSampling(t *testing.T) {
+	db, err := fsstore.Open(filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Create old schema without net/disk columns and insert one legacy row.
+	if _, err := db.SQL.Exec(`
+CREATE TABLE system_metrics_history (
+  ts INTEGER PRIMARY KEY,
+  cpu_pct REAL NOT NULL,
+  mem_pct REAL NOT NULL,
+  load1 REAL NOT NULL DEFAULT 0,
+  cpu_temp_c REAL,
+  disk_temp_c REAL,
+  fan1_rpm INTEGER,
+  fan2_rpm INTEGER
+);`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1735300000, 0)
+	if _, err := db.SQL.Exec(`INSERT INTO system_metrics_history (ts, cpu_pct, mem_pct, load1) VALUES (?, 11.5, 55.0, 0.35)`, now.Unix()-120); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := initMetricsHistorySchema(db.SQL); err != nil {
+		t.Fatal(err)
+	}
+	// Second run must stay idempotent.
+	if err := initMetricsHistorySchema(db.SQL); err != nil {
+		t.Fatal(err)
+	}
+
+	pts, err := queryMetricsHistory(context.Background(), db.SQL, 1, now)
+	if err != nil || len(pts) != 1 {
+		t.Fatalf("legacy query failed: len=%d err=%v", len(pts), err)
+	}
+	if pts[0].CPUPct != 11.5 || pts[0].NetRxBps != nil || pts[0].DiskWriteBps != nil {
+		t.Fatalf("unexpected legacy row after migration: %+v", pts[0])
+	}
+
+	net1 := `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 999999 10 0 0 0 0 0 0 999999 10 0 0 0 0 0 0
+vethab: 500000 10 0 0 0 0 0 0 500000 10 0 0 0 0 0 0
+docker0: 500000 10 0 0 0 0 0 0 500000 10 0 0 0 0 0 0
+shim-eno1: 100000 1 0 0 0 0 0 0 100000 1 0 0 0 0 0 0
+  eno1: 1000 10 0 0 0 0 0 0 500 5 0 0 0 0 0 0
+`
+	net2 := strings.Replace(net1, "eno1: 1000 10 0 0 0 0 0 0 500 5", "eno1: 11000 20 0 0 0 0 0 0 3000 10", 1)
+	disk1 := ` 259 0 nvme0n1 100 0 2000 10 50 0 1000 5 0 10 15
+ 259 1 nvme0n1p1 999 0 9999 10 999 0 9999 5 0 10 15
+   7 0 loop0 888 0 8888 1 0 0 0 0 0 1 1
+`
+	disk2 := ` 259 0 nvme0n1 160 0 6000 10 90 0 3000 5 0 10 15
+ 259 1 nvme0n1p1 1999 0 19999 10 1999 0 19999 5 0 10 15
+   7 0 loop0 999 0 9999 1 0 0 0 0 0 1 1
+`
+	isWhole := func(name string) bool { return name == "nvme0n1" }
+
+	var ioState ioSampleState
+	rx, tx, dr, dw, iops := ioState.sample(now, net1, disk1, isWhole)
+	if rx != nil || tx != nil || dr != nil || dw != nil || iops != nil {
+		t.Fatalf("expected nil on initial baseline sample, got %v %v %v %v %v", rx, tx, dr, dw, iops)
+	}
+	rx, tx, dr, dw, iops = ioState.sample(now.Add(10*time.Second), net2, disk2, isWhole)
+	if rx == nil || *rx != 1000 || tx == nil || *tx != 250 {
+		t.Fatalf("unexpected net bps: rx=%v tx=%v", rx, tx)
+	}
+	// (6000-2000)*512/10 = 204800, (3000-1000)*512/10 = 102400, (160-100+90-50)/10 = 10
+	if dr == nil || *dr != 204800 || dw == nil || *dw != 102400 || iops == nil || *iops != 10 {
+		t.Fatalf("unexpected disk bps/iops: r=%v w=%v iops=%v", dr, dw, iops)
+	}
+	// Counter reset (curr < prev) yields nil instead of negative/wrapped spike.
+	rx, tx, dr, dw, iops = ioState.sample(now.Add(20*time.Second), net1, disk1, isWhole)
+	if rx != nil || tx != nil || dr != nil || dw != nil || iops != nil {
+		t.Fatalf("expected nil on counter reset, got %v %v %v %v %v", rx, tx, dr, dw, iops)
 	}
 }
 

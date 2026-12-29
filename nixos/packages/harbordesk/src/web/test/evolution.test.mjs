@@ -1279,6 +1279,138 @@ test('MetricsHistoryPanel fetches 24h metrics, switches to 6h, renders SVG paths
     assert.ok(text.includes('暂无温度传感器数据'));
     assert.ok(text.includes('暂无风扇转速数据'));
     assert.equal(document.querySelectorAll('svg[role="img"]').length, 1);
+
+    // Switch hero chart to Load1
+    const loadBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '系统负载 Load1',
+    );
+    assert.ok(loadBtn);
+    await act(async () => {
+      loadBtn.click();
+      await flush();
+    });
+    assert.ok((document.body.textContent ?? '').includes('系统负载 (Load 1m)'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('ResourceView removes duplicate history tab and renders persisted network/disk history charts', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('/api/harbordesk/metrics/history?')) {
+        return new Response(
+          JSON.stringify({
+            hours: 24,
+            intervalSec: 60,
+            points: [
+              {
+                at: 1735286400,
+                cpuPct: 18.5,
+                memPct: 55.2,
+                load1: 0.48,
+                cpuTempC: 44,
+                diskTempC: 35,
+                fan1Rpm: 1180,
+                fan2Rpm: 940,
+                netRxBps: 1024 * 1024,
+                netTxBps: 256 * 1024,
+                diskReadBps: 8 * 1024 * 1024,
+                diskWriteBps: 2 * 1024 * 1024,
+                diskIops: 220,
+              },
+              {
+                at: 1735286460,
+                cpuPct: 24.0,
+                memPct: 56.8,
+                load1: 0.62,
+                cpuTempC: 47,
+                diskTempC: 36,
+                fan1Rpm: 1240,
+                fan2Rpm: 980,
+                netRxBps: 3 * 1024 * 1024,
+                netTxBps: 512 * 1024,
+                diskReadBps: 12 * 1024 * 1024,
+                diskWriteBps: 4 * 1024 * 1024,
+                diskIops: 310,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/host/nas/resources') {
+        return new Response(
+          JSON.stringify({
+            processes: [{ Name: 'harbordesk', PID: 101, Memory: 180 * 1024 * 1024, CPU: 2.4, Owned: false, Start: '1' }],
+            rates: {
+              'net:eno1': { Name: 'eno1', RX: 3 * 1024 * 1024, TX: 512 * 1024, Read: 0, Write: 0, IOPS: 0, Latency: 0 },
+              'net:vethabc': { Name: 'vethabc', RX: 99 * 1024 * 1024, TX: 99 * 1024 * 1024, Read: 0, Write: 0, IOPS: 0, Latency: 0 },
+              'io:nvme0n1': { Name: 'nvme0n1', RX: 0, TX: 0, Read: 12 * 1024 * 1024, Write: 4 * 1024 * 1024, IOPS: 310, Latency: 0.4 },
+            },
+            total: {
+              'net:eno1': { Name: 'eno1', RX: 1024 * 1024 * 1024, TX: 512 * 1024 * 1024, Read: 0, Write: 0, IOPS: 0, Latency: 0 },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u === '/api/host/nas/containers') {
+        return new Response(
+          JSON.stringify([
+            { Name: 'immich_server', CPUPerc: '9.4%', MemUsage: '2.1 GiB / 16 GiB', MemPerc: '13.1%', NetIO: '1M / 2M', BlockIO: '3M / 4M' },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const { ResourceView } = await loadModule('../src/components/NasPanels.tsx');
+    await act(async () => {
+      root.render(React.createElement(ResourceView));
+      await flush();
+      await flush();
+      await flush();
+    });
+
+    const navLabels = Array.from(document.querySelectorAll('nav button')).map((b) => b.textContent ?? '');
+    assert.equal(navLabels.length, 5);
+    assert.ok(!navLabels.some((t) => t.includes('温度与历史')));
+    assert.ok((document.body.textContent ?? '').includes('高占用容器 Top 3'));
+    assert.ok((document.body.textContent ?? '').includes('immich_server'));
+    assert.equal(document.querySelectorAll('svg[role="img"]').length, 3);
+
+    // Network tab shows persisted curve
+    const netBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('网络流量'));
+    await act(async () => {
+      netBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok((document.body.textContent ?? '').includes('物理网卡吞吐历史'));
+    assert.equal(document.querySelectorAll('svg[role="img"]').length, 1);
+
+    // Disk IO tab shows persisted curve and IOPS toggle
+    const ioBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('磁盘性能'));
+    await act(async () => {
+      ioBtn.click();
+      await flush();
+      await flush();
+    });
+    assert.ok((document.body.textContent ?? '').includes('物理磁盘读写历史'));
+    assert.equal(document.querySelectorAll('svg[role="img"]').length, 1);
+    const iopsBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'IOPS');
+    await act(async () => {
+      iopsBtn.click();
+      await flush();
+    });
+    assert.ok((document.body.textContent ?? '').includes('物理磁盘 IOPS 历史'));
   } finally {
     await act(async () => root.unmount());
     env.restore();

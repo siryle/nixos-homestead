@@ -1,7 +1,7 @@
-import { useMemo, useState, type MouseEvent } from 'react';
-import { useEffect } from 'react';
-import { Activity, Fan, RefreshCw, Thermometer } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Activity, Fan, Gauge, HardDrive, Network, RefreshCw, Thermometer } from 'lucide-react';
 import { request } from '../api';
+import { formatBytes } from '../lib/format';
 import { buttonClass } from './ManagementUI';
 
 export interface MetricsHistoryPoint {
@@ -13,6 +13,11 @@ export interface MetricsHistoryPoint {
   diskTempC?: number | null;
   fan1Rpm?: number | null;
   fan2Rpm?: number | null;
+  netRxBps?: number | null;
+  netTxBps?: number | null;
+  diskReadBps?: number | null;
+  diskWriteBps?: number | null;
+  diskIops?: number | null;
 }
 
 export interface MetricsHistoryResponse {
@@ -21,9 +26,17 @@ export interface MetricsHistoryResponse {
   points: MetricsHistoryPoint[];
 }
 
-type RangeHours = 1 | 6 | 24 | 168 | 720;
+export type RangeHours = 1 | 6 | 24 | 168 | 720;
 
-interface SeriesDef {
+export const METRICS_RANGE_OPTIONS: ReadonlyArray<readonly [RangeHours, string, string]> = [
+  [1, '1 小时', '1h'],
+  [6, '6 小时', '6h'],
+  [24, '24 小时', '24h'],
+  [168, '7 天', '7d'],
+  [720, '30 天', '30d'],
+];
+
+export interface SeriesDef {
   key: string;
   label: string;
   color: string;
@@ -32,14 +45,8 @@ interface SeriesDef {
   format: (v: number) => string;
 }
 
-const CHART_W = 360;
-const CHART_H = 128;
-const PAD_LEFT = 36;
-const PAD_RIGHT = 10;
-const PAD_TOP = 10;
-const PAD_BOTTOM = 20;
-const PLOT_W = CHART_W - PAD_LEFT - PAD_RIGHT;
-const PLOT_H = CHART_H - PAD_TOP - PAD_BOTTOM;
+const PAD_TOP = 12;
+const PAD_BOTTOM = 22;
 
 function toFiniteOrNull(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -58,31 +65,90 @@ function formatShortTime(unixSec: number, hours: RangeHours): string {
   return `${hh}:${mm}`;
 }
 
-function formatAxisTime(unixSec: number): string {
+function formatAxisTime(unixSec: number, hours: RangeHours): string {
   const d = new Date(unixSec * (unixSec > 1e12 ? 1 : 1000));
   if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (hours >= 168) {
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:00`;
+  }
+  if (hours >= 24) {
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:${mm}`;
+  }
+  return `${hh}:${mm}`;
 }
 
-function latestValue(values: Array<number | null>): number | null {
+export function latestMetricValue(values: Array<number | null>): number | null {
   for (let i = values.length - 1; i >= 0; i -= 1) {
     if (values[i] != null) return values[i];
   }
   return null;
 }
 
-function buildPaths(
+function computeSeriesStats(values: Array<number | null>): { min: number; max: number; avg: number } | null {
+  let min = Infinity;
+  let max = -Infinity;
+  let sum = 0;
+  let count = 0;
+  for (const v of values) {
+    if (v != null && Number.isFinite(v)) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      count += 1;
+    }
+  }
+  if (count === 0) return null;
+  return { min, max, avg: sum / count };
+}
+
+function countValidPoints(series: SeriesDef[]): number {
+  let maxValid = 0;
+  for (const s of series) {
+    let count = 0;
+    for (const v of s.values) {
+      if (v != null && Number.isFinite(v)) count += 1;
+    }
+    if (count > maxValid) maxValid = count;
+  }
+  return maxValid;
+}
+
+function smoothSegmentPath(run: Array<{ x: number; y: number }>): string {
+  if (run.length < 2) return '';
+  if (run.length === 2) {
+    return `M${run[0].x.toFixed(1)},${run[0].y.toFixed(1)} L${run[1].x.toFixed(1)},${run[1].y.toFixed(1)}`;
+  }
+  let d = `M${run[0].x.toFixed(1)},${run[0].y.toFixed(1)}`;
+  for (let i = 0; i < run.length - 1; i += 1) {
+    const p0 = run[Math.max(0, i - 1)];
+    const p1 = run[i];
+    const p2 = run[i + 1];
+    const p3 = run[Math.min(run.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function buildEdgePaths(
   values: Array<number | null>,
   minY: number,
   maxY: number,
+  width: number,
+  plotH: number,
 ): { lineSegments: string[]; areaSegments: string[]; coords: Array<{ x: number; y: number } | null> } {
   const n = values.length;
-  const spanY = Math.max(maxY - minY, 1);
+  const spanY = Math.max(maxY - minY, 0.001);
   const coords: Array<{ x: number; y: number } | null> = values.map((v, i) => {
     if (v == null) return null;
-    const x = n <= 1 ? PAD_LEFT + PLOT_W / 2 : PAD_LEFT + (i / (n - 1)) * PLOT_W;
+    const x = n <= 1 ? width / 2 : (i / (n - 1)) * width;
     const ratio = (v - minY) / spanY;
-    const y = PAD_TOP + (1 - Math.max(0, Math.min(1, ratio))) * PLOT_H;
+    const y = PAD_TOP + (1 - Math.max(0, Math.min(1, ratio))) * plotH;
     return { x, y };
   });
 
@@ -91,15 +157,13 @@ function buildPaths(
   let run: Array<{ x: number; y: number }> = [];
 
   const flushRun = () => {
-    if (run.length === 0) return;
     if (run.length >= 2) {
-      const lineD = run
-        .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(' ');
+      const lineD = smoothSegmentPath(run);
       lineSegments.push(lineD);
-      const baseY = PAD_TOP + PLOT_H;
-      const areaD = `${lineD} L${run[run.length - 1].x.toFixed(1)},${baseY.toFixed(1)} L${run[0].x.toFixed(1)},${baseY.toFixed(1)} Z`;
-      areaSegments.push(areaD);
+      const baseY = PAD_TOP + plotH;
+      areaSegments.push(
+        `${lineD} L${run[run.length - 1].x.toFixed(1)},${baseY.toFixed(1)} L${run[0].x.toFixed(1)},${baseY.toFixed(1)} Z`,
+      );
     }
     run = [];
   };
@@ -133,8 +197,13 @@ function computeDynamicBounds(
   }
   const minSpan = opts.minSpan ?? 10;
   if (opts.floorZero) {
-    const top = Math.max(max * 1.15, minSpan);
-    return [0, Math.ceil(top / 100) * 100 || Math.ceil(top)];
+    const top = Math.max(max * 1.18, minSpan);
+    if (minSpan >= 100) {
+      const step = minSpan >= 500 ? 100 : 10;
+      return [0, Math.ceil(top / step) * step];
+    }
+    if (top <= 2) return [0, Math.max(1, Math.ceil(top * 2) / 2)];
+    return [0, Math.ceil(top)];
   }
   const pad = Math.max((max - min) * 0.2, 2);
   let lo = Math.floor(min - pad);
@@ -148,237 +217,427 @@ function computeDynamicBounds(
   return [lo, hi];
 }
 
-interface ChartCardProps {
-  title: string;
-  icon: typeof Activity;
-  points: MetricsHistoryPoint[];
-  hours: RangeHours;
-  series: SeriesDef[];
-  fixedRange?: [number, number];
-  floorZero?: boolean;
-  minSpan?: number;
-  emptySensorMessage?: string;
-  tickUnit: string;
-  hoverIndex: number | null;
-  onHoverIndex: (idx: number | null) => void;
+function useMeasuredWidth(defaultWidth: number): [React.RefObject<HTMLDivElement | null>, number] {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(defaultWidth);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = (next: number) => {
+      const rounded = Math.max(240, Math.round(next));
+      setWidth((prev) => (Math.abs(prev - rounded) >= 2 ? rounded : prev));
+    };
+    if (el.clientWidth > 0) update(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) update(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  return [ref, width];
 }
 
-function MetricChartCard({
-  title,
-  icon: Icon,
-  points,
-  hours,
-  series,
-  fixedRange,
-  floorZero,
-  minSpan,
-  emptySensorMessage,
-  tickUnit,
-  hoverIndex,
-  onHoverIndex,
-}: ChartCardProps) {
-  const hasAnyValue = series.some((s) => s.values.some((v) => v != null));
-  const [minY, maxY] = computeDynamicBounds(series, {
-    fixed: fixedRange,
-    floorZero,
-    minSpan,
-  });
-  const midY = (minY + maxY) / 2;
-
-  const built = useMemo(
-    () => series.map((s) => ({ ...s, ...buildPaths(s.values, minY, maxY) })),
-    [series, minY, maxY],
-  );
-
-  const activeIdx =
-    hoverIndex != null && hoverIndex >= 0 && hoverIndex < points.length
-      ? hoverIndex
-      : null;
-
-  const activeX =
-    activeIdx != null && points.length > 1
-      ? PAD_LEFT + (activeIdx / (points.length - 1)) * PLOT_W
-      : null;
-
-  function handleMouseMove(e: MouseEvent<SVGSVGElement>) {
-    if (points.length < 2) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return;
-    const svgX = ((e.clientX - rect.left) / rect.width) * CHART_W;
-    const ratio = Math.max(0, Math.min(1, (svgX - PAD_LEFT) / PLOT_W));
-    const idx = Math.round(ratio * (points.length - 1));
-    onHoverIndex(idx);
+export function MiniSparkline({
+  values,
+  color,
+  width = 52,
+  height = 20,
+}: {
+  values: Array<number | null>;
+  color: string;
+  width?: number;
+  height?: number;
+}) {
+  const clean = values.filter((v): v is number => v != null && Number.isFinite(v)).slice(-20);
+  if (clean.length < 2) {
+    return <span className="inline-block" style={{ width, height }} aria-hidden="true" />;
   }
-
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const span = Math.max(max - min, 1);
+  const pts = clean
+    .map((v, i) => {
+      const x = (i / (clean.length - 1)) * (width - 2) + 1;
+      const y = height - 2 - ((v - min) / span) * (height - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
   return (
-    <div className="rounded-[14px] hd-card p-4 flex flex-col gap-2.5 min-w-0">
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--fg)] truncate">
-          <Icon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-          <span className="truncate">{title}</span>
-        </span>
-        <span className="text-[11px] font-mono-num tabular-nums text-[var(--fg-3)] shrink-0">
-          {activeIdx != null ? formatShortTime(points[activeIdx].at, hours) : '最新'}
-        </span>
-      </div>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="shrink-0" aria-hidden="true">
+      <polyline
+        points={pts}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
-      {/* Series summary / live hover readout */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] min-h-[18px]">
-        {series.map((s) => {
-          const val = activeIdx != null ? s.values[activeIdx] : latestValue(s.values);
+export function MetricsRangeSelector({
+  hours,
+  onChange,
+  loading,
+  onRefresh,
+  compact = false,
+}: {
+  hours: RangeHours;
+  onChange: (h: RangeHours) => void;
+  loading?: boolean;
+  onRefresh?: () => void;
+  compact?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 shrink-0">
+      <div
+        role="group"
+        aria-label="时间范围"
+        className="inline-flex flex-wrap p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] items-center"
+      >
+        {METRICS_RANGE_OPTIONS.map(([h, fullLabel, shortLabel]) => {
+          const active = hours === h;
           return (
-            <span key={s.key} className="inline-flex items-center gap-1.5 min-w-0">
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: s.color }}
-              />
-              <span className="text-[var(--fg-2)]">{s.label}</span>
-              <span className="font-mono-num tabular-nums font-semibold text-[var(--fg)]">
-                {val != null ? `${s.format(val)}${s.unit}` : '—'}
-              </span>
-            </span>
+            <button
+              key={h}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(h)}
+              className={`h-7 px-2.5 rounded-[7px] text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
+                  : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+              }`}
+            >
+              {compact ? shortLabel : fullLabel}
+            </button>
           );
         })}
       </div>
-
-      {points.length < 2 ? (
-        <div className="h-[128px] rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center">
-          采样中，每分钟记录 1 个数据点…
-        </div>
-      ) : !hasAnyValue ? (
-        <div className="h-[128px] rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center">
-          {emptySensorMessage ?? '暂无传感器数据'}
-        </div>
-      ) : (
-        <svg
-          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-          className="w-full h-[128px] block select-none"
-          role="img"
-          aria-label={title}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => onHoverIndex(null)}
+      {onRefresh && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={onRefresh}
+          className={`inline-flex items-center gap-1.5 h-8 px-3 ${buttonClass}`}
         >
-          {/* Horizontal gridlines + Y labels */}
-          {[
-            { y: PAD_TOP, val: maxY },
-            { y: PAD_TOP + PLOT_H / 2, val: midY },
-            { y: PAD_TOP + PLOT_H, val: minY },
-          ].map((tick, idx) => (
-            <g key={idx}>
-              <line
-                x1={PAD_LEFT}
-                y1={tick.y}
-                x2={CHART_W - PAD_RIGHT}
-                y2={tick.y}
-                stroke="var(--border)"
-                strokeWidth="1"
-                strokeDasharray={idx === 2 ? undefined : '3 3'}
-              />
-              <text
-                x={PAD_LEFT - 5}
-                y={tick.y + 3}
-                textAnchor="end"
-                fontSize="9"
-                fill="var(--fg-3)"
-                style={{ fontVariantNumeric: 'tabular-nums' }}
-              >
-                {Math.round(tick.val)}
-                {tickUnit}
-              </text>
-            </g>
-          ))}
-
-          {/* X axis start / middle / end labels */}
-          <text x={PAD_LEFT} y={CHART_H - 4} fontSize="9" fill="var(--fg-3)">
-            {formatAxisTime(points[0].at)}
-          </text>
-          <text
-            x={PAD_LEFT + PLOT_W / 2}
-            y={CHART_H - 4}
-            textAnchor="middle"
-            fontSize="9"
-            fill="var(--fg-3)"
-          >
-            {formatAxisTime(points[Math.floor((points.length - 1) / 2)].at)}
-          </text>
-          <text
-            x={CHART_W - PAD_RIGHT}
-            y={CHART_H - 4}
-            textAnchor="end"
-            fontSize="9"
-            fill="var(--fg-3)"
-          >
-            {formatAxisTime(points[points.length - 1].at)}
-          </text>
-
-          {/* Series area + line paths */}
-          {built.map((s) => (
-            <g key={s.key}>
-              {s.areaSegments.map((d, i) => (
-                <path key={`a-${i}`} d={d} fill={s.color} fillOpacity="0.12" />
-              ))}
-              {s.lineSegments.map((d, i) => (
-                <path
-                  key={`l-${i}`}
-                  d={d}
-                  fill="none"
-                  stroke={s.color}
-                  strokeWidth="1.75"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              ))}
-            </g>
-          ))}
-
-          {/* Hover crosshair & dots */}
-          {activeX != null && activeIdx != null && (
-            <g>
-              <line
-                x1={activeX}
-                y1={PAD_TOP}
-                x2={activeX}
-                y2={PAD_TOP + PLOT_H}
-                stroke="var(--fg-3)"
-                strokeWidth="1"
-                strokeDasharray="2 2"
-              />
-              {built.map((s) => {
-                const pt = s.coords[activeIdx];
-                if (!pt) return null;
-                return (
-                  <circle
-                    key={`d-${s.key}`}
-                    cx={pt.x}
-                    cy={pt.y}
-                    r="3"
-                    fill={s.color}
-                    stroke="var(--surface-solid)"
-                    strokeWidth="1.5"
-                  />
-                );
-              })}
-            </g>
-          )}
-        </svg>
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          刷新
+        </button>
       )}
     </div>
   );
 }
 
-export function MetricsHistoryPanel() {
-  const [hours, setHours] = useState<RangeHours>(24);
+export interface EdgeChartCardProps {
+  title: string;
+  icon: typeof Activity;
+  points: MetricsHistoryPoint[];
+  hours: RangeHours;
+  series: SeriesDef[];
+  height?: number;
+  defaultWidth?: number;
+  xTickCount?: number;
+  yTickCount?: number;
+  fixedRange?: [number, number];
+  floorZero?: boolean;
+  minSpan?: number;
+  emptySensorMessage?: string;
+  tickUnit: string;
+  formatTick?: (v: number) => string;
+  summaryText?: string;
+  headerControls?: React.ReactNode;
+  hoverIndex: number | null;
+  onHoverIndex: (idx: number | null) => void;
+  showHoverHint?: boolean;
+}
+
+export function EdgeChartCard({
+  title,
+  icon: Icon,
+  points,
+  hours,
+  series,
+  height = 164,
+  defaultWidth = 420,
+  xTickCount = 3,
+  yTickCount = 4,
+  fixedRange,
+  floorZero,
+  minSpan,
+  emptySensorMessage,
+  tickUnit,
+  formatTick,
+  summaryText,
+  headerControls,
+  hoverIndex,
+  onHoverIndex,
+  showHoverHint = false,
+}: EdgeChartCardProps) {
+  const uid = useId().replace(/:/g, '');
+  const [wrapRef, width] = useMeasuredWidth(defaultWidth);
+  const plotH = Math.max(80, height - PAD_TOP - PAD_BOTTOM);
+  const validCount = countValidPoints(series);
+  const [minY, maxY] = computeDynamicBounds(series, {
+    fixed: fixedRange,
+    floorZero,
+    minSpan,
+  });
+
+  const built = useMemo(
+    () => series.map((s) => ({ ...s, ...buildEdgePaths(s.values, minY, maxY, width, plotH) })),
+    [series, minY, maxY, width, plotH],
+  );
+
+  const ticks = useMemo(() => {
+    const count = Math.max(2, yTickCount);
+    const out: number[] = [];
+    for (let i = 0; i < count; i += 1) {
+      out.push(minY + ((maxY - minY) * i) / (count - 1));
+    }
+    return out;
+  }, [minY, maxY, yTickCount]);
+
+  const activeIdx =
+    hoverIndex != null && hoverIndex >= 0 && hoverIndex < points.length ? hoverIndex : null;
+
+  const activeX =
+    activeIdx != null && points.length > 1 ? (activeIdx / (points.length - 1)) * width : null;
+
+  const statsSummary = useMemo(() => {
+    if (summaryText) return summaryText;
+    const primary = series[0];
+    if (!primary) return '';
+    const st = computeSeriesStats(primary.values);
+    if (!st) return '';
+    return `${primary.label} 均值 ${primary.format(st.avg)}${primary.unit} · 峰值 ${primary.format(st.max)}${primary.unit} · 最低 ${primary.format(st.min)}${primary.unit}`;
+  }, [series, summaryText]);
+
+  function handleMouseMove(e: MouseEvent<SVGSVGElement>) {
+    if (points.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    onHoverIndex(Math.round(ratio * (points.length - 1)));
+  }
+
+  return (
+    <div className="rounded-[14px] hd-card overflow-hidden flex flex-col min-w-0">
+      <div className="px-4 pt-3.5 pb-2 flex flex-col gap-1.5 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--fg)] whitespace-nowrap">
+              <Icon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              <span>{title}</span>
+            </span>
+            {headerControls}
+          </div>
+          {statsSummary && (
+            <span className="text-[11px] font-mono-num tabular-nums text-[var(--fg-3)] whitespace-nowrap">
+              {statsSummary}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] min-h-[18px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {series.map((s) => {
+              const val = activeIdx != null ? s.values[activeIdx] : latestMetricValue(s.values);
+              return (
+                <span key={s.key} className="inline-flex items-center gap-1.5 min-w-0 whitespace-nowrap">
+                  <span
+                    className="w-2 h-2 rounded-[2px] shrink-0"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span className="text-[var(--fg-2)]">{s.label}</span>
+                  <span className="font-mono-num tabular-nums font-semibold text-[var(--fg)]">
+                    {val != null ? `${s.format(val)}${s.unit}` : '—'}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+          <span className="text-[11px] font-mono-num tabular-nums text-[var(--fg-3)] shrink-0">
+            {activeIdx != null
+              ? formatShortTime(points[activeIdx].at, hours)
+              : showHoverHint
+                ? '悬停曲线查看联动读数'
+                : '最新'}
+          </span>
+        </div>
+      </div>
+
+      <div ref={wrapRef} className="w-full min-w-0 leading-none">
+        {points.length < 2 ? (
+          <div
+            className="mx-3 mb-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
+            style={{ height: height - 12 }}
+          >
+            采样中，每分钟记录 1 个数据点…
+          </div>
+        ) : validCount < 2 ? (
+          <div
+            className="mx-3 mb-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
+            style={{ height: height - 12 }}
+          >
+            {emptySensorMessage ?? '正在采集历史数据，稍后自动显示趋势…'}
+          </div>
+        ) : (
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            style={{ height }}
+            className="w-full block select-none"
+            role="img"
+            aria-label={title}
+            onMouseMove={handleMouseMove}
+            onMouseLeave={() => onHoverIndex(null)}
+          >
+            <defs>
+              {built.map((s) => (
+                <linearGradient key={`g-${s.key}`} id={`hdg_${uid}_${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={s.color} stopOpacity="0.24" />
+                  <stop offset="100%" stopColor={s.color} stopOpacity="0.02" />
+                </linearGradient>
+              ))}
+            </defs>
+
+            {/* Full-bleed horizontal gridlines */}
+            {ticks.map((tv, idx) => {
+              const ratio = (tv - minY) / Math.max(maxY - minY, 0.001);
+              const y = PAD_TOP + (1 - ratio) * plotH;
+              return (
+                <line
+                  key={`gl-${idx}`}
+                  x1={0}
+                  y1={y}
+                  x2={width}
+                  y2={y}
+                  stroke="var(--border)"
+                  strokeWidth="1"
+                  strokeDasharray={idx === 0 ? undefined : '3 3'}
+                />
+              );
+            })}
+
+            {/* Edge-to-edge area fills and smooth curves */}
+            {built.map((s) => (
+              <g key={s.key}>
+                {s.areaSegments.map((d, i) => (
+                  <path key={`a-${i}`} d={d} fill={`url(#hdg_${uid}_${s.key})`} />
+                ))}
+                {s.lineSegments.map((d, i) => (
+                  <path
+                    key={`l-${i}`}
+                    d={d}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth="1.9"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                ))}
+              </g>
+            ))}
+
+            {/* Inline Y-axis tick labels with subtle background halo */}
+            {ticks.map((tv, idx) => {
+              if (idx === 0) return null;
+              const ratio = (tv - minY) / Math.max(maxY - minY, 0.001);
+              const y = PAD_TOP + (1 - ratio) * plotH;
+              const label = formatTick
+                ? formatTick(tv)
+                : `${Number.isInteger(tv) ? tv : Math.round(tv)}${tickUnit}`;
+              return (
+                <text
+                  key={`yt-${idx}`}
+                  x={6}
+                  y={Math.max(10, y - 3)}
+                  textAnchor="start"
+                  fontSize="9.5"
+                  fill="var(--fg-3)"
+                  stroke="var(--card-bg)"
+                  strokeWidth="3"
+                  paintOrder="stroke"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {label}
+                </text>
+              );
+            })}
+
+            {/* X-axis timestamps inset from edges */}
+            {Array.from({ length: Math.max(2, xTickCount) }).map((_, k, arr) => {
+              const idx = Math.round((k / (arr.length - 1)) * (points.length - 1));
+              const rawX = (idx / (points.length - 1)) * width;
+              const x = k === 0 ? 8 : k === arr.length - 1 ? width - 8 : rawX;
+              const anchor = k === 0 ? 'start' : k === arr.length - 1 ? 'end' : 'middle';
+              return (
+                <text
+                  key={`xt-${k}`}
+                  x={x}
+                  y={height - 6}
+                  textAnchor={anchor}
+                  fontSize="9.5"
+                  fill="var(--fg-3)"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {formatAxisTime(points[idx].at, hours)}
+                </text>
+              );
+            })}
+
+            {/* Hover crosshair & dots */}
+            {activeX != null && activeIdx != null && (
+              <g>
+                <line
+                  x1={activeX}
+                  y1={PAD_TOP}
+                  x2={activeX}
+                  y2={PAD_TOP + plotH}
+                  stroke="var(--fg-2)"
+                  strokeOpacity="0.45"
+                  strokeWidth="1"
+                  strokeDasharray="2 2"
+                />
+                {built.map((s) => {
+                  const pt = s.coords[activeIdx];
+                  if (!pt) return null;
+                  return (
+                    <circle
+                      key={`d-${s.key}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r="3.5"
+                      fill={s.color}
+                      stroke="var(--card-bg)"
+                      strokeWidth="1.6"
+                    />
+                  );
+                })}
+              </g>
+            )}
+          </svg>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function useMetricsHistory(hours: RangeHours) {
   const [points, setPoints] = useState<MetricsHistoryPoint[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
   const [refreshTick, setRefreshTick] = useState<number>(0);
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    setHoverIndex(null);
     void request<MetricsHistoryResponse>(
       `/api/harbordesk/metrics/history?hours=${hours}`,
       { signal: controller.signal },
@@ -397,6 +656,48 @@ export function MetricsHistoryPanel() {
     return () => controller.abort();
   }, [hours, refreshTick]);
 
+  return {
+    points,
+    loading,
+    error,
+    refresh: () => setRefreshTick((n) => n + 1),
+  };
+}
+
+export function MetricsHistoryPanel({
+  embedded = false,
+  hours: controlledHours,
+  onHoursChange,
+  points: controlledPoints,
+  loading: controlledLoading,
+  error: controlledError,
+  onRefresh,
+}: {
+  embedded?: boolean;
+  hours?: RangeHours;
+  onHoursChange?: (h: RangeHours) => void;
+  points?: MetricsHistoryPoint[];
+  loading?: boolean;
+  error?: string;
+  onRefresh?: () => void;
+} = {}) {
+  const [localHours, setLocalHours] = useState<RangeHours>(24);
+  const hours = controlledHours ?? localHours;
+  const setHours = onHoursChange ?? setLocalHours;
+  const managedExternally = controlledPoints !== undefined;
+  const internal = useMetricsHistory(managedExternally ? 24 : hours);
+  const points = managedExternally ? controlledPoints! : internal.points;
+  const loading = managedExternally ? Boolean(controlledLoading) : internal.loading;
+  const error = managedExternally ? (controlledError ?? '') : internal.error;
+  const refresh = onRefresh ?? internal.refresh;
+
+  const [heroMode, setHeroMode] = useState<'util' | 'load'>('util');
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setHoverIndex(null);
+  }, [hours, points.length]);
+
   const cpuMemSeries = useMemo<SeriesDef[]>(
     () => [
       {
@@ -414,6 +715,20 @@ export function MetricsHistoryPanel() {
         unit: '%',
         values: points.map((p) => toFiniteOrNull(p.memPct)),
         format: (v) => v.toFixed(1),
+      },
+    ],
+    [points],
+  );
+
+  const loadSeries = useMemo<SeriesDef[]>(
+    () => [
+      {
+        key: 'load1',
+        label: 'Load 1',
+        color: 'var(--warning)',
+        unit: '',
+        values: points.map((p) => toFiniteOrNull(p.load1)),
+        format: (v) => v.toFixed(2),
       },
     ],
     [points],
@@ -463,6 +778,117 @@ export function MetricsHistoryPanel() {
     [points],
   );
 
+  const heroControls = (
+    <div
+      role="group"
+      aria-label="主曲线指标"
+      className="inline-flex p-0.5 rounded-[7px] border border-[var(--border)] bg-[var(--surface-2)] items-center"
+    >
+      {(
+        [
+          ['util', '使用率'],
+          ['load', '系统负载 Load1'],
+        ] as const
+      ).map(([mode, label]) => {
+        const active = heroMode === mode;
+        return (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setHeroMode(mode)}
+            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              active
+                ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
+                : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const charts = (
+    <div className="space-y-3">
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)] flex items-center justify-between gap-2"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={refresh}
+            className="underline cursor-pointer font-medium shrink-0"
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      <EdgeChartCard
+        title={heroMode === 'util' ? 'CPU / 内存使用率 (%)' : '系统负载 (Load 1m)'}
+        icon={heroMode === 'util' ? Activity : Gauge}
+        points={points}
+        hours={hours}
+        series={heroMode === 'util' ? cpuMemSeries : loadSeries}
+        height={224}
+        defaultWidth={860}
+        xTickCount={5}
+        yTickCount={5}
+        fixedRange={heroMode === 'util' ? [0, 100] : undefined}
+        floorZero={heroMode === 'load'}
+        minSpan={heroMode === 'load' ? 1 : undefined}
+        tickUnit={heroMode === 'util' ? '%' : ''}
+        formatTick={heroMode === 'load' ? (v) => v.toFixed(1) : undefined}
+        headerControls={heroControls}
+        hoverIndex={hoverIndex}
+        onHoverIndex={setHoverIndex}
+        showHoverHint
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <EdgeChartCard
+          title="CPU / 硬盘温度 (°C)"
+          icon={Thermometer}
+          points={points}
+          hours={hours}
+          series={tempSeries}
+          height={164}
+          defaultWidth={424}
+          xTickCount={3}
+          yTickCount={4}
+          minSpan={10}
+          tickUnit="°"
+          emptySensorMessage="暂无温度传感器数据"
+          hoverIndex={hoverIndex}
+          onHoverIndex={setHoverIndex}
+        />
+        <EdgeChartCard
+          title="风扇转速 (RPM)"
+          icon={Fan}
+          points={points}
+          hours={hours}
+          series={fanSeries}
+          height={164}
+          defaultWidth={424}
+          xTickCount={3}
+          yTickCount={5}
+          floorZero
+          minSpan={500}
+          tickUnit=""
+          emptySensorMessage="暂无风扇转速数据"
+          hoverIndex={hoverIndex}
+          onHoverIndex={setHoverIndex}
+        />
+      </div>
+    </div>
+  );
+
+  if (embedded) return charts;
+
   return (
     <section className="rounded-[14px] hd-card p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -474,103 +900,173 @@ export function MetricsHistoryPanel() {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div
-            role="group"
-            aria-label="时间范围"
-            className="inline-flex flex-wrap p-0.5 rounded-[9px] border border-[var(--border)] bg-[var(--surface-2)] items-center"
-          >
-            {(
-              [
-                [1, '1 小时'],
-                [6, '6 小时'],
-                [24, '24 小时'],[168,'7 天'],[720,'30 天'],
-              ] as const
-            ).map(([h, label]) => {
-              const active = hours === h;
-              return (
-                <button
-                  key={h}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setHours(h)}
-                  className={`h-7 px-2.5 rounded-[7px] text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
-                      : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => setRefreshTick((n) => n + 1)}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 ${buttonClass}`}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            刷新
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <div
-          role="alert"
-          className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)] flex items-center justify-between gap-2"
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setRefreshTick((n) => n + 1)}
-            className="underline cursor-pointer font-medium shrink-0"
-          >
-            重试
-          </button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <MetricChartCard
-          title="CPU / 内存使用率 (%)"
-          icon={Activity}
-          points={points}
+        <MetricsRangeSelector
           hours={hours}
-          series={cpuMemSeries}
-          fixedRange={[0, 100]}
-          tickUnit="%"
-          hoverIndex={hoverIndex}
-          onHoverIndex={setHoverIndex}
-        />
-        <MetricChartCard
-          title="CPU / 硬盘温度 (°C)"
-          icon={Thermometer}
-          points={points}
-          hours={hours}
-          series={tempSeries}
-          minSpan={10}
-          tickUnit="°"
-          emptySensorMessage="暂无温度传感器数据"
-          hoverIndex={hoverIndex}
-          onHoverIndex={setHoverIndex}
-        />
-        <MetricChartCard
-          title="风扇转速 (RPM)"
-          icon={Fan}
-          points={points}
-          hours={hours}
-          series={fanSeries}
-          floorZero
-          minSpan={500}
-          tickUnit=""
-          emptySensorMessage="暂无风扇转速数据"
-          hoverIndex={hoverIndex}
-          onHoverIndex={setHoverIndex}
+          onChange={setHours}
+          loading={loading}
+          onRefresh={refresh}
         />
       </div>
+      {charts}
     </section>
+  );
+}
+
+function formatRateTick(bps: number): string {
+  if (bps <= 0) return '0';
+  return `${formatBytes(bps, { zero: '0 B' })}/s`;
+}
+
+export function NetworkHistoryChart({
+  points,
+  hours,
+}: {
+  points: MetricsHistoryPoint[];
+  hours: RangeHours;
+}) {
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const series = useMemo<SeriesDef[]>(
+    () => [
+      {
+        key: 'netRxBps',
+        label: '接收',
+        color: 'var(--accent)',
+        unit: '/s',
+        values: points.map((p) => toFiniteOrNull(p.netRxBps)),
+        format: (v) => formatBytes(v, { zero: '0 B' }),
+      },
+      {
+        key: 'netTxBps',
+        label: '发送',
+        color: 'var(--success)',
+        unit: '/s',
+        values: points.map((p) => toFiniteOrNull(p.netTxBps)),
+        format: (v) => formatBytes(v, { zero: '0 B' }),
+      },
+    ],
+    [points],
+  );
+  return (
+    <EdgeChartCard
+      title="物理网卡吞吐历史"
+      icon={Network}
+      points={points}
+      hours={hours}
+      series={series}
+      height={216}
+      defaultWidth={860}
+      xTickCount={5}
+      yTickCount={4}
+      floorZero
+      minSpan={1024}
+      tickUnit=""
+      formatTick={formatRateTick}
+      emptySensorMessage="已开启网络吞吐持久化采样，每分钟记录 1 个数据点…"
+      hoverIndex={hoverIndex}
+      onHoverIndex={setHoverIndex}
+      showHoverHint
+    />
+  );
+}
+
+export function DiskIOHistoryChart({
+  points,
+  hours,
+}: {
+  points: MetricsHistoryPoint[];
+  hours: RangeHours;
+}) {
+  const [mode, setMode] = useState<'throughput' | 'iops'>('throughput');
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
+  const throughputSeries = useMemo<SeriesDef[]>(
+    () => [
+      {
+        key: 'diskReadBps',
+        label: '读取',
+        color: 'var(--accent)',
+        unit: '/s',
+        values: points.map((p) => toFiniteOrNull(p.diskReadBps)),
+        format: (v) => formatBytes(v, { zero: '0 B' }),
+      },
+      {
+        key: 'diskWriteBps',
+        label: '写入',
+        color: 'var(--warning)',
+        unit: '/s',
+        values: points.map((p) => toFiniteOrNull(p.diskWriteBps)),
+        format: (v) => formatBytes(v, { zero: '0 B' }),
+      },
+    ],
+    [points],
+  );
+
+  const iopsSeries = useMemo<SeriesDef[]>(
+    () => [
+      {
+        key: 'diskIops',
+        label: '合计 IOPS',
+        color: 'var(--success)',
+        unit: '',
+        values: points.map((p) => toFiniteOrNull(p.diskIops)),
+        format: (v) => String(Math.round(v)),
+      },
+    ],
+    [points],
+  );
+
+  const controls = (
+    <div
+      role="group"
+      aria-label="磁盘指标"
+      className="inline-flex p-0.5 rounded-[7px] border border-[var(--border)] bg-[var(--surface-2)] items-center"
+    >
+      {(
+        [
+          ['throughput', '吞吐速率'],
+          ['iops', 'IOPS'],
+        ] as const
+      ).map(([m, label]) => {
+        const active = mode === m;
+        return (
+          <button
+            key={m}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setMode(m)}
+            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+              active
+                ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs'
+                : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <EdgeChartCard
+      title={mode === 'throughput' ? '物理磁盘读写历史' : '物理磁盘 IOPS 历史'}
+      icon={HardDrive}
+      points={points}
+      hours={hours}
+      series={mode === 'throughput' ? throughputSeries : iopsSeries}
+      height={216}
+      defaultWidth={860}
+      xTickCount={5}
+      yTickCount={4}
+      floorZero
+      minSpan={mode === 'throughput' ? 1024 : 10}
+      tickUnit=""
+      formatTick={mode === 'throughput' ? formatRateTick : (v) => String(Math.round(v))}
+      headerControls={controls}
+      emptySensorMessage="已开启磁盘读写持久化采样，每分钟记录 1 个数据点…"
+      hoverIndex={hoverIndex}
+      onHoverIndex={setHoverIndex}
+      showHoverHint
+    />
   );
 }

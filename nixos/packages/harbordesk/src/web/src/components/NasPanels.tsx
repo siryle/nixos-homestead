@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Activity, Cpu, Network, HardDrive, Boxes } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Activity, ArrowRight, Cpu, Network, HardDrive, Boxes } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
-import { MetricsHistoryPanel } from './MetricsHistoryPanel';
+import {
+  DiskIOHistoryChart,
+  MetricsHistoryPanel,
+  MetricsRangeSelector,
+  MiniSparkline,
+  NetworkHistoryChart,
+  latestMetricValue,
+  useMetricsHistory,
+  type RangeHours,
+} from './MetricsHistoryPanel';
 import { request } from '../api';
 import { startDiskSelfTest } from '../hostApi';
 import { formatBytes } from '../lib/format';
@@ -112,61 +121,319 @@ type Stat = {
   NetIO: string;
   BlockIO: string;
 };
-const nav = [
+const navBase = [
   { id: 'overview', label: '资源概览', icon: Activity },
   { id: 'process', label: '进程管理', icon: Cpu },
   { id: 'net', label: '网络流量', icon: Network },
   { id: 'io', label: '磁盘性能', icon: HardDrive },
   { id: 'containers', label: '容器资源', icon: Boxes },
-  { id: 'history', label: '温度与历史', icon: Activity },
-];
+] as const;
+
+const isVirtualNet = (name: string) =>
+  !name || name === 'lo' || /^(veth|docker|br-|shim-|cni|flannel|virbr)/.test(name);
+
+function parsePercent(raw: string): number {
+  const n = parseFloat(String(raw || '').replace('%', ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
 export function ResourceView() {
   const [tab, setTab] = useState('overview'),
+    [hours, setHours] = useState<RangeHours>(24),
     [term, stop] = useState<Proc>(),
     [query, filter] = useState(''),
     [byMem, sort] = useState(false);
-  const r = useReading<Snapshot>(['containers', 'history'].includes(tab) ? '' : 'resources', 3500);
-  const c = useReading<Stat[]>(tab === 'containers' ? 'containers' : '', 6000);
+
+  const r = useReading<Snapshot>(tab === 'containers' ? '' : 'resources', 3500);
+  const c = useReading<Stat[]>(
+    tab === 'containers' ? 'containers' : tab === 'overview' ? 'containers' : '',
+    tab === 'containers' ? 6000 : 12000,
+  );
+  const hist = useMetricsHistory(hours);
+
   const rates = Object.entries(r.data?.rates || {}),
     net = rates.filter(([k]) => k.startsWith('net:')),
     io = rates.filter(([k]) => k.startsWith('io:'));
+  const physicalNet = net.filter(([, v]) => !isVirtualNet(v.Name));
+  const netForTotal = physicalNet.length > 0 ? physicalNet : net;
+
+  const totalRxRate = netForTotal.reduce((n, [, v]) => n + v.RX, 0);
+  const totalTxRate = netForTotal.reduce((n, [, v]) => n + v.TX, 0);
+  const totalRxBytes = netForTotal.reduce((n, [k]) => n + (r.data?.total?.[k]?.RX ?? 0), 0);
+  const totalTxBytes = netForTotal.reduce((n, [k]) => n + (r.data?.total?.[k]?.TX ?? 0), 0);
+
+  const totalReadRate = io.reduce((n, [, v]) => n + v.Read, 0);
+  const totalWriteRate = io.reduce((n, [, v]) => n + v.Write, 0);
+  const totalIops = io.reduce((n, [, v]) => n + v.IOPS, 0);
+  const activeLatencyDisks = io.filter(([, v]) => v.IOPS > 0);
+  const avgLatency =
+    activeLatencyDisks.length > 0
+      ? activeLatencyDisks.reduce((n, [, v]) => n + v.Latency, 0) / activeLatencyDisks.length
+      : 0;
+
+  const cpuSeriesVals = useMemo(() => hist.points.map((p) => p.cpuPct), [hist.points]);
+  const memSeriesVals = useMemo(() => hist.points.map((p) => p.memPct), [hist.points]);
+  const latestCpu = latestMetricValue(cpuSeriesVals);
+  const latestMem = latestMetricValue(memSeriesVals);
+  const latestLoad = latestMetricValue(hist.points.map((p) => p.load1));
+  const latestCpuTemp = latestMetricValue(hist.points.map((p) => p.cpuTempC ?? null));
+  const cpuPeak = cpuSeriesVals.length > 0 ? Math.max(...cpuSeriesVals) : null;
+  const memPeak = memSeriesVals.length > 0 ? Math.max(...memSeriesVals) : null;
+
+  const containersList = useMemo(() => (Array.isArray(c.data) ? c.data : []), [c.data]);
+  const sortedContainers = useMemo(
+    () => [...containersList].sort((a, b) => parsePercent(b.CPUPerc) - parsePercent(a.CPUPerc)),
+    [containersList],
+  );
+  const totalContainerCpu = sortedContainers.reduce((acc, item) => acc + parsePercent(item.CPUPerc), 0);
+  const topContainerCpuMax = Math.max(1, parsePercent(sortedContainers[0]?.CPUPerc ?? '0'));
+
+  const navItems = navBase.map((item) => {
+    if (item.id === 'process' && r.data?.processes) {
+      return { ...item, count: r.data.processes.length };
+    }
+    if (item.id === 'net' && net.length > 0) {
+      return { ...item, count: net.length };
+    }
+    if (item.id === 'io' && io.length > 0) {
+      return { ...item, count: io.length };
+    }
+    if (item.id === 'containers' && containersList.length > 0) {
+      return { ...item, count: containersList.length };
+    }
+    return item;
+  });
+
+  const showHistoryControls = tab === 'overview' || tab === 'net' || tab === 'io';
+  const kpiTile =
+    'rounded-[12px] border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5 py-2.5 flex flex-col gap-1 min-w-0';
+
   return (
-    <WindowSidebarLayout items={nav} activeId={tab} onSelect={setTab} ariaLabel="资源监控">
+    <WindowSidebarLayout items={navItems} activeId={tab} onSelect={setTab} ariaLabel="资源监控">
       <header className="hd-topbar hd-page-header">
-        <h1 className="hd-page-title">{nav.find((n) => n.id === tab)?.label}</h1>
-        {tab === 'process' && (
-          <div className="flex gap-2">
-            <input
-              aria-label="搜索进程"
-              placeholder="进程名称或 PID"
-              className={fieldClass}
-              value={query}
-              onChange={(e) => filter(e.target.value)}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h1 className="hd-page-title">{navBase.find((n) => n.id === tab)?.label}</h1>
+          {tab !== 'containers' && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--success-soft)] text-[var(--success)] text-[10.5px] font-medium whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+              实时 3.5s
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {showHistoryControls && (
+            <MetricsRangeSelector
+              hours={hours}
+              onChange={setHours}
+              loading={hist.loading}
+              onRefresh={() => {
+                hist.refresh();
+                r.refresh();
+                if (tab === 'overview') c.refresh();
+              }}
+              compact
             />
-            <button className={buttonClass} onClick={() => sort(!byMem)}>
-              {byMem ? '内存 ↓' : 'CPU ↓'}
-            </button>
-          </div>
-        )}
+          )}
+          {tab === 'process' && (
+            <div className="flex gap-2">
+              <input
+                aria-label="搜索进程"
+                placeholder="进程名称或 PID"
+                className={fieldClass}
+                value={query}
+                onChange={(e) => filter(e.target.value)}
+              />
+              <button type="button" className={buttonClass} onClick={() => sort(!byMem)}>
+                {byMem ? '内存 ↓' : 'CPU ↓'}
+              </button>
+            </div>
+          )}
+        </div>
       </header>
-      <div className="flex-1 min-h-0 overflow-auto p-5 space-y-4">
-        {tab === 'containers' ? c.status : tab !== 'history' && r.status}
-        {tab === 'overview' && r.data && (
-          <div className="grid grid-cols-2 gap-3">
-            {[
-              ['网卡接收', net.reduce((n, [, v]) => n + v.RX, 0)],
-              ['网卡发送', net.reduce((n, [, v]) => n + v.TX, 0)],
-              ['磁盘读取', io.reduce((n, [, v]) => n + v.Read, 0)],
-              ['磁盘写入', io.reduce((n, [, v]) => n + v.Write, 0)],
-            ].map(([label, value]) => (
-              <div className={card} key={label}>
-                {label}
-                <div className="text-lg font-semibold">{bytes(Number(value))}/s</div>
+      <div className="flex-1 min-h-0 overflow-auto p-4 space-y-3">
+        {tab === 'containers' ? c.status : r.status}
+
+        {tab === 'overview' && (
+          <>
+            {/* Compact 4-up KPI strip */}
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
+              <div className={kpiTile}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-3)] whitespace-nowrap">
+                  <span>CPU 使用率</span>
+                  <span className="font-mono-num">
+                    {latestLoad != null ? `Load ${latestLoad.toFixed(2)}` : '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <span className="text-[19px] leading-tight font-semibold font-mono-num tabular-nums">
+                    {latestCpu != null ? `${latestCpu.toFixed(1)}%` : '—'}
+                  </span>
+                  <MiniSparkline values={cpuSeriesVals} color="var(--accent)" />
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] truncate">
+                  {latestCpuTemp != null ? `${Math.round(latestCpuTemp)}°C` : '温度 —'}
+                  {cpuPeak != null ? ` · 峰值 ${cpuPeak.toFixed(1)}%` : ''}
+                </div>
               </div>
-            ))}
-          </div>
+
+              <div className={kpiTile}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-3)] whitespace-nowrap">
+                  <span>内存占用</span>
+                  <span className="font-mono-num">
+                    {memPeak != null ? `峰值 ${memPeak.toFixed(1)}%` : '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <span className="text-[19px] leading-tight font-semibold font-mono-num tabular-nums">
+                    {latestMem != null ? `${latestMem.toFixed(1)}%` : '—'}
+                  </span>
+                  <MiniSparkline values={memSeriesVals} color="var(--success)" />
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] truncate">
+                  {hist.points.length > 0 ? `已记录 ${hist.points.length} 个采样点` : '等待采样…'}
+                </div>
+              </div>
+
+              <div className={kpiTile}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-3)] whitespace-nowrap">
+                  <span>网络吞吐</span>
+                  <span className="font-mono-num truncate">
+                    {netForTotal.length > 0 ? netForTotal.map(([, v]) => v.Name).slice(0, 2).join(', ') : '—'}
+                  </span>
+                </div>
+                <div className="text-xs font-semibold font-mono-num tabular-nums text-[var(--accent)] leading-snug">
+                  ↓ {bytes(totalRxRate)}/s
+                </div>
+                <div className="text-xs font-semibold font-mono-num tabular-nums text-[var(--success)] leading-snug">
+                  ↑ {bytes(totalTxRate)}/s
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] truncate">
+                  累计 ↓{bytes(totalRxBytes)} · ↑{bytes(totalTxBytes)}
+                </div>
+              </div>
+
+              <div className={kpiTile}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-3)] whitespace-nowrap">
+                  <span>磁盘 I/O</span>
+                  <span className="font-mono-num">{io.length} 块物理盘</span>
+                </div>
+                <div className="text-xs font-semibold font-mono-num tabular-nums text-[var(--accent)] leading-snug">
+                  R {bytes(totalReadRate)}/s
+                </div>
+                <div className="text-xs font-semibold font-mono-num tabular-nums text-[var(--warning)] leading-snug">
+                  W {bytes(totalWriteRate)}/s
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] truncate">
+                  {Math.round(totalIops)} IOPS · 延迟 {avgLatency.toFixed(1)} ms
+                </div>
+              </div>
+            </div>
+
+            {/* Full-bleed hero CPU/Mem↔Load + 2-up Temp & Fan charts */}
+            <MetricsHistoryPanel
+              embedded
+              hours={hours}
+              onHoursChange={setHours}
+              points={hist.points}
+              loading={hist.loading}
+              error={hist.error}
+              onRefresh={hist.refresh}
+            />
+
+            {/* Bottom compact hotspots eliminating dead space */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <section className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-2)]/65 px-4 py-3 space-y-2 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">高占用容器 Top 3</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('containers')}
+                    className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    全部 {containersList.length || ''}
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+                {sortedContainers.length === 0 ? (
+                  <p className="text-xs text-[var(--fg-3)] m-0 py-1">暂无运行中容器统计</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {sortedContainers.slice(0, 3).map((item, idx) => {
+                      const pct = parsePercent(item.CPUPerc);
+                      const barPct = Math.max(4, Math.min(100, (pct / topContainerCpuMax) * 100));
+                      const fillColor =
+                        idx === 0
+                          ? 'var(--accent)'
+                          : idx === 1
+                            ? 'var(--success)'
+                            : 'var(--warning)';
+                      return (
+                        <div
+                          key={item.Name}
+                          className="grid grid-cols-[minmax(0,1fr)_72px_108px] items-center gap-2 text-[11px]"
+                        >
+                          <span className="font-mono-num truncate text-[var(--fg)]">{item.Name}</span>
+                          <div className="h-1.5 rounded-full bg-[var(--border-strong)]/60 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${barPct}%`, backgroundColor: fillColor }}
+                            />
+                          </div>
+                          <span className="text-right font-mono-num tabular-nums text-[var(--fg-2)] truncate">
+                            {item.CPUPerc} · {String(item.MemUsage || '').split('/')[0]?.trim() || '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-2)]/65 px-4 py-3 space-y-2 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">活跃网卡与磁盘</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('io')}
+                    className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    性能详情
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+                {netForTotal.length === 0 && io.length === 0 ? (
+                  <p className="text-xs text-[var(--fg-3)] m-0 py-1">正在采集网卡与磁盘速率…</p>
+                ) : (
+                  <div className="space-y-1.5 text-[11px]">
+                    {netForTotal.slice(0, 2).map(([k, v]) => (
+                      <div key={k} className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="inline-flex items-baseline gap-1.5 min-w-0">
+                          <span className="font-mono-num font-semibold text-[var(--fg)]">{v.Name}</span>
+                          <span className="text-[10px] text-[var(--fg-3)]">网卡</span>
+                        </span>
+                        <span className="font-mono-num tabular-nums text-[var(--fg-2)] whitespace-nowrap">
+                          ↓ {bytes(v.RX)}/s · ↑ {bytes(v.TX)}/s
+                        </span>
+                      </div>
+                    ))}
+                    {io.slice(0, 3).map(([k, v]) => (
+                      <div key={k} className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="inline-flex items-baseline gap-1.5 min-w-0">
+                          <span className="font-mono-num font-semibold text-[var(--fg)]">{v.Name}</span>
+                          <span className="text-[10px] text-[var(--fg-3)]">磁盘</span>
+                        </span>
+                        <span className="font-mono-num tabular-nums text-[var(--fg-2)] whitespace-nowrap">
+                          {bytes(v.Read)} / {bytes(v.Write)} · {v.IOPS} IOPS
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
         )}
-        {(tab === 'overview' || tab === 'history') && <MetricsHistoryPanel />}
+
         {tab === 'process' && (
           <Grid
             heads={['进程', 'PID', 'CPU', '驻留内存', '操作']}
@@ -179,7 +446,7 @@ export function ResourceView() {
                 p.CPU + '%',
                 bytes(p.Memory),
                 p.Owned ? (
-                  <button className={buttonClass} onClick={() => stop(p)}>
+                  <button type="button" className={buttonClass} onClick={() => stop(p)}>
                     结束
                   </button>
                 ) : (
@@ -188,38 +455,127 @@ export function ResourceView() {
               ])}
           />
         )}
+
         {tab === 'net' && (
-          <Grid
-            heads={['接口', '接收 / 秒', '发送 / 秒', '累计接收', '累计发送']}
-            rows={net.map(([k, v]) => [
-              v.Name,
-              bytes(v.RX),
-              bytes(v.TX),
-              bytes(r.data?.total?.[k]?.RX ?? 0),
-              bytes(r.data?.total?.[k]?.TX ?? 0),
-            ])}
-          />
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">物理网卡接收速率</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums text-[var(--accent)]">
+                  {bytes(totalRxRate)}/s
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)]">
+                  累计 {bytes(totalRxBytes)}
+                </div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">物理网卡发送速率</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums text-[var(--success)]">
+                  {bytes(totalTxRate)}/s
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)]">
+                  累计 {bytes(totalTxBytes)}
+                </div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">网络接口数</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums">
+                  {physicalNet.length} / {net.length}
+                </div>
+                <div className="text-[10.5px] text-[var(--fg-3)]">物理接口 / 全部非回环接口</div>
+              </div>
+            </div>
+            <NetworkHistoryChart points={hist.points} hours={hours} />
+            <Grid
+              heads={['接口', '接收 / 秒', '发送 / 秒', '累计接收', '累计发送']}
+              rows={net.map(([k, v]) => [
+                v.Name,
+                bytes(v.RX),
+                bytes(v.TX),
+                bytes(r.data?.total?.[k]?.RX ?? 0),
+                bytes(r.data?.total?.[k]?.TX ?? 0),
+              ])}
+            />
+          </>
         )}
+
         {tab === 'io' && (
-          <Grid
-            heads={['磁盘', '读取 / 秒', '写入 / 秒', 'IOPS', '平均延迟']}
-            rows={io.map(([, v]) => [
-              v.Name,
-              bytes(v.Read),
-              bytes(v.Write),
-              v.IOPS,
-              v.Latency + ' ms',
-            ])}
-          />
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">总读取速率</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums text-[var(--accent)]">
+                  {bytes(totalReadRate)}/s
+                </div>
+                <div className="text-[10.5px] text-[var(--fg-3)]">{io.length} 块物理盘汇总</div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">总写入速率</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums text-[var(--warning)]">
+                  {bytes(totalWriteRate)}/s
+                </div>
+                <div className="text-[10.5px] text-[var(--fg-3)]">每分钟写入 SQLite 持久化</div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">合计 IOPS / 延迟</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums">
+                  {Math.round(totalIops)}
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)]">
+                  平均延迟 {avgLatency.toFixed(1)} ms
+                </div>
+              </div>
+            </div>
+            <DiskIOHistoryChart points={hist.points} hours={hours} />
+            <Grid
+              heads={['磁盘', '读取 / 秒', '写入 / 秒', 'IOPS', '平均延迟']}
+              rows={io.map(([, v]) => [
+                v.Name,
+                bytes(v.Read),
+                bytes(v.Write),
+                v.IOPS,
+                v.Latency + ' ms',
+              ])}
+            />
+          </>
         )}
+
         {tab === 'containers' && (
-          <Grid
-            heads={['容器', 'CPU', '内存', '网络收发', '磁盘读写']}
-            rows={[...(c.data || [])]
-              .sort((a, b) => parseFloat(b.CPUPerc) - parseFloat(a.CPUPerc))
-              .map((v) => [v.Name, v.CPUPerc, v.MemUsage, v.NetIO, v.BlockIO])}
-          />
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">运行中容器</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums">
+                  {containersList.length}
+                </div>
+                <div className="text-[10.5px] text-[var(--fg-3)]">每 6 秒刷新实时统计</div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">容器 CPU 合计</div>
+                <div className="text-[19px] font-semibold font-mono-num tabular-nums text-[var(--accent)]">
+                  {totalContainerCpu.toFixed(1)}%
+                </div>
+                <div className="text-[10.5px] text-[var(--fg-3)] truncate">
+                  {sortedContainers[0] ? `Top 1: ${sortedContainers[0].Name}` : '—'}
+                </div>
+              </div>
+              <div className={kpiTile}>
+                <div className="text-[11px] text-[var(--fg-3)]">Top 1 内存占用</div>
+                <div className="text-[15px] font-semibold font-mono-num tabular-nums truncate">
+                  {sortedContainers[0]?.MemPerc || '—'}
+                </div>
+                <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] truncate">
+                  {sortedContainers[0]?.MemUsage || '—'}
+                </div>
+              </div>
+            </div>
+            <Grid
+              heads={['容器', 'CPU', '内存', '网络收发', '磁盘读写']}
+              rows={sortedContainers.map((v) => [v.Name, v.CPUPerc, v.MemUsage, v.NetIO, v.BlockIO])}
+            />
+          </>
         )}
+
         {term && (
           <ActionDialog
             danger
