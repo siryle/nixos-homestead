@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  Globe,
   Lock,
   Network,
   RefreshCw,
@@ -36,29 +35,23 @@ import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { ManagementPortPanel } from './ManagementPortPanel';
-import { ProxySecurityPanel } from './ProxySecurityPanel';
-import { CaddyProxyConfigPanel } from './CaddyProxyConfigPanel';
-import { DDNSPanel } from './DDNSPanel';
 import { useMeasuredWidth } from './MetricsHistoryPanel';
 
 import {DockerNetwork} from './NasPanels';
-type NetTab = 'docker' | 'interfaces' | 'routes' | 'access' | 'ddns' | 'diag';
+type NetTab = 'docker' | 'interfaces' | 'routes' | 'access' | 'diag';
 
 function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   const [wrapRef, width] = useMeasuredWidth(640);
   if (points.length < 2) {
     return (
-      <div className="px-5 pb-4">
-        <div className="h-[136px] rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)]">
-          正在采样实时吞吐（每 3 秒更新）…
-        </div>
+      <div className="h-[132px] rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)]">
+        正在采样实时吞吐（每 3 秒更新）…
       </div>
     );
   }
-  const h = 148;
-  const padB = 22;
-  const padT = 14;
-  const plotH = h - padT - padB;
+  const padT = 2;
+  const plotH = 124;
+  const h = plotH + padT;
   const maxVal = Math.max(
     1024 * 1024,
     ...points.map((p) => Math.max(p.rxBytesPerSec, p.txBytesPerSec)),
@@ -67,13 +60,13 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   const yAt = (v: number) => padT + (1 - v / maxVal) * plotH;
   const rxLine = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.rxBytesPerSec).toFixed(1)}`).join(' ');
   const txLine = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.txBytesPerSec).toFixed(1)}`).join(' ');
-  const rxArea = `${rxLine} L${width},${h - padB} L0,${h - padB} Z`;
+  const rxArea = `${rxLine} L${width},${h} L0,${h} Z`;
   const last = points[points.length - 1];
   const midIdx = Math.floor((points.length - 1) / 2);
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="px-5 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-[3px] bg-[var(--accent)]" />
@@ -88,34 +81,41 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
           接口 {last.interface} · 峰值 {formatRate(maxVal)}
         </span>
       </div>
-      <div ref={wrapRef} className="w-full min-w-0 leading-none">
-        <svg viewBox={`0 0 ${width} ${h}`} style={{ height: h }} className="w-full block select-none" role="img" aria-label="实时吞吐趋势">
-          <defs>
-            <linearGradient id="hdNetRxFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          <line x1="0" y1={padT} x2={width} y2={padT} stroke="var(--border)" strokeDasharray="3 3" />
-          <line x1="0" y1={padT + plotH / 2} x2={width} y2={padT + plotH / 2} stroke="var(--border)" strokeDasharray="3 3" />
-          <line x1="0" y1={h - padB} x2={width} y2={h - padB} stroke="var(--border)" />
-          <path d={rxArea} fill="url(#hdNetRxFill)" />
-          <path d={rxLine} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-          <path d={txLine} fill="none" stroke="var(--success)" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" />
-          <text x="8" y={Math.max(10, padT - 3)} fontSize="9.5" fill="var(--fg-3)" stroke="var(--card-bg)" strokeWidth="3" paintOrder="stroke">
-            {formatRate(maxVal)}
-          </text>
-          <text x="8" y={padT + plotH / 2 - 3} fontSize="9.5" fill="var(--fg-3)" stroke="var(--card-bg)" strokeWidth="3" paintOrder="stroke">
-            {formatRate(maxVal / 2)}
-          </text>
-          <text x="8" y={h - 6} textAnchor="start" fontSize="9.5" fill="var(--fg-3)">{points[0].timestamp}</text>
-          {points.length > 4 && (
-            <text x={xAt(midIdx)} y={h - 6} textAnchor="middle" fontSize="9.5" fill="var(--fg-3)">
-              {points[midIdx].timestamp}
-            </text>
-          )}
-          <text x={width - 8} y={h - 6} textAnchor="end" fontSize="9.5" fill="var(--fg-3)">{last.timestamp}</text>
-        </svg>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5 items-stretch min-w-0">
+        <div
+          data-axis="y"
+          aria-hidden="true"
+          className="flex flex-col justify-between items-end text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap py-[1px]"
+        >
+          <span>{formatRate(maxVal)}</span>
+          <span>{formatRate(maxVal / 2)}</span>
+          <span>0</span>
+        </div>
+        <div ref={wrapRef} className="min-w-0 border-l border-b border-[var(--border)] bg-[var(--surface-2)]/18 leading-none overflow-hidden">
+          <svg viewBox={`0 0 ${width} ${h}`} style={{ height: h }} className="w-full block select-none" role="img" aria-label="实时吞吐趋势">
+            <defs>
+              <linearGradient id="hdNetRxFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1={padT} x2={width} y2={padT} stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1="0" y1={padT + plotH / 2} x2={width} y2={padT + plotH / 2} stroke="var(--border)" strokeDasharray="3 3" />
+            <path d={rxArea} fill="url(#hdNetRxFill)" />
+            <path d={rxLine} fill="none" stroke="var(--accent)" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" />
+            <path d={txLine} fill="none" stroke="var(--success)" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
+          </svg>
+        </div>
+        <div aria-hidden="true" />
+        <div
+          data-axis="x"
+          aria-hidden="true"
+          className="flex items-center justify-between text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap"
+        >
+          <span>{points[0].timestamp}</span>
+          {points.length > 4 && <span>{points[midIdx].timestamp}</span>}
+          <span>{last.timestamp}</span>
+        </div>
       </div>
     </div>
   );
@@ -124,7 +124,6 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
 export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   const windowVisible = useWindowVisible();
   const [tab, setTab] = useState<NetTab>('interfaces');
-  const [proxyRefreshKey, setProxyRefreshKey] = useState(0);
   const [overview, setOverview] = useState<HostNetOverview | null>(null);
   const [error, setError] = useState('');
   const [editIface, setEditIface] = useState<HostNetInterface | null>(null);
@@ -381,8 +380,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   const sidebarItems = [
     { id: 'interfaces' as const, label: '接口与流量', icon: Activity },
     { id: 'routes' as const, label: '路由与监听端口', icon: Router },
-    { id: 'access' as const, label: '访问与反代', icon: ShieldCheck },
-    { id: 'ddns' as const, label: 'DDNS 动态域名', icon: Globe },
+    { id: 'access' as const, label: '工作台访问', icon: ShieldCheck },
     {id:'docker' as const,label:'容器网络',icon:Router},
     { id: 'diag' as const, label: '连通性诊断', icon: Stethoscope },
   ];
@@ -400,24 +398,14 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             {sidebarItems.find((i) => i.id === tab)?.label ?? '网络管理'}
           </h1>
         </div>
-        {tab === 'access' || tab === 'ddns' ? (
+        {tab !== 'diag' && tab !== 'docker' && tab !== 'access' && (
           <button
             type="button"
-            onClick={() => setProxyRefreshKey((k) => k + 1)}
+            onClick={() => void load()}
             className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
           >
-            <RefreshCw className="w-3.5 h-3.5" /> {tab === 'ddns' ? '刷新状态' : '重新检测'}
+            <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
           </button>
-        ) : (
-          tab !== 'diag' && tab !== 'docker' && (
-            <button
-              type="button"
-              onClick={() => void load()}
-              className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
-            </button>
-          )
         )}
       </header>
 
@@ -469,8 +457,8 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
 
         {tab === 'interfaces' && (
           <>
-            <section className="rounded-[14px] hd-card overflow-hidden pt-4 flex flex-col gap-2">
-              <div className="px-5 flex flex-wrap items-center justify-between gap-2">
+            <section className="rounded-[14px] hd-card px-5 pt-4 pb-3.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold m-0">实时吞吐趋势</h2>
                 <span className="text-[11px] text-[var(--fg-3)] font-mono-num">3s / 次</span>
               </div>
@@ -706,17 +694,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
         {tab === 'access' && (
           <div className="space-y-4">
             <ManagementPortPanel standalone />
-            <CaddyProxyConfigPanel onToast={onToast} refreshKey={proxyRefreshKey} />
-            <ProxySecurityPanel
-              onToast={onToast}
-              refreshKey={proxyRefreshKey}
-              hideRefresh
-            />
           </div>
-        )}
-
-        {tab === 'ddns' && (
-          <DDNSPanel onToast={onToast} refreshKey={proxyRefreshKey} />
         )}
 
         {tab==='docker'&&<DockerNetwork/>}

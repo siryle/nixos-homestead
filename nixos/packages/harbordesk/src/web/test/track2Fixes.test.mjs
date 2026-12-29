@@ -707,7 +707,7 @@ test('App guards Alt+W & layout switch when dirty, ignores non-array SSE tasks, 
   }
 });
 
-test('InfraStatusCard degrades when sub-objects missing and routes HTTPS/DDNS to network', async () => {
+test('InfraStatusCard degrades when sub-objects missing and routes SnapRAID to disks', async () => {
   const env = setupDom();
   const { createRoot } = require('react-dom/client');
   const { InfraStatusCard } = await loadModule('../src/components/InfraStatusCard.tsx');
@@ -724,7 +724,6 @@ test('InfraStatusCard degrades when sub-objects missing and routes HTTPS/DDNS to
     globalThis.fetch = async () =>
       Response.json({
         snapraid: { installed: false },
-        https: { cookieSecure: true, trustedProxies: '', caddyInstalled: true, ddnsInstalled: true },
         backup: { jobCount: 0 },
         ups: { enabled: false, state: 'disabled' },
       });
@@ -732,11 +731,12 @@ test('InfraStatusCard degrades when sub-objects missing and routes HTTPS/DDNS to
       root.render(React.createElement(InfraStatusCard, { key: 'ok', onOpenApp: (p) => opened.push(p) }));
       await flush(4);
     });
-    const httpsBtn = [...env.dom.window.document.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('HTTPS / DDNS'),
+    assert.ok(!env.dom.window.document.body.textContent.includes('HTTPS / DDNS'));
+    const snapBtn = [...env.dom.window.document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('SnapRAID'),
     );
-    await act(async () => httpsBtn.click());
-    assert.deepEqual(opened, ['network']);
+    await act(async () => snapBtn.click());
+    assert.deepEqual(opened, ['disks']);
   } finally {
     await act(async () => root.unmount());
     env.cleanup();

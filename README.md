@@ -17,7 +17,7 @@
 | 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su` |
 | 防火墙联动 | 自动管理同网桥发布端口、宿主机网络容器端口、macvlan 互通，以及全部 Docker 桥接容器访问宿主机 HTTP/SMB（`docker.allowBridgeHostAccess = true`） |
 | 数据保护与 UPS | 独立桌面应用 **数据备份**（内置 **Restic** 加密版本快照、**Rclone** 云端同步与 **USB 一键备份**，`data-backup.nix`，任务接入操作中心）与独立桌面应用 **UPS 保护**（**NUT UPS** 实时监控、告警与自动安全关机，`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |
-| 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；预置可选 **Caddy 自动 HTTPS 反代 + DDNS** 模块（`https-proxy.nix`，启用时自动开启 `cookieSecure`） |
+| 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；支持局域网管理端口配置与容器网络诊断 |
 | 离线安装与恢复 | 定制离线 ISO（[校验文件](nixos-homestead-installer-26.11-x86_64.iso.sha256)，当前仍为 `v1.3.6` / `da7b4a7` 版本，待本批修复部署稳定后按需重打）开机自动拉起向导，支持纯离线装机、清盘前 `diskseq` 复核及 `--recover`（支持 XFS/ext4/Btrfs，支持 `--dry-run` 轻量预演）换盘恢复 |
 
 > HarborDesk 自 `v1.1.9` 起已移除 Linky 反代与 `7999` 端口；`enableProxy` / `proxyPort` 配置项已不再生效。
@@ -78,7 +78,6 @@ nixos/
     data-backup.nix            # Restic / Rclone 工具链（默认开启）
     ups.nix                    # NUT UPS 监控、共享告警队列与自动关机
     snapraid.nix               # 可选 SnapRAID 校验保护（默认关闭）
-    https-proxy.nix            # 可选 Caddy HTTPS 反代 + DDNS（默认关闭）
     lecoo-ec-hwmon.{nix,c}     # 可选 Lecoo MINI PRO-AHP 风扇 RPM 模块
     maintenance.nix            # GC、optimise、journald、fstrim、smartd 与单元告警
   packages/harbordesk/

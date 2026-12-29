@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 )
@@ -20,24 +19,18 @@ var infraToolCache struct {
 	mu       sync.Mutex
 	checked  time.Time
 	snapraid bool
-	caddy    bool
-	ddclient bool
 }
 
-func cachedInfraTools() (snapraid, caddy, ddclient bool) {
+func cachedSnapraidInstalled() bool {
 	infraToolCache.mu.Lock()
 	defer infraToolCache.mu.Unlock()
 	if !infraToolCache.checked.IsZero() && time.Since(infraToolCache.checked) < infraToolCacheTTL {
-		return infraToolCache.snapraid, infraToolCache.caddy, infraToolCache.ddclient
+		return infraToolCache.snapraid
 	}
 	_, errS := exec.LookPath("snapraid")
-	_, errC := exec.LookPath("caddy")
-	_, errD := exec.LookPath("ddclient")
 	infraToolCache.snapraid = errS == nil
-	infraToolCache.caddy = errC == nil
-	infraToolCache.ddclient = errD == nil
 	infraToolCache.checked = time.Now()
-	return infraToolCache.snapraid, infraToolCache.caddy, infraToolCache.ddclient
+	return infraToolCache.snapraid
 }
 
 type snapraidStatusView struct {
@@ -51,15 +44,7 @@ type snapraidStatusView struct {
 
 type infraOverview struct {
 	SnapRAID snapraidStatusView `json:"snapraid"`
-	HTTPS    struct {
-		CookieSecure   bool   `json:"cookieSecure"`
-		TrustedProxies string `json:"trustedProxies"`
-		CaddyInstalled bool   `json:"caddyInstalled"`
-		DDNSInstalled  bool   `json:"ddnsInstalled"`
-		DDNSEnabled    bool   `json:"ddnsEnabled"`
-		DDNSStatus     string `json:"ddnsStatus,omitempty"`
-	} `json:"https"`
-	Backup struct {
+	Backup   struct {
 		JobCount   int    `json:"jobCount"`
 		LastOKAt   string `json:"lastOkAt,omitempty"`
 		LastStatus string `json:"lastStatus,omitempty"`
@@ -89,9 +74,6 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 			Summary:   "演示模式：SnapRAID 校验同步已完成",
 			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
-		out.HTTPS.CookieSecure = false
-		out.HTTPS.CaddyInstalled = false
-		out.HTTPS.DDNSInstalled = false
 		out.Backup.JobCount = 1
 		out.Backup.LastStatus = "ok"
 		out.Backup.LastOKAt = time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
@@ -105,8 +87,7 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapInst, caddyInst, ddnsInst := cachedInfraTools()
-	out.SnapRAID.Installed = snapInst
+	out.SnapRAID.Installed = cachedSnapraidInstalled()
 	if info, err := os.Lstat(snapraidStatusFile); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 && info.Size() <= maxSnapraidJSONSize {
 		if raw, rerr := os.ReadFile(snapraidStatusFile); rerr == nil {
 			var st struct {
@@ -126,17 +107,6 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 				out.SnapRAID.UpdatedAt = st.UpdatedAt
 			}
 		}
-	}
-
-	out.HTTPS.CookieSecure = s.cfg.CookieSecure
-	out.HTTPS.TrustedProxies = strings.TrimSpace(os.Getenv("HARBORDESK_TRUSTED_PROXIES"))
-	out.HTTPS.CaddyInstalled = caddyInst
-	out.HTTPS.DDNSInstalled = ddnsInst
-	if s.ddns != nil {
-		s.ddns.mu.Lock()
-		out.HTTPS.DDNSEnabled = s.ddns.settings.Enabled
-		out.HTTPS.DDNSStatus = s.ddns.status.LastStatus
-		s.ddns.mu.Unlock()
 	}
 
 	if s.dataBackups != nil {

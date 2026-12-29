@@ -73,7 +73,7 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
   {
     id: 'network',
     name: '网络管理',
-    keywords: 'network nic ipv4 ipv6 端口 openwrt 反代 管理端口 caddy ddns',
+    keywords: 'network nic ipv4 ipv6 端口 openwrt 管理端口',
     group: 'sys',
     desktop: true,
     adminOnly: true,

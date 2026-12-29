@@ -200,7 +200,6 @@ test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clic
     return new globalThis.Response(
       JSON.stringify({
         snapraid: { installed: true, ok: true, summary: '已同步' },
-        https: { cookieSecure: false, trustedProxies: '', caddyInstalled: false, ddnsInstalled: false },
         backup: { jobCount: 2, lastStatus: 'canceled', lastOkAt: '2026-12-29T06:00:00Z' },
         ups: { enabled: true, state: 'on_battery', chargePct: 68 },
       }),

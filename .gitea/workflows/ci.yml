@@ -187,17 +187,6 @@ jobs:
                       contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
                       dataDisks = { d1 = "/srv/storage"; };
                     };
-                    httpsProxy = {
-                      enable = true;
-                      domain = "nas.example.com";
-                      internalTLS = true;
-                      ddns = {
-                        enable = true;
-                        protocol = "cloudflare";
-                        zone = "example.com";
-                        passwordFile = "/run/secrets/ddns-token";
-                      };
-                    };
                   };
                 };
                 modules = [ hw ./nixos/modules ];
@@ -238,7 +227,7 @@ jobs:
                   }
                 ];
               };
-              customSnapraidAndProxyWarn = nixpkgs.lib.nixosSystem {
+              customSnapraid = nixpkgs.lib.nixosSystem {
                 system = "x86_64-linux";
                 specialArgs = {
                   host = baseHost // {
@@ -257,11 +246,6 @@ jobs:
                       contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
                       dataDisks = { d1 = "/srv/storage"; };
                     };
-                    httpsProxy = {
-                      enable = true;
-                      domain = "nas.example.com";
-                      internalTLS = true;
-                    };
                   };
                 };
                 modules = [ hw ./nixos/modules ];
@@ -270,24 +254,19 @@ jobs:
             let
               upsPortSystem = upsOnly.config.power.ups.upsmon.monitor.ups.system;
               upsV6System = upsIpv6.config.power.ups.upsmon.monitor.ups.system;
-              customExcludes = customSnapraidAndProxyWarn.config.services.snapraid.exclude;
-              proxyWarnings = customSnapraidAndProxyWarn.config.warnings;
-              wsddExtra = customSnapraidAndProxyWarn.config.services.samba-wsdd.extraOptions;
+              customExcludes = customSnapraid.config.services.snapraid.exclude;
+              wsddExtra = customSnapraid.config.services.samba-wsdd.extraOptions;
             in
             assert upsPortSystem == "ups@10.10.10.2:3493";
             assert upsV6System == "ups@[fe80::1]";
             assert builtins.elem "/custom/harbordesk/" customExcludes;
-            assert builtins.any (w: nixpkgs.lib.hasInfix "openFirewall = false" w) proxyWarnings;
             assert builtins.elem "eno2" wsddExtra;
             {
               upsMode = extended.config.power.ups.mode;
               snapraid = extended.config.services.snapraid.enable;
-              caddy = extended.config.services.caddy.enable;
-              cookieSecure = extended.config.homestead.harbordesk.cookieSecure;
               upsOnlyGroup = upsOnly.config.users.users.nutmon.extraGroups;
               inherit upsPortSystem upsV6System;
               customDataDirExcluded = builtins.elem "/custom/harbordesk/" customExcludes;
-              httpsProxyOpenFirewallWarningCount = builtins.length proxyWarnings;
               wsddExtraOptions = wsddExtra;
             }
           '

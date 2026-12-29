@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, Lock, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
+import { Archive, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
 import { request } from '../api';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
@@ -14,14 +14,6 @@ export interface InfraStatus {
     exitCode?: number;
     summary?: string;
     updatedAt?: string;
-  };
-  https: {
-    cookieSecure: boolean;
-    trustedProxies: string;
-    caddyInstalled: boolean;
-    ddnsInstalled: boolean;
-    ddnsEnabled?: boolean;
-    ddnsStatus?: string;
   };
   backup: {
     jobCount: number;
@@ -123,7 +115,7 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
       </section>
     );
   }
-  if (!data || !data.snapraid || !data.https || !data.backup || !data.ups) {
+  if (!data || !data.snapraid || !data.backup || !data.ups) {
     return (
       <section aria-label="NAS 安全与保护概览" className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2 text-xs text-[var(--fg-2)]">
         <span>部分安全与保护概览数据暂不可用</span>
@@ -159,21 +151,6 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
     : data.backup.lastStatus === 'error'
       ? 'warn'
       : 'muted';
-
-  const hasDDNS = Boolean(data.https.ddnsEnabled || data.https.ddnsInstalled);
-  const ddnsLabel = data.https.ddnsEnabled
-    ? data.https.ddnsStatus === 'error'
-      ? 'DDNS 异常'
-      : 'DDNS 运行中'
-    : 'DDNS';
-  const httpsTone: 'ok' | 'warn' | 'muted' =
-    data.https.ddnsEnabled && data.https.ddnsStatus === 'error'
-      ? 'warn'
-      : data.https.cookieSecure
-        ? 'ok'
-        : data.https.caddyInstalled
-          ? 'warn'
-          : 'muted';
 
   const backupSummary =
     data.backup.jobCount === 0
@@ -232,7 +209,7 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} /> 刷新
         </button>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         {wrapClick(
           onOpenApp ? () => onOpenApp('backup') : undefined,
           backupTone,
@@ -253,19 +230,6 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
           'SnapRAID',
           !data.snapraid.installed ? '未启用校验盘' : data.snapraid.summary || '已安装，待首次同步',
-        )}
-        {wrapClick(
-          onOpenApp ? () => onOpenApp('network') : undefined,
-          httpsTone,
-          <Lock className="w-3.5 h-3.5 shrink-0" />,
-          'HTTPS / DDNS',
-          data.https.cookieSecure
-            ? `已启用${hasDDNS ? ` · ${ddnsLabel}` : ''}`
-            : data.https.caddyInstalled
-              ? `Caddy 已就绪${hasDDNS ? ` · ${ddnsLabel}` : ''}`
-              : hasDDNS
-                ? `局域网 HTTP · ${ddnsLabel}`
-                : '局域网 HTTP',
         )}
       </div>
     </section>

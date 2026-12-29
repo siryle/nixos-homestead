@@ -396,78 +396,6 @@ test('NotificationsPanel loads masked settings, preserves secrets on empty save,
   }
 });
 
-test('ProxySecurityPanel renders live check status, warnings, recommended share-only mode, and Nginx/Caddy switching', async () => {
-  const env = setupDom('http://10.10.10.22');
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(document.getElementById('root'));
-  try {
-    globalThis.fetch = async () =>
-      new Response(
-        JSON.stringify({
-          remoteAddr: '10.10.10.1:54321',
-          remoteIP: '10.10.10.1',
-          resolvedClientIP: '203.0.113.5',
-          xForwardedFor: '203.0.113.5',
-          xForwardedProto: 'https',
-          forwardedHeadersPresent: true,
-          remoteIsTrustedProxy: false,
-          trustedProxies: '127.0.0.1,10.0.0.0/8',
-          cookieSecure: false,
-          publicShareUrl: 'https://share.myhome.test',
-          requestScheme: 'http',
-          requestHost: '10.10.10.22:8080',
-          listenPort: 8080,
-          recommendedMode: 'share-only',
-          warnings: ['检测到代理头但来源不在 trustedProxies 中'],
-        }),
-        { status: 200 },
-      );
-
-    const { ProxySecurityPanel } = await loadModule(
-      '../src/components/ProxySecurityPanel.tsx',
-    );
-    await act(async () => {
-      root.render(React.createElement(ProxySecurityPanel, { onToast: () => {} }));
-      await flush();
-      await flush();
-    });
-
-    const text = document.body.textContent ?? '';
-    assert.ok(text.includes('公网仅开放 /s/、/assets/ 和 /api/public/shares/，管理后台仅限局域网 / VPN'));
-    assert.match(text, /10\.10\.10\.1:54321/);
-    assert.match(text, /203\.0\.113\.5/);
-    assert.match(text, /127\.0\.0\.1,10\.0\.0\.0\/8/);
-    assert.match(text, /检测到代理头但来源不在 trustedProxies 中/);
-
-    const pre = () => document.querySelector('pre')?.textContent ?? '';
-    assert.match(pre(), /location \/s\//);
-    assert.ok(pre().includes('location /api/public/shares/'));
-    assert.ok(pre().includes('location /assets/'));
-    assert.match(pre(), /http:\/\/10\.10\.10\.22:8080/);
-    assert.match(pre(), /share\.myhome\.test/);
-
-    const caddyBtn = Array.from(document.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'Caddy',
-    );
-    assert.ok(caddyBtn);
-    await act(async () => caddyBtn.click());
-    assert.match(pre(), /handle \/s\/\*/);
-    assert.ok(pre().includes('handle /api/public/shares/*'));
-    assert.match(pre(), /reverse_proxy http:\/\/10\.10\.10\.22:8080/);
-
-    const fullBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('完整工作台反代'),
-    );
-    assert.ok(fullBtn);
-    await act(async () => fullBtn.click());
-    assert.match(pre(), /flush_interval -1/);
-    assert.doesNotMatch(pre(), /handle \/s\/\*/);
-  } finally {
-    await act(async () => root.unmount());
-    env.restore();
-  }
-});
-
 test('FileSearchModal filters and triggers quick commands via keyboard/click while preserving file search', async () => {
   const env = setupDom();
   const { createRoot } = await import('react-dom/client');
@@ -1411,19 +1339,53 @@ test('ResourceView removes duplicate history tab and renders persisted network/d
       await flush();
     });
     assert.ok((document.body.textContent ?? '').includes('物理磁盘 IOPS 历史'));
+    assert.equal(document.querySelectorAll('svg[role="img"] text').length, 0);
+    assert.ok(document.querySelector('[data-axis="y"]'));
+    assert.ok(document.querySelector('[data-axis="x"]'));
   } finally {
     await act(async () => root.unmount());
     env.restore();
   }
 });
 
-test('NetworkView renders full-bleed TrafficChart, Caddy settings card, and DDNS tab', async () => {
+test('NetworkHistoryChart trims leading null samples so valid data fills full width with outside axes', async () => {
   const env = setupDom();
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(document.getElementById('root'));
   try {
-    let runCalled = false;
-    globalThis.fetch = async (url, init = {}) => {
+    const { NetworkHistoryChart } = await loadModule('../src/components/MetricsHistoryPanel.tsx');
+    const points = [
+      { at: 1735286400, cpuPct: 5, memPct: 30, load1: 0.2, netRxBps: null, netTxBps: null },
+      { at: 1735286460, cpuPct: 6, memPct: 31, load1: 0.2, netRxBps: null, netTxBps: null },
+      { at: 1735286520, cpuPct: 7, memPct: 32, load1: 0.3, netRxBps: 1024 * 1024, netTxBps: 512 * 1024 },
+      { at: 1735286580, cpuPct: 8, memPct: 33, load1: 0.3, netRxBps: 3 * 1024 * 1024, netTxBps: 2 * 1024 * 1024 },
+    ];
+    await act(async () => {
+      root.render(React.createElement(NetworkHistoryChart, { points, hours: 24 }));
+      await flush();
+    });
+    const svg = document.querySelector('svg[role="img"]');
+    assert.ok(svg);
+    assert.equal(svg.querySelectorAll('text').length, 0);
+    const linePath = Array.from(svg.querySelectorAll('path')).find((p) => p.getAttribute('fill') === 'none');
+    assert.ok(linePath);
+    assert.ok(linePath.getAttribute('d').startsWith('M0.0,'), `expected curve to start at x=0, got ${linePath.getAttribute('d')}`);
+    assert.ok((document.body.textContent ?? '').includes('仅显示有效采样窗口'));
+    assert.ok((document.body.textContent ?? '').includes('已采样'));
+    assert.ok(document.querySelector('[data-axis="y"]'));
+    assert.ok(document.querySelector('[data-axis="x"]'));
+  } finally {
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
+test('NetworkView renders full-bleed TrafficChart with outside axes and excludes proxy/DDNS tabs', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    globalThis.fetch = async (url) => {
       const u = String(url);
       if (u === '/api/host/network/overview') {
         return new Response(
@@ -1447,91 +1409,6 @@ test('NetworkView renders full-bleed TrafficChart, Caddy settings card, and DDNS
       if (u === '/api/harbordesk/settings/management') {
         return new Response(JSON.stringify({ httpPort: 80, runningPort: 80, restartRequired: false }), { status: 200 });
       }
-      if (u === '/api/harbordesk/network/proxy-config') {
-        return new Response(
-          JSON.stringify({
-            draft: { domain: 'nas.example.com', acmeEmail: '', internalTls: false, openFirewall: false, harbordeskPort: 8080, extraConfig: '' },
-            caddyInstalled: false,
-            ddclientInstalled: false,
-            cookieSecure: false,
-            trustedProxies: '',
-            listenPort: 80,
-            publicShareUrl: '',
-          }),
-          { status: 200 },
-        );
-      }
-      if (u === '/api/harbordesk/network/proxy-check') {
-        return new Response(
-          JSON.stringify({
-            remoteAddr: '10.10.10.5:1234',
-            resolvedClientIP: '10.10.10.5',
-            cookieSecure: false,
-            publicShareUrl: '',
-            requestScheme: 'http',
-            listenPort: 80,
-            warnings: [],
-          }),
-          { status: 200 },
-        );
-      }
-      if (u === '/api/harbordesk/network/ddns/run' && init.method === 'POST') {
-        runCalled = true;
-        return new Response(
-          JSON.stringify({
-            settings: {
-              enabled: true,
-              provider: 'cloudflare',
-              domain: 'nas.example.com',
-              zone: '',
-              username: '',
-              hasSecret: true,
-              proxied: false,
-              customUrl: '',
-              intervalMinutes: 5,
-              enableIpv4: true,
-              enableIpv6: false,
-              ipv4ProbeUrl: '',
-              ipv6ProbeUrl: '',
-            },
-            status: {
-              lastCheckAt: '2026-12-29T15:00:00Z',
-              lastUpdateAt: '2026-12-29T15:00:00Z',
-              lastIpv4: '203.0.113.88',
-              lastStatus: 'ok',
-              history: [{ at: '2026-12-29T15:00:00Z', status: 'ok', ipv4: '203.0.113.88', message: '已同步至 cloudflare' }],
-            },
-            running: false,
-            ddclientInstalled: false,
-          }),
-          { status: 200 },
-        );
-      }
-      if (u === '/api/harbordesk/network/ddns') {
-        return new Response(
-          JSON.stringify({
-            settings: {
-              enabled: true,
-              provider: 'cloudflare',
-              domain: 'nas.example.com',
-              zone: '',
-              username: '',
-              hasSecret: true,
-              proxied: false,
-              customUrl: '',
-              intervalMinutes: 5,
-              enableIpv4: true,
-              enableIpv6: false,
-              ipv4ProbeUrl: '',
-              ipv6ProbeUrl: '',
-            },
-            status: { lastStatus: 'idle', history: [] },
-            running: false,
-            ddclientInstalled: false,
-          }),
-          { status: 200 },
-        );
-      }
       return new Response('{}', { status: 404 });
     };
 
@@ -1542,42 +1419,31 @@ test('NetworkView renders full-bleed TrafficChart, Caddy settings card, and DDNS
       await flush();
     });
 
-    // Edge-to-edge TrafficChart matches viewBox width with zero horizontal inset.
+    // Edge-to-edge TrafficChart matches viewBox width with outside axes and zero SVG text.
     const chartSvg = document.querySelector('svg[aria-label="实时吞吐趋势"]');
     assert.ok(chartSvg);
+    assert.equal(chartSvg.querySelectorAll('text').length, 0);
+    assert.ok(document.querySelector('[data-axis="y"]'));
+    assert.ok(document.querySelector('[data-axis="x"]'));
     const vbWidth = chartSvg.getAttribute('viewBox').split(' ')[2];
     const line = chartSvg.querySelector('line');
     assert.equal(line.getAttribute('x1'), '0');
     assert.equal(line.getAttribute('x2'), vbWidth);
 
-    // Access & Reverse Proxy tab includes Caddy HTTPS draft panel.
-    const accessBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('访问与反代'));
+    const navText = Array.from(document.querySelectorAll('nav button')).map((b) => b.textContent ?? '').join(' ');
+    assert.ok(!navText.includes('DDNS'));
+    assert.ok(!navText.includes('反代'));
+    assert.ok(navText.includes('工作台访问'));
+
+    const accessBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('工作台访问'));
     await act(async () => {
       accessBtn.click();
       await flush();
       await flush();
     });
-    assert.ok(document.querySelector('[aria-label="Caddy HTTPS 反向代理设置"]'));
-    assert.ok(document.querySelector('[aria-label="反向代理与安全自检"]'));
-
-    // DDNS tab renders settings and triggers manual sync.
-    const ddnsBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('DDNS 动态域名'));
-    assert.ok(ddnsBtn);
-    await act(async () => {
-      ddnsBtn.click();
-      await flush();
-      await flush();
-    });
-    assert.ok(document.querySelector('[aria-label="DDNS 动态域名设置"]'));
-    const runBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').includes('立即同步'));
-    assert.ok(runBtn);
-    await act(async () => {
-      runBtn.click();
-      await flush();
-      await flush();
-    });
-    assert.equal(runCalled, true);
-    assert.ok((document.body.textContent ?? '').includes('203.0.113.88'));
+    assert.ok(document.querySelector('[aria-label="工作台访问"]'));
+    assert.equal(document.querySelector('[aria-label="Caddy HTTPS 反向代理设置"]'), null);
+    assert.equal(document.querySelector('[aria-label="反向代理与安全自检"]'), null);
   } finally {
     await act(async () => root.unmount());
     env.restore();

@@ -263,9 +263,7 @@ if [[ -n "$RECOVER" ]]; then
       "lecooEcHwmon=" + b(.hardware.lecooEcHwmon),
       "dataBackup=" + b(.extensions.dataBackup),
       "ups=" + b(.extensions.ups.enable) + (if .extensions.ups.enable == true then "(" + (.extensions.ups.mode // "unknown") + ")" else "" end),
-      "snapraid=" + b(.extensions.snapraid.enable),
-      "httpsProxy=" + b(.extensions.httpsProxy.enable),
-      "ddns=" + b(.extensions.httpsProxy.ddns)
+      "snapraid=" + b(.extensions.snapraid.enable)
     ] | join(", ")
   ' "$RECOVERY_SCRATCH/profile")"
   log "Recovery profile: $RECOVERY_HOST, primary disk $PROTECTED_DATA_UUID. The old system SSD and its Docker volumes must be kept separately."
@@ -995,7 +993,6 @@ if [[ -n "$RECOVER" ]]; then
   log "   - dataBackup (Restic / Rclone repositories & runtime credentials)"
   log "   - ups (mode, device/host, and runtime passwordFile)"
   log "   - snapraid (parityFiles, contentFiles, dataDisks, exclude)"
-  log "   - httpsProxy & ddns (domain, TLS mode, openFirewall, and passwordFile)"
   log "   - Docker volumes / old system SSD data and Compose stacks (/srv/storage/stacks)"
 fi
 if ((! is_interactive)); then

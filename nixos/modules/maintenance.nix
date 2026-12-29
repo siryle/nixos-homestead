@@ -169,8 +169,6 @@ let
     "harbordesk-storage-mount.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk-syshelper.service" = homestead.storage.enable && homestead.harbordesk.enable;
     "harbordesk.service" = homestead.storage.enable && homestead.harbordesk.enable;
-    "caddy.service" = homestead.httpsProxy.enable;
-    "ddclient.service" = homestead.httpsProxy.enable && homestead.httpsProxy.ddns.enable;
     "harbordesk-snapraid-sync.service" = homestead.snapraid.enable;
     "harbordesk-snapraid-scrub.service" = homestead.snapraid.enable && homestead.snapraid.scrubEnable;
     "nut-monitor.service" = homestead.ups.enable;

@@ -178,7 +178,7 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
           </service>
         </service-group>
       '';
-    } // lib.optionalAttrs (cfg.harbordesk.enable && !cfg.httpsProxy.enable) {
+    } // lib.optionalAttrs cfg.harbordesk.enable {
       harbordesk = ''
         <?xml version="1.0" standalone='no'?><!--*-nxml-*-->
         <!DOCTYPE service-group SYSTEM "avahi-service.dtd">

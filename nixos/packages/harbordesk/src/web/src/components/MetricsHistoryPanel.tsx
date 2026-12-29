@@ -45,8 +45,7 @@ export interface SeriesDef {
   format: (v: number) => string;
 }
 
-const PAD_TOP = 12;
-const PAD_BOTTOM = 22;
+const PAD_TOP = 2;
 
 function toFiniteOrNull(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -357,6 +356,16 @@ export interface EdgeChartCardProps {
   showHoverHint?: boolean;
 }
 
+function formatSampleSpan(pts: MetricsHistoryPoint[]): string {
+  if (pts.length < 2) return '';
+  const diffSec = Math.max(0, pts[pts.length - 1].at - pts[0].at);
+  const mins = Math.max(1, Math.round(diffSec / 60));
+  if (mins < 60) return `已采样 ${mins} 分钟`;
+  const hrs = mins / 60;
+  if (hrs < 48) return `已采样 ${hrs.toFixed(hrs < 10 ? 1 : 0)} 小时`;
+  return `已采样 ${Math.round(hrs / 24)} 天`;
+}
+
 export function EdgeChartCard({
   title,
   icon: Icon,
@@ -381,54 +390,107 @@ export function EdgeChartCard({
 }: EdgeChartCardProps) {
   const uid = useId().replace(/:/g, '');
   const [wrapRef, width] = useMeasuredWidth(defaultWidth);
-  const plotH = Math.max(80, height - PAD_TOP - PAD_BOTTOM);
-  const validCount = countValidPoints(series);
-  const [minY, maxY] = computeDynamicBounds(series, {
+  const plotH = Math.max(88, height - 28);
+
+  // Auto-trim leading all-null points so newly tracked metrics (net/disk/IOPS)
+  // fill the chart width instead of collapsing into a 1px line at the right edge.
+  const { firstValidIdx, visiblePoints, visibleSeries, validCount } = useMemo(() => {
+    let first = -1;
+    for (let i = 0; i < points.length; i += 1) {
+      if (series.some((s) => s.values[i] != null && Number.isFinite(s.values[i] as number))) {
+        first = i;
+        break;
+      }
+    }
+    if (first < 0) {
+      return {
+        firstValidIdx: 0,
+        visiblePoints: [] as MetricsHistoryPoint[],
+        visibleSeries: series.map((s) => ({ ...s, values: [] as Array<number | null> })),
+        validCount: 0,
+      };
+    }
+    const slicedPoints = first > 0 ? points.slice(first) : points;
+    const slicedSeries = first > 0 ? series.map((s) => ({ ...s, values: s.values.slice(first) })) : series;
+    return {
+      firstValidIdx: first,
+      visiblePoints: slicedPoints,
+      visibleSeries: slicedSeries,
+      validCount: countValidPoints(slicedSeries),
+    };
+  }, [points, series]);
+
+  const isTrimmed = firstValidIdx > 0 && visiblePoints.length >= 2;
+  const [minY, maxY] = computeDynamicBounds(visibleSeries, {
     fixed: fixedRange,
     floorZero,
     minSpan,
   });
 
   const built = useMemo(
-    () => series.map((s) => ({ ...s, ...buildEdgePaths(s.values, minY, maxY, width, plotH) })),
-    [series, minY, maxY, width, plotH],
+    () => visibleSeries.map((s) => ({ ...s, ...buildEdgePaths(s.values, minY, maxY, width, plotH) })),
+    [visibleSeries, minY, maxY, width, plotH],
   );
 
-  const ticks = useMemo(() => {
+  // Ordered high -> low for the outside left Y-axis column.
+  const ticksDesc = useMemo(() => {
     const count = Math.max(2, yTickCount);
     const out: number[] = [];
-    for (let i = 0; i < count; i += 1) {
+    for (let i = count - 1; i >= 0; i -= 1) {
       out.push(minY + ((maxY - minY) * i) / (count - 1));
     }
     return out;
   }, [minY, maxY, yTickCount]);
 
-  const activeIdx =
-    hoverIndex != null && hoverIndex >= 0 && hoverIndex < points.length ? hoverIndex : null;
+  const activeLocalIdx =
+    hoverIndex != null &&
+    hoverIndex >= firstValidIdx &&
+    hoverIndex - firstValidIdx < visiblePoints.length
+      ? hoverIndex - firstValidIdx
+      : null;
 
   const activeX =
-    activeIdx != null && points.length > 1 ? (activeIdx / (points.length - 1)) * width : null;
+    activeLocalIdx != null && visiblePoints.length > 1
+      ? (activeLocalIdx / (visiblePoints.length - 1)) * width
+      : null;
 
   const statsSummary = useMemo(() => {
     if (summaryText) return summaryText;
-    const primary = series[0];
+    const primary = visibleSeries[0];
     if (!primary) return '';
     const st = computeSeriesStats(primary.values);
     if (!st) return '';
-    return `${primary.label} 均值 ${primary.format(st.avg)}${primary.unit} · 峰值 ${primary.format(st.max)}${primary.unit} · 最低 ${primary.format(st.min)}${primary.unit}`;
-  }, [series, summaryText]);
+    const base = `${primary.label} 均值 ${primary.format(st.avg)}${primary.unit} · 峰值 ${primary.format(st.max)}${primary.unit} · 最低 ${primary.format(st.min)}${primary.unit}`;
+    if (isTrimmed) {
+      const span = formatSampleSpan(visiblePoints);
+      return span ? `${base} · ${span}` : base;
+    }
+    return base;
+  }, [visibleSeries, visiblePoints, isTrimmed, summaryText]);
+
+  const xLabels = useMemo(() => {
+    if (visiblePoints.length < 2) return [];
+    const targetCount = Math.min(visiblePoints.length, Math.max(2, xTickCount));
+    const labels: string[] = [];
+    for (let k = 0; k < targetCount; k += 1) {
+      const idx = Math.round((k / (targetCount - 1)) * (visiblePoints.length - 1));
+      labels.push(formatAxisTime(visiblePoints[idx].at, hours));
+    }
+    return labels;
+  }, [visiblePoints, xTickCount, hours]);
 
   function handleMouseMove(e: MouseEvent<SVGSVGElement>) {
-    if (points.length < 2) return;
+    if (visiblePoints.length < 2) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onHoverIndex(Math.round(ratio * (points.length - 1)));
+    const localIdx = Math.round(ratio * (visiblePoints.length - 1));
+    onHoverIndex(firstValidIdx + localIdx);
   }
 
   return (
-    <div className="rounded-[14px] hd-card overflow-hidden flex flex-col min-w-0">
-      <div className="px-4 pt-3.5 pb-2 flex flex-col gap-1.5 min-w-0">
+    <div className="rounded-[14px] hd-card px-4 pt-3.5 pb-3 flex flex-col gap-2 min-w-0">
+      <div className="flex flex-col gap-1.5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--fg)] whitespace-nowrap">
@@ -446,8 +508,9 @@ export function EdgeChartCard({
 
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] min-h-[18px]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {series.map((s) => {
-              const val = activeIdx != null ? s.values[activeIdx] : latestMetricValue(s.values);
+            {visibleSeries.map((s) => {
+              const val =
+                activeLocalIdx != null ? s.values[activeLocalIdx] : latestMetricValue(s.values);
               return (
                 <span key={s.key} className="inline-flex items-center gap-1.5 min-w-0 whitespace-nowrap">
                   <span
@@ -463,167 +526,156 @@ export function EdgeChartCard({
             })}
           </div>
           <span className="text-[11px] font-mono-num tabular-nums text-[var(--fg-3)] shrink-0">
-            {activeIdx != null
-              ? formatShortTime(points[activeIdx].at, hours)
-              : showHoverHint
-                ? '悬停曲线查看联动读数'
-                : '最新'}
+            {activeLocalIdx != null
+              ? formatShortTime(visiblePoints[activeLocalIdx].at, hours)
+              : isTrimmed
+                ? `仅显示有效采样窗口（${formatShortTime(visiblePoints[0].at, hours)} 起）`
+                : showHoverHint
+                  ? '悬停曲线查看联动读数'
+                  : '最新'}
           </span>
         </div>
       </div>
 
-      <div ref={wrapRef} className="w-full min-w-0 leading-none">
-        {points.length < 2 ? (
+      {points.length < 2 ? (
+        <div
+          className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
+          style={{ height: plotH + 18 }}
+        >
+          采样中，每分钟记录 1 个数据点…
+        </div>
+      ) : validCount < 2 ? (
+        <div
+          className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
+          style={{ height: plotH + 18 }}
+        >
+          {emptySensorMessage ?? '正在采集历史数据，稍后自动显示趋势…'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5 items-stretch min-w-0">
+          {/* Outside left Y-axis ticks */}
           <div
-            className="mx-3 mb-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
-            style={{ height: height - 12 }}
+            data-axis="y"
+            aria-hidden="true"
+            className="flex flex-col justify-between items-end text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap py-[1px]"
           >
-            采样中，每分钟记录 1 个数据点…
-          </div>
-        ) : validCount < 2 ? (
-          <div
-            className="mx-3 mb-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)] px-3 text-center"
-            style={{ height: height - 12 }}
-          >
-            {emptySensorMessage ?? '正在采集历史数据，稍后自动显示趋势…'}
-          </div>
-        ) : (
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            style={{ height }}
-            className="w-full block select-none"
-            role="img"
-            aria-label={title}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={() => onHoverIndex(null)}
-          >
-            <defs>
-              {built.map((s) => (
-                <linearGradient key={`g-${s.key}`} id={`hdg_${uid}_${s.key}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={s.color} stopOpacity="0.24" />
-                  <stop offset="100%" stopColor={s.color} stopOpacity="0.02" />
-                </linearGradient>
-              ))}
-            </defs>
-
-            {/* Full-bleed horizontal gridlines */}
-            {ticks.map((tv, idx) => {
-              const ratio = (tv - minY) / Math.max(maxY - minY, 0.001);
-              const y = PAD_TOP + (1 - ratio) * plotH;
-              return (
-                <line
-                  key={`gl-${idx}`}
-                  x1={0}
-                  y1={y}
-                  x2={width}
-                  y2={y}
-                  stroke="var(--border)"
-                  strokeWidth="1"
-                  strokeDasharray={idx === 0 ? undefined : '3 3'}
-                />
-              );
-            })}
-
-            {/* Edge-to-edge area fills and smooth curves */}
-            {built.map((s) => (
-              <g key={s.key}>
-                {s.areaSegments.map((d, i) => (
-                  <path key={`a-${i}`} d={d} fill={`url(#hdg_${uid}_${s.key})`} />
-                ))}
-                {s.lineSegments.map((d, i) => (
-                  <path
-                    key={`l-${i}`}
-                    d={d}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth="1.9"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                ))}
-              </g>
+            {ticksDesc.map((tv, idx) => (
+              <span key={idx}>
+                {formatTick
+                  ? formatTick(tv)
+                  : `${Number.isInteger(tv) ? tv : Math.round(tv)}${tickUnit}`}
+              </span>
             ))}
+          </div>
 
-            {/* Inline Y-axis tick labels with subtle background halo */}
-            {ticks.map((tv, idx) => {
-              if (idx === 0) return null;
-              const ratio = (tv - minY) / Math.max(maxY - minY, 0.001);
-              const y = PAD_TOP + (1 - ratio) * plotH;
-              const label = formatTick
-                ? formatTick(tv)
-                : `${Number.isInteger(tv) ? tv : Math.round(tv)}${tickUnit}`;
-              return (
-                <text
-                  key={`yt-${idx}`}
-                  x={6}
-                  y={Math.max(10, y - 3)}
-                  textAnchor="start"
-                  fontSize="9.5"
-                  fill="var(--fg-3)"
-                  stroke="var(--card-bg)"
-                  strokeWidth="3"
-                  paintOrder="stroke"
-                  style={{ fontVariantNumeric: 'tabular-nums' }}
-                >
-                  {label}
-                </text>
-              );
-            })}
+          {/* Crisp bordered plot box filling 100% of remaining width */}
+          <div
+            ref={wrapRef}
+            className="min-w-0 border-l border-b border-[var(--border)] bg-[var(--surface-2)]/18 leading-none overflow-hidden"
+          >
+            <svg
+              viewBox={`0 0 ${width} ${plotH + PAD_TOP}`}
+              style={{ height: plotH + PAD_TOP }}
+              className="w-full block select-none"
+              role="img"
+              aria-label={title}
+              onMouseMove={handleMouseMove}
+              onMouseLeave={() => onHoverIndex(null)}
+            >
+              <defs>
+                {built.map((s) => (
+                  <linearGradient key={`g-${s.key}`} id={`hdg_${uid}_${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={s.color} stopOpacity="0.24" />
+                    <stop offset="100%" stopColor={s.color} stopOpacity="0.02" />
+                  </linearGradient>
+                ))}
+              </defs>
 
-            {/* X-axis timestamps inset from edges */}
-            {Array.from({ length: Math.max(2, xTickCount) }).map((_, k, arr) => {
-              const idx = Math.round((k / (arr.length - 1)) * (points.length - 1));
-              const rawX = (idx / (points.length - 1)) * width;
-              const x = k === 0 ? 8 : k === arr.length - 1 ? width - 8 : rawX;
-              const anchor = k === 0 ? 'start' : k === arr.length - 1 ? 'end' : 'middle';
-              return (
-                <text
-                  key={`xt-${k}`}
-                  x={x}
-                  y={height - 6}
-                  textAnchor={anchor}
-                  fontSize="9.5"
-                  fill="var(--fg-3)"
-                  style={{ fontVariantNumeric: 'tabular-nums' }}
-                >
-                  {formatAxisTime(points[idx].at, hours)}
-                </text>
-              );
-            })}
+              {/* Dashed horizontal gridlines only (no text inside plot) */}
+              {ticksDesc.map((tv, idx) => {
+                if (idx === ticksDesc.length - 1) return null;
+                const ratio = (tv - minY) / Math.max(maxY - minY, 0.001);
+                const y = PAD_TOP + (1 - ratio) * plotH;
+                return (
+                  <line
+                    key={`gl-${idx}`}
+                    x1={0}
+                    y1={y}
+                    x2={width}
+                    y2={y}
+                    stroke="var(--border)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                );
+              })}
 
-            {/* Hover crosshair & dots */}
-            {activeX != null && activeIdx != null && (
-              <g>
-                <line
-                  x1={activeX}
-                  y1={PAD_TOP}
-                  x2={activeX}
-                  y2={PAD_TOP + plotH}
-                  stroke="var(--fg-2)"
-                  strokeOpacity="0.45"
-                  strokeWidth="1"
-                  strokeDasharray="2 2"
-                />
-                {built.map((s) => {
-                  const pt = s.coords[activeIdx];
-                  if (!pt) return null;
-                  return (
-                    <circle
-                      key={`d-${s.key}`}
-                      cx={pt.x}
-                      cy={pt.y}
-                      r="3.5"
-                      fill={s.color}
-                      stroke="var(--card-bg)"
-                      strokeWidth="1.6"
+              {/* Edge-to-edge area fills and smooth curves */}
+              {built.map((s) => (
+                <g key={s.key}>
+                  {s.areaSegments.map((d, i) => (
+                    <path key={`a-${i}`} d={d} fill={`url(#hdg_${uid}_${s.key})`} />
+                  ))}
+                  {s.lineSegments.map((d, i) => (
+                    <path
+                      key={`l-${i}`}
+                      d={d}
+                      fill="none"
+                      stroke={s.color}
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
                     />
-                  );
-                })}
-              </g>
-            )}
-          </svg>
-        )}
-      </div>
+                  ))}
+                </g>
+              ))}
+
+              {/* Hover crosshair & dots */}
+              {activeX != null && activeLocalIdx != null && (
+                <g>
+                  <line
+                    x1={activeX}
+                    y1={0}
+                    x2={activeX}
+                    y2={plotH + PAD_TOP}
+                    stroke="var(--fg-2)"
+                    strokeOpacity="0.45"
+                    strokeWidth="1"
+                    strokeDasharray="2 2"
+                  />
+                  {built.map((s) => {
+                    const pt = s.coords[activeLocalIdx];
+                    if (!pt) return null;
+                    return (
+                      <circle
+                        key={`d-${s.key}`}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="3.5"
+                        fill={s.color}
+                        stroke="var(--card-bg)"
+                        strokeWidth="1.6"
+                      />
+                    );
+                  })}
+                </g>
+              )}
+            </svg>
+          </div>
+
+          {/* Empty corner cell under Y axis + outside bottom X-axis timestamps */}
+          <div aria-hidden="true" />
+          <div
+            data-axis="x"
+            aria-hidden="true"
+            className="flex items-center justify-between text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap"
+          >
+            {xLabels.map((lbl, idx) => (
+              <span key={idx}>{lbl}</span>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

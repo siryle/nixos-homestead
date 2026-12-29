@@ -13,7 +13,6 @@
     ./data-backup.nix
     ./ups.nix
     ./snapraid.nix
-    ./https-proxy.nix
     ./lecoo-ec-hwmon.nix
     ./maintenance.nix
   ];

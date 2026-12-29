@@ -213,9 +213,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg
       ++ lib.optionals homestead.dataBackup.enable [ pkgs.restic pkgs.rclone ]
       ++ lib.optional (homestead.ups.installClient || homestead.ups.enable) pkgs.nut
-      ++ lib.optional homestead.snapraid.enable pkgs.snapraid
-      ++ lib.optional homestead.httpsProxy.enable pkgs.caddy
-      ++ lib.optional (homestead.httpsProxy.enable && homestead.httpsProxy.ddns.enable) pkgs.ddclient;
+      ++ lib.optional homestead.snapraid.enable pkgs.snapraid;
 
     environment = {
       HOME = dataPath;
@@ -245,10 +243,6 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
           };
           snapraid = {
             inherit (homestead.snapraid) enable scrubEnable;
-          };
-          httpsProxy = {
-            inherit (homestead.httpsProxy) enable internalTLS;
-            ddns = homestead.httpsProxy.ddns.enable;
           };
         };
       };
