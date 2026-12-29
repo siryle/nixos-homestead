@@ -1,6 +1,6 @@
 {
-  "version": "1.4.8",
-  "hash": "8bf1a49369bd7938bd9ab7faa79d7cc73a2520a344b8af45fe79dadf7185b35b",
+  "version": "1.4.9",
+  "hash": "231f254ff44968d4107316bc44f9c9ad4affec7f84c18a47671faff2eaa55732",
   "files": {
     "Makefile": "7348811aa6ba7e8061380a9ae35bbc5241ab8e8d6ef4ed0433833b0dfe76239d",
     "cmd/harbordesk-syshelper/main.go": "dc15a966ddfc88a140abb5dc74cdcba8f803018ba08dfb64be56f5b5f0a8762c",
@@ -193,11 +193,11 @@
     "web/src/components/ManagementPortPanel.tsx": "ef19470735d37fca9fa6a38a160dd3fc44552e88f8773721f0f606a46f4857d6",
     "web/src/components/ManagementUI.tsx": "fee6e64057ba4cbe0729027ce6a4a375ec34b7cc4f265196a01c23b8939df9d7",
     "web/src/components/MediaVolumes.tsx": "cfb97e26bf4ecfe29640deb4efb3e02705c06096ca5907b869cc20b358062074",
-    "web/src/components/MetricsHistoryPanel.tsx": "84a3ae043de3b6ce85145b931de6d2f6bd0723c56148c1770a62a0551464e0c5",
+    "web/src/components/MetricsHistoryPanel.tsx": "54191b7bff0cc54afaabf4683c98040dfb84f71e09b1348dd635f8b62a141908",
     "web/src/components/Modal.tsx": "089696277bd520292f5bd21b4be4bc7e7efea0a2a2d4b679afcecad441863a5a",
     "web/src/components/MountEditorModal.tsx": "064994ff2ee626c96e2f909d1afe150c58cc6e2f34ebf7080754be708035e04d",
     "web/src/components/NasPanels.tsx": "7467cc5a55dbbefdd07ece82623938a5e620b8aa0ad0659d28005972cfbae1ab",
-    "web/src/components/NetworkView.tsx": "e4924d8b37e4e945813498a0c857d0e8dec1bdfae7e56d01670cd8d6e0d5cab9",
+    "web/src/components/NetworkView.tsx": "c7a13a7610687340d7a48ff783d8561f7749f2a774847311a5a23c91135f961c",
     "web/src/components/NotificationsPanel.tsx": "68d62d33becdc3a78e216e61fde914e9e156790bb1d1b6210be5feecbba23a10",
     "web/src/components/PowerMenuButton.tsx": "0d9d2df05c0618ab0a2a820843d8d66d1b2a743d15e66ccc295d12c778d10ba5",
     "web/src/components/PublicShareView.tsx": "f40dade5dd8fd769682a4d4104a1cb7cc92854b1ab7adfcdecdc64c5da2aedcb",

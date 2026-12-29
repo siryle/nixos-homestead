@@ -5,8 +5,6 @@ import {
   Network,
   RefreshCw,
   Router,
-  ShieldCheck,
-  Stethoscope,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -38,7 +36,7 @@ import { ManagementPortPanel } from './ManagementPortPanel';
 import { useMeasuredWidth } from './MetricsHistoryPanel';
 
 import {DockerNetwork} from './NasPanels';
-type NetTab = 'docker' | 'interfaces' | 'routes' | 'access' | 'diag';
+type NetTab = 'docker' | 'interfaces' | 'routes';
 
 function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   const [wrapRef, width] = useMeasuredWidth(640);
@@ -379,10 +377,8 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
 
   const sidebarItems = [
     { id: 'interfaces' as const, label: '接口与流量', icon: Activity },
-    { id: 'routes' as const, label: '路由与监听端口', icon: Router },
-    { id: 'access' as const, label: '工作台访问', icon: ShieldCheck },
-    {id:'docker' as const,label:'容器网络',icon:Router},
-    { id: 'diag' as const, label: '连通性诊断', icon: Stethoscope },
+    { id: 'routes' as const, label: '路由与诊断', icon: Router },
+    { id: 'docker' as const, label: '容器网络', icon: Network },
   ];
 
   return (
@@ -398,7 +394,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             {sidebarItems.find((i) => i.id === tab)?.label ?? '网络管理'}
           </h1>
         </div>
-        {tab !== 'diag' && tab !== 'docker' && tab !== 'access' && (
+        {tab !== 'docker' && (
           <button
             type="button"
             onClick={() => void load()}
@@ -630,119 +626,119 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                 </div>
               </div>
             </section>
+
+            <ManagementPortPanel standalone />
           </>
         )}
 
         {tab === 'routes' && (
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-            <section className="rounded-[14px] hd-card overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[var(--border)]">
-                <h2 className="text-sm font-semibold m-0">路由表</h2>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
-                    <tr>
-                      <th className="text-left px-4 py-2 font-medium">目标网段</th>
-                      <th className="text-left px-4 py-2 font-medium">网关</th>
-                      <th className="text-left px-4 py-2 font-medium">接口</th>
-                      <th className="text-left px-4 py-2 font-medium">来源</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)] font-mono-num">
-                    {(overview?.routes ?? []).map((rt, i) => (
-                      <tr key={i}>
-                        <td className="px-4 py-2">{rt.destination}</td>
-                        <td className="px-4 py-2">{rt.gateway || '—'}</td>
-                        <td className="px-4 py-2">{rt.interface}</td>
-                        <td className="px-4 py-2">{rt.proto || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section className="rounded-[14px] hd-card overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[var(--border)]">
-                <h2 className="text-sm font-semibold m-0">监听端口</h2>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
-                    <tr>
-                      <th className="text-left px-4 py-2 font-medium">协议</th>
-                      <th className="text-left px-4 py-2 font-medium">本地地址</th>
-                      <th className="text-left px-4 py-2 font-medium">进程</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)] font-mono-num">
-                    {(overview?.listeningPorts ?? []).map((p, i) => (
-                      <tr key={i}>
-                        <td className="px-4 py-2 uppercase">{p.protocol}</td>
-                        <td className="px-4 py-2">{p.local}</td>
-                        <td className="px-4 py-2">{p.process || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        )}
-
-        {tab === 'access' && (
-          <div className="space-y-4">
-            <ManagementPortPanel standalone />
-          </div>
-        )}
-
-        {tab==='docker'&&<DockerNetwork/>}
-        {tab === 'diag' && (
-          <section className="rounded-[14px] hd-card p-5 flex flex-col gap-4 max-w-2xl">
-            <h2 className="text-sm font-semibold m-0">连通性诊断</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                value={diagTarget}
-                onChange={(e) => setDiagTarget(e.target.value)}
-                placeholder="10.10.10.254 或 223.5.5.5"
-                className={`${fieldBaseClass} flex-1 min-w-[200px] font-mono-num`}
-              />
-              <input
-                value={diagPort}
-                onChange={(e) => setDiagPort(e.target.value)}
-                placeholder="端口"
-                className={`${fieldBaseClass} w-24 shrink-0 font-mono-num`}
-              />
-              <button type="button" disabled={diagBusy} onClick={() => void handleDiag('ping')} className={`h-9 ${buttonClass}`}>
-                Ping
-              </button>
-              <button type="button" disabled={diagBusy} onClick={() => void handleDiag('dns')} className={`h-9 ${buttonClass}`}>
-                DNS 解析
-              </button>
-              <button type="button" disabled={diagBusy} onClick={() => void handleDiag('tcp')} className={`h-9 ${buttonClass}`}>
-                TCP 探测
-              </button>
-            </div>
-            {diagResult && (
-              <div
-                className={`rounded-xl border p-3.5 text-xs ${
-                  diagResult.ok
-                    ? 'border-[var(--success)]/35 bg-[var(--success-soft)]/50'
-                    : 'border-[var(--danger)]/35 bg-[var(--danger-soft)]/50'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 mb-1.5 font-medium">
-                  <span>
-                    {diagResult.ok ? '探测成功' : '探测失败'} · {diagResult.kind.toUpperCase()} {diagResult.target}
-                  </span>
-                  {diagResult.latency && <span className="font-mono-num text-[11px]">{diagResult.latency}</span>}
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+              <section className="rounded-[14px] hd-card overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[var(--border)]">
+                  <h2 className="text-sm font-semibold m-0">路由表</h2>
                 </div>
-                <pre className="m-0 font-mono-num whitespace-pre-wrap break-words text-[11px]">{diagResult.output}</pre>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">目标网段</th>
+                        <th className="text-left px-4 py-2 font-medium">网关</th>
+                        <th className="text-left px-4 py-2 font-medium">接口</th>
+                        <th className="text-left px-4 py-2 font-medium">来源</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)] font-mono-num">
+                      {(overview?.routes ?? []).map((rt, i) => (
+                        <tr key={i}>
+                          <td className="px-4 py-2">{rt.destination}</td>
+                          <td className="px-4 py-2">{rt.gateway || '—'}</td>
+                          <td className="px-4 py-2">{rt.interface}</td>
+                          <td className="px-4 py-2">{rt.proto || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="rounded-[14px] hd-card overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[var(--border)]">
+                  <h2 className="text-sm font-semibold m-0">监听端口</h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[var(--surface-2)]/70 text-[var(--fg-3)]">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">协议</th>
+                        <th className="text-left px-4 py-2 font-medium">本地地址</th>
+                        <th className="text-left px-4 py-2 font-medium">进程</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)] font-mono-num">
+                      {(overview?.listeningPorts ?? []).map((p, i) => (
+                        <tr key={i}>
+                          <td className="px-4 py-2 uppercase">{p.protocol}</td>
+                          <td className="px-4 py-2">{p.local}</td>
+                          <td className="px-4 py-2">{p.process || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+
+            <section aria-label="连通性诊断" className="rounded-[14px] hd-card p-5 flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold m-0">连通性诊断</h2>
+                <span className="text-[11px] text-[var(--fg-3)]">支持 Ping、DNS 解析与 TCP 端口探测</span>
               </div>
-            )}
-          </section>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={diagTarget}
+                  onChange={(e) => setDiagTarget(e.target.value)}
+                  placeholder="10.10.10.254 或 223.5.5.5"
+                  className={`${fieldBaseClass} flex-1 min-w-[200px] font-mono-num`}
+                />
+                <input
+                  value={diagPort}
+                  onChange={(e) => setDiagPort(e.target.value)}
+                  placeholder="端口"
+                  className={`${fieldBaseClass} w-24 shrink-0 font-mono-num`}
+                />
+                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('ping')} className={`h-9 ${buttonClass}`}>
+                  Ping
+                </button>
+                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('dns')} className={`h-9 ${buttonClass}`}>
+                  DNS 解析
+                </button>
+                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('tcp')} className={`h-9 ${buttonClass}`}>
+                  TCP 探测
+                </button>
+              </div>
+              {diagResult && (
+                <div
+                  className={`rounded-xl border p-3.5 text-xs ${
+                    diagResult.ok
+                      ? 'border-[var(--success)]/35 bg-[var(--success-soft)]/50'
+                      : 'border-[var(--danger)]/35 bg-[var(--danger-soft)]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5 font-medium">
+                    <span>
+                      {diagResult.ok ? '探测成功' : '探测失败'} · {diagResult.kind.toUpperCase()} {diagResult.target}
+                    </span>
+                    {diagResult.latency && <span className="font-mono-num text-[11px]">{diagResult.latency}</span>}
+                  </div>
+                  <pre className="m-0 font-mono-num whitespace-pre-wrap break-words text-[11px]">{diagResult.output}</pre>
+                </div>
+              )}
+            </section>
+          </div>
         )}
+
+        {tab === 'docker' && <DockerNetwork />}
       </div>
 
       {editIface && (

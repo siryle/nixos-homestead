@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useState, type MouseEvent } from 'react';
 import { Activity, Fan, Gauge, HardDrive, Network, RefreshCw, Thermometer } from 'lucide-react';
 import { request } from '../api';
 import { formatBytes } from '../lib/format';
@@ -216,28 +216,30 @@ function computeDynamicBounds(
   return [lo, hi];
 }
 
-export function useMeasuredWidth(defaultWidth: number): [React.RefObject<HTMLDivElement | null>, number] {
-  const ref = useRef<HTMLDivElement | null>(null);
+export function useMeasuredWidth(defaultWidth: number): [(node: HTMLDivElement | null) => void, number] {
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(defaultWidth);
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+  useLayoutEffect(() => {
+    if (!node) return;
     const update = (next: number) => {
       const rounded = Math.max(240, Math.round(next));
       setWidth((prev) => (Math.abs(prev - rounded) >= 2 ? rounded : prev));
     };
-    if (el.clientWidth > 0) update(el.clientWidth);
+    const rectWidth = node.getBoundingClientRect?.().width ?? 0;
+    const initial = rectWidth > 0 ? rectWidth : node.clientWidth;
+    if (initial > 0) update(initial);
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         if (entry.contentRect.width > 0) update(entry.contentRect.width);
       }
     });
-    ro.observe(el);
+    ro.observe(node);
     return () => ro.disconnect();
-  }, []);
+  }, [node]);
 
-  return [ref, width];
+  return [setNode, width];
 }
 
 export function MiniSparkline({

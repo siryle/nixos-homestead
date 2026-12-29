@@ -541,31 +541,26 @@ test('management port range validation rejects out-of-range ports before saving'
   assert.ok(calls.every(method=>method==='GET'));
 });
 
-test('network access tab hosts workbench access separately from routes', async()=>{
+test('network tabs merge workbench access into interfaces and diagnostics into routes', async()=>{
   globalThis.fetch=async(url)=> {
     const u=String(url);
     if (u.includes('/settings/management')) return Response.json(managementConfig);
     return Response.json({interfaces:[],routes:[],listeningPorts:[{protocol:'tcp',local:'0.0.0.0:8090',process:'harbordesk'}],traffic:[]});
   };
   await render('NetworkView',{onToast:noop});
-  assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
-  await click('路由与监听端口');
-  assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
-  assert.ok(document.body.textContent.includes('0.0.0.0:8090'));
-  assert.ok([...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
-  await click('工作台访问');
-  const access=document.querySelector('[aria-label="工作台访问"]');
-  assert.ok(access);
-  assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
+  assert.ok(document.querySelector('[aria-label="工作台访问"]'));
+  assert.equal(document.querySelector('[aria-label="连通性诊断"]'),null);
   await click('修改端口');
   await changePort('HTTP 管理端口','8092');
   await click('取消');
   await click('修改端口');
   assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]').value,'8090');
   await click('取消');
-  await click('连通性诊断');
+  await click('路由与诊断');
   assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
-  assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
+  assert.ok(document.querySelector('[aria-label="连通性诊断"]'));
+  assert.ok(document.body.textContent.includes('0.0.0.0:8090'));
+  assert.ok([...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));
 });
 
 test('management port failed load can retry without allowing an uninitialized save', async()=>{

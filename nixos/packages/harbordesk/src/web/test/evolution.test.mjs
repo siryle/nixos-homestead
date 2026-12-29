@@ -1380,6 +1380,58 @@ test('NetworkHistoryChart trims leading null samples so valid data fills full wi
   }
 });
 
+test('NetworkHistoryChart measures container width even when plot mounts after initial loading state', async () => {
+  const env = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  const origRO = globalThis.ResizeObserver;
+  const origRect = Element.prototype.getBoundingClientRect;
+  let observedNodes = 0;
+  try {
+    globalThis.ResizeObserver = class {
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe() {
+        observedNodes += 1;
+        this.cb([{ contentRect: { width: 1280 } }]);
+      }
+      disconnect() {}
+    };
+    Element.prototype.getBoundingClientRect = function () {
+      return { width: 1280, height: 180, top: 0, left: 0, right: 1280, bottom: 180, x: 0, y: 0, toJSON() {} };
+    };
+
+    const { NetworkHistoryChart } = await loadModule('../src/components/MetricsHistoryPanel.tsx');
+    // 1. Mount initially with empty data (placeholder rendered, plot container NOT yet mounted).
+    await act(async () => {
+      root.render(React.createElement(NetworkHistoryChart, { points: [], hours: 24 }));
+      await flush();
+    });
+    assert.equal(document.querySelector('svg[role="img"]'), null);
+    assert.equal(observedNodes, 0);
+
+    // 2. Data arrives on the same mounted component — ResizeObserver must attach and expand viewBox to 1280.
+    const points = [
+      { at: 1735286520, cpuPct: 7, memPct: 32, load1: 0.3, netRxBps: 1024 * 1024, netTxBps: 512 * 1024 },
+      { at: 1735286580, cpuPct: 8, memPct: 33, load1: 0.3, netRxBps: 3 * 1024 * 1024, netTxBps: 2 * 1024 * 1024 },
+    ];
+    await act(async () => {
+      root.render(React.createElement(NetworkHistoryChart, { points, hours: 24 }));
+      await flush();
+    });
+    const svg = document.querySelector('svg[role="img"]');
+    assert.ok(svg);
+    assert.ok(observedNodes >= 1, 'ResizeObserver must observe plot div when it mounts after data arrives');
+    assert.equal(svg.getAttribute('viewBox').split(' ')[2], '1280');
+  } finally {
+    globalThis.ResizeObserver = origRO;
+    Element.prototype.getBoundingClientRect = origRect;
+    await act(async () => root.unmount());
+    env.restore();
+  }
+});
+
 test('NetworkView renders full-bleed TrafficChart with outside axes and excludes proxy/DDNS tabs', async () => {
   const env = setupDom();
   const { createRoot } = await import('react-dom/client');
@@ -1430,18 +1482,19 @@ test('NetworkView renders full-bleed TrafficChart with outside axes and excludes
     assert.equal(line.getAttribute('x1'), '0');
     assert.equal(line.getAttribute('x2'), vbWidth);
 
-    const navText = Array.from(document.querySelectorAll('nav button')).map((b) => b.textContent ?? '').join(' ');
-    assert.ok(!navText.includes('DDNS'));
-    assert.ok(!navText.includes('反代'));
-    assert.ok(navText.includes('工作台访问'));
+    const navLabels = Array.from(document.querySelectorAll('nav button')).map((b) => b.textContent?.trim() ?? '');
+    assert.deepEqual(navLabels, ['接口与流量', '路由与诊断', '容器网络']);
+    assert.ok(document.querySelector('[aria-label="工作台访问"]'));
+    assert.equal(document.querySelector('[aria-label="连通性诊断"]'), null);
 
-    const accessBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('工作台访问'));
+    const routesBtn = Array.from(document.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').includes('路由与诊断'));
     await act(async () => {
-      accessBtn.click();
+      routesBtn.click();
       await flush();
       await flush();
     });
-    assert.ok(document.querySelector('[aria-label="工作台访问"]'));
+    assert.equal(document.querySelector('[aria-label="工作台访问"]'), null);
+    assert.ok(document.querySelector('[aria-label="连通性诊断"]'));
     assert.equal(document.querySelector('[aria-label="Caddy HTTPS 反向代理设置"]'), null);
     assert.equal(document.querySelector('[aria-label="反向代理与安全自检"]'), null);
   } finally {
