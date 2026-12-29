@@ -112,6 +112,12 @@ const ResourceView=lazy(()=>import('./components/NasPanels').then(m=>({default:m
 const DisksView = lazy(() =>
   import('./components/DisksView').then((m) => ({ default: m.DisksView })),
 );
+const BackupView = lazy(() =>
+  import('./components/BackupView').then((m) => ({ default: m.BackupView })),
+);
+const UpsView = lazy(() =>
+  import('./components/UpsView').then((m) => ({ default: m.UpsView })),
+);
 
 const TasksView = lazy(() =>
   import('./components/TaskCenter').then((m) => ({ default: m.TasksView })),
@@ -383,6 +389,17 @@ export default function App() {
     loadDesktopPins(defaultDesktopPins()),
   );
   const [dragPinId, setDragPinId] = useState<PageId | null>(null);
+  const dirtyPagesRef = useRef<Set<PageId>>(new Set());
+  const setPageDirty = useCallback((page: PageId, dirty: boolean) => {
+    if (dirty) dirtyPagesRef.current.add(page);
+    else dirtyPagesRef.current.delete(page);
+  }, []);
+  const confirmLeaveDirtyPage = useCallback((page: PageId): boolean => {
+    if (!dirtyPagesRef.current.has(page)) return true;
+    const ok = window.confirm(`「${getAppDef(page).name}」有未保存修改，确定离开并放弃？`);
+    if (ok) dirtyPagesRef.current.delete(page);
+    return ok;
+  }, []);
   const [dragOverPinId, setDragOverPinId] = useState<PageId | null>(null);
 
   const [ctxMenu, setCtxMenu] = useState<{
@@ -543,13 +560,14 @@ export default function App() {
       setCtxMenu(null);
       if (layoutMode === 'sidebar') {
         const target = normalizeClassicPage(id);
+        if (target !== classicPage && !confirmLeaveDirtyPage(classicPage)) return;
         if (target === 'terminal') setClassicTermMounted(true);
         setClassicPage(target);
         return;
       }
       dispatchWin({ type: 'open', id });
     },
-    [layoutMode, normalizeClassicPage],
+    [classicPage, confirmLeaveDirtyPage, layoutMode, normalizeClassicPage],
   );
 
   const handleLayoutModeChange = useCallback(
@@ -591,8 +609,9 @@ export default function App() {
   }, []);
 
   const closeWindow = useCallback((id: PageId) => {
+    if (!confirmLeaveDirtyPage(id)) return;
     dispatchWin({ type: 'close', id });
-  }, []);
+  }, [confirmLeaveDirtyPage]);
 
   const moveWindow = useCallback((id: PageId, x: number, y: number) => {
     dispatchWin({ type: 'move', id, x, y });
@@ -1172,6 +1191,8 @@ export default function App() {
           volumes={snapshot.volumes}
           networks={snapshot.networks}
           unusedVols={snapshot.unusedVols}
+          registries={snapshot.registries}
+          automation={snapshot.automation}
           initialCompose={pendingCompose}
           initialEditorStack={pendingStackEditor}
           onClearInitialEditor={() => {
@@ -1180,6 +1201,7 @@ export default function App() {
           }}
           onAction={handleAction}
           onToast={showToast}
+          onDirtyChange={(d) => setPageDirty('stacks', d)}
         />
       );
     }
@@ -1190,6 +1212,8 @@ export default function App() {
     if (page === 'network' && isAdmin) return <NetworkView onToast={showToast} />;
     if(page==='resources'&&isAdmin)return <ResourceView/>;
     if (page === 'disks' && isAdmin) return <DisksView onToast={showToast} />;
+    if (page === 'backup' && isAdmin && !isDemo) return <BackupView onToast={showToast} />;
+    if (page === 'ups' && isAdmin) return <UpsView onToast={showToast} onDirtyChange={(d) => setPageDirty('ups', d)} />;
     if (page === 'tasks' && !isDemo) {
       return (
         <TasksView
@@ -1232,6 +1256,8 @@ export default function App() {
           onPasswordChanged={() => void handleLogout()}
           onAction={handleAction}
           onToast={showToast}
+          onOpenApp={(id) => openApp(id)}
+          onDirtyChange={(d) => setPageDirty('settings', d)}
         />
       );
     }

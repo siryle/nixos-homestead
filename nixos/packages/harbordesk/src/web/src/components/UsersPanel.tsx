@@ -69,40 +69,64 @@ export function UsersPanel({
   const copiedTimerRef = useRef<number | null>(null);
   const isAdmin = currentUser?.role === 'admin';
   const [adminUsers, setAdminUsers] = useState<Array<{ id: number; username: string; role: string; totpEnabled: boolean; createdAt?: string }>>([]);
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
   const [adminUsersError, setAdminUsersError] = useState('');
   const [adminResetTarget, setAdminResetTarget] = useState<{ id: number; username: string } | null>(null);
+  const [webdavRevokeTarget, setWebdavRevokeTarget] = useState<{ id: number; label: string } | null>(null);
+  const webdavAbortRef = useRef<AbortController | null>(null);
+  const adminUsersAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }
+      webdavAbortRef.current?.abort();
+      adminUsersAbortRef.current?.abort();
     };
   }, []);
 
   const loadWebdavPasswords = () => {
-    void request<{ items: Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }> }>('/api/auth/webdav-passwords')
+    webdavAbortRef.current?.abort();
+    const ac = new AbortController();
+    webdavAbortRef.current = ac;
+    void request<{ items: Array<{ id: number; label: string; createdAt: string; lastUsedAt?: string }> }>('/api/auth/webdav-passwords', { signal: ac.signal })
       .then((res) => {
-        setWebdavItems(Array.isArray(res?.items) ? res.items : []);
-        setWebdavError('');
+        if (!ac.signal.aborted) {
+          setWebdavItems(Array.isArray(res?.items) ? res.items : []);
+          setWebdavError('');
+        }
       })
       .catch((e) => {
-        setWebdavError((e as Error).message || '读取 WebDAV 应用密码失败');
+        if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
+          setWebdavError((e as Error).message || '读取 WebDAV 应用密码失败');
+        }
       })
       .finally(() => {
-        setWebdavLoaded(true);
+        if (!ac.signal.aborted) setWebdavLoaded(true);
       });
   };
 
   const loadAdminUsers = () => {
     if (!isAdmin) return;
-    void request<{ users: Array<{ id: number; username: string; role: string; totpEnabled: boolean; createdAt?: string }> }>('/api/admin/users')
+    adminUsersAbortRef.current?.abort();
+    const ac = new AbortController();
+    adminUsersAbortRef.current = ac;
+    setAdminUsersLoading(true);
+    void request<{ users: Array<{ id: number; username: string; role: string; totpEnabled: boolean; createdAt?: string }> }>('/api/admin/users', { signal: ac.signal })
       .then((res) => {
-        setAdminUsers(Array.isArray(res?.users) ? res.users : []);
-        setAdminUsersError('');
+        if (!ac.signal.aborted) {
+          setAdminUsers(Array.isArray(res?.users) ? res.users : []);
+          setAdminUsersError('');
+        }
       })
       .catch((e) => {
-        setAdminUsersError((e as Error).message || '读取用户列表失败');
+        if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
+          setAdminUsersError((e as Error).message || '读取用户列表失败');
+        }
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setAdminUsersLoading(false);
       });
   };
 
@@ -500,7 +524,7 @@ export function UsersPanel({
                 <button
                   type="button"
                   className={`h-7 px-2.5 text-[var(--danger)] ${buttonClass}`}
-                  onClick={() => void deleteWebdavPassword(it.id)}
+                  onClick={() => setWebdavRevokeTarget({ id: it.id, label: it.label })}
                 >
                   撤销
                 </button>
@@ -744,6 +768,12 @@ export function UsersPanel({
               {adminUsersError}
             </p>
           )}
+          {adminUsersLoading && adminUsers.length === 0 && (
+            <p className="text-[var(--fg-3)] m-0">正在加载用户列表…</p>
+          )}
+          {!adminUsersLoading && !adminUsersError && adminUsers.length === 0 && (
+            <p className="text-[var(--fg-3)] m-0">暂无用户记录</p>
+          )}
           {adminUsers.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse">
@@ -797,6 +827,19 @@ export function UsersPanel({
             </div>
           )}
         </section>
+      )}
+      {webdavRevokeTarget && (
+        <ActionDialog
+          danger
+          title="撤销 WebDAV 应用密码"
+          label="确认撤销"
+          message={`确认撤销应用密码「${webdavRevokeTarget.label}」？使用该密码的 WebDAV 客户端将立即断开。`}
+          onClose={() => setWebdavRevokeTarget(null)}
+          onSubmit={async () => {
+            await deleteWebdavPassword(webdavRevokeTarget.id);
+            setWebdavRevokeTarget(null);
+          }}
+        />
       )}
       {adminResetTarget && (
         <ActionDialog

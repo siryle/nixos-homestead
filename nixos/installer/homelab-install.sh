@@ -29,6 +29,7 @@ DRY_RUN=0
 RECOVER=""
 RECOVERY_HOST=homeserver
 RECOVERY_SHARES='data = "data"; media = "media"; public = "public";'
+RECOVERY_SHARES_RESTORED=0
 RECOVERY_SCRATCH=""
 RECOVERY_DEVICE=""
 RECOVERY_MODE=""
@@ -243,6 +244,7 @@ if [[ -n "$RECOVER" ]]; then
   DATA_DISK_FSTYPE="$(profile .storage.fsType)"
   RECOVERY_HOST="$(profile .hostName)"
   RECOVERY_SHARES="$(profile '.shares|to_entries[]|(.key|@json)+" = "+(.value|@json)+";"')"
+  RECOVERY_SHARES_RESTORED=1
   if [[ -z "$NET_MODE" ]]; then
     NET_MODE="$(profile '.network.mode // ""')"
     if [[ "$NET_MODE" == "static" ]]; then
@@ -943,7 +945,7 @@ log "2. Log in via SSH: ssh ${ADMIN_USER}@${display_ip}"
 log "3. Insert the ${DATA_DISK_FSTYPE^^} data disk (UUID $PROTECTED_DATA_UUID) at any time:"
 log "   it will auto-mount to /srv/storage and initialize Samba & HarborDesk with user '${ADMIN_USER}' and your password."
 log "4. Access HarborDesk on LAN at: http://${display_ip}:${WEB_PORT}"
-if [[ -n "${RECOVERY_SHARES:-}" ]]; then
+if [[ "$RECOVERY_SHARES_RESTORED" -eq 1 ]]; then
   log "   Restored Samba shares from recovery backup (see settings.nix)"
 else
   log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"

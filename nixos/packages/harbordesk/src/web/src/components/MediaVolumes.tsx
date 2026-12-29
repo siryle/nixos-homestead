@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { HardDrive, Usb, LogOut } from 'lucide-react';
 import { request } from '../api';
 import { fetchSMBStatus, saveSMBShare } from '../hostApi';
@@ -71,19 +71,33 @@ export function MediaVolumes({ external, onToast }: { external: boolean; onToast
   const [writable, setWritable] = useState(false);
   const [users, setUsers] = useState<string[]>([]);
   const [user, setUser] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
-      const list = await request<Volume[]>(endpoint);
-      setVolumes(list);
-      setError('');
-    } catch (e) { setError((e as Error).message); }
+      const list = await request<Volume[]>(endpoint, { signal: ac.signal });
+      if (!ac.signal.aborted) {
+        setVolumes(list);
+        setError('');
+      }
+    } catch (e) {
+      if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
+        setError((e as Error).message);
+      }
+    }
   }, []);
   useEffect(() => {
     if (!visible) return;
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
     window.addEventListener('harbordesk:media-refresh', load);
-    return () => { window.clearInterval(timer); window.removeEventListener('harbordesk:media-refresh', load); };
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('harbordesk:media-refresh', load);
+      abortRef.current?.abort();
+    };
   }, [load, visible]);
 
   async function open(volume:Volume, action:Action) {

@@ -92,6 +92,6 @@
 
 - **系统分支**：跟踪 `github:NixOS/nixpkgs/nixos-26.11`，精确提交锁定在 `nixos/flake.lock`；`system.stateVersion` 保持首次安装值（`"26.11"`），不随普通升级改动。
 - **应用源码**：HarborDesk 源码直接位于 `nixos/packages/harbordesk/src/`，随 Nix 构建（详见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
-- **验证状态**：实机 `10.10.10.10`（`system-78-link`，HarborDesk `v1.4.0`）与 VMware 离线 ISO / 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
+- **验证状态**：实机 `10.10.10.10`（`system-79-link`，HarborDesk `v1.4.1`）与 VMware 离线 ISO / 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
 
 参考：[NixOS 官方下载](https://nixos.org/download/) · [NixOS 官方手册](https://nixos.org/manual/nixos/stable/) · [NixOS 26.11 Samba 模块](https://github.com/NixOS/nixpkgs/blob/nixos-26.11/nixos/modules/services/network-filesystems/samba.nix)

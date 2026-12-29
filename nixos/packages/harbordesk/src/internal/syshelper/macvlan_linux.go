@@ -769,6 +769,8 @@ func (s *Service) reconcileMacvlanState(ctx context.Context, prev, next MacvlanS
 	}
 
 	if firstErr != nil {
+		// Roll back ARP filter changes so kernel state stays aligned with mvAppliedRoutes.
+		_ = s.applyMacvlanARPFiltersMap(ctx, prevEffective)
 		return firstErr
 	}
 	if err := s.writeMacvlanRoutesMapFile(nextEffective); err != nil {
@@ -852,10 +854,14 @@ func (s *Service) macvlanSync(ctx context.Context, req MacvlanSyncRequest) (Macv
 	if err := saveMacvlanState(s.cfg.StateDir, next); err != nil {
 		return MacvlanEntry{}, err
 	}
+	prevDynamic := make(map[string][]string, len(s.mvDynamicRoutes))
+	for k, v := range s.mvDynamicRoutes {
+		prevDynamic[k] = append([]string(nil), v...)
+	}
 	nextDynamic := s.computeDynamicRoutes(ctx, next.Entries)
 	if err := s.reconcileMacvlanState(ctx, prev, next, nextDynamic); err != nil {
 		_ = saveMacvlanState(s.cfg.StateDir, prev)
-		_ = s.reconcileMacvlanState(ctx, next, prev, nil)
+		_ = s.reconcileMacvlanState(ctx, next, prev, prevDynamic)
 		return MacvlanEntry{}, fmt.Errorf("配置 macvlan 宿主机互通失败: %w", err)
 	}
 	if entry.Mode == MacvlanModeDynamic {

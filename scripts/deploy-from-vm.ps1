@@ -582,6 +582,17 @@ TOPLEVEL='$ToplevelPath'
 MISSING_COUNT='$MissingCount'
 SKIP_LEGACY_DB_CHECK='$SkipLegacyFlag'
 
+exec 9>/run/lock/homestead-deploy.lock
+if ! flock -n 9; then
+  echo "ERROR: Another deployment is currently running on this host." >&2
+  exit 1
+fi
+
+if [ "`$MISSING_COUNT" -gt 0 ]; then
+  echo "Importing `$MISSING_COUNT Nix store path(s)..."
+  gzip -dc "`$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
+fi
+
 if [ "`$SKIP_LEGACY_DB_CHECK" != "1" ]; then
   LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
   NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
@@ -600,11 +611,6 @@ if [ "`$SKIP_LEGACY_DB_CHECK" != "1" ]; then
   fi
 fi
 
-if [ "`$MISSING_COUNT" -gt 0 ]; then
-  echo "Importing `$MISSING_COUNT Nix store path(s)..."
-  gzip -dc "`$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
-fi
-
 if [ -d "`$PROD_REPO/.git" ]; then
   DIRTY=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" status --porcelain -uno)
   if [ -n "`$DIRTY" ]; then
@@ -612,6 +618,7 @@ if [ -d "`$PROD_REPO/.git" ]; then
     echo "`$DIRTY" >&2
     exit 1
   fi
+  git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD > "`$PROD_TMP/prev_git_head" || true
   echo "Fast-forwarding `$PROD_REPO from bundle..."
   git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" fetch "`$PROD_TMP/repo.bundle" HEAD
   git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" merge --ff-only FETCH_HEAD

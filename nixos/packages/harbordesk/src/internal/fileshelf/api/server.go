@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.4.1"
+const Version = "1.4.2"
 
 type ctxKey string
 
@@ -413,15 +413,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if !s.allowAuthAttempt(r, "login", strings.ToLower(strings.TrimSpace(req.Username))) {
+	lowerUser := strings.ToLower(strings.TrimSpace(req.Username))
+	if !s.allowAuthAttempt(r, "login", lowerUser) {
 		writeError(w, http.StatusTooManyRequests, "登录请求过于频繁")
+		return
+	}
+	if allowed, _ := s.authLimiter.AllowAccount("login", lowerUser); !allowed {
+		writeError(w, http.StatusTooManyRequests, "登录失败次数过多，请稍后再试")
 		return
 	}
 	u, err := s.Auth.AuthenticateBasic(strings.TrimSpace(req.Username), req.Password)
 	if err != nil || u == nil {
+		s.authLimiter.RecordAccountFailure("login", lowerUser)
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
+	s.authLimiter.ResetAccountFailure("login", lowerUser)
 	if u.TOTPEnabled {
 		if allowed, _ := s.authLimiter.AllowAccount("totp", u.Username); !allowed {
 			writeError(w, http.StatusTooManyRequests, "两步验证失败次数过多，请稍后再试")

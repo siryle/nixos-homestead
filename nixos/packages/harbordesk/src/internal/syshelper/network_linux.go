@@ -555,6 +555,10 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 		args = append(args, "ipv6.method", req.IPv6Method)
 	}
 	if _, err := runTool(ctx, 10*time.Second, "nmcli", args...); err != nil {
+		if createdNew {
+			_, _ = runTool(ctx, 10*time.Second, "nmcli", "con", "delete", connName)
+		}
+		_ = os.Remove(backupFile)
 		return NetRollbackState{}, err
 	}
 	if _, err := runTool(ctx, 15*time.Second, "nmcli", "con", "up", connName); err != nil {
@@ -585,6 +589,15 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 	}
 	if err := s.savePendingRollback(s.rollbackState); err != nil {
 		log.Printf("[syshelper] error: savePendingRollback failed for %s: %v", connName, err)
+		s.rollbackState = NetRollbackState{}
+		s.rbMu.Unlock()
+		if createdNew {
+			_, _ = runTool(ctx, 10*time.Second, "nmcli", "con", "delete", connName)
+		} else {
+			_ = s.restoreNMFromSnap(ctx, connName, prevCopy)
+		}
+		s.resyncMacvlanForParent(ctx, req.Interface)
+		return NetRollbackState{}, fmt.Errorf("持久化网络回滚状态失败，已回滚修改: %w", err)
 	}
 	s.rollbackTimer = time.AfterFunc(NetworkRollbackSec*time.Second, func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

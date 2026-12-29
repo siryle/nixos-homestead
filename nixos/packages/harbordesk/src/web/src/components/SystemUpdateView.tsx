@@ -26,6 +26,7 @@ import {
 } from '../hostApi';
 import { formatBytes } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
+import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
@@ -162,6 +163,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
     };
   }, [load]);
 
+  const visible = useWindowVisible();
   const jobRunning = overview?.job?.status === 'running';
 
   useVisibilityPoll(
@@ -183,7 +185,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
         });
     },
     2000,
-    jobRunning,
+    jobRunning && visible,
   );
 
   async function runUpgrade(

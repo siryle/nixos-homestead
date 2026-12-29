@@ -181,6 +181,7 @@ type dataBackupManager struct {
 	jobs          []DataBackupJobStored
 	history       []DataBackupRunRecord
 	running       map[string]bool
+	pending       map[string]bool
 	nowFn         func() time.Time
 	runCmd        dataBackupCmdFunc
 	runCmdSplit   dataBackupSplitCmdFunc
@@ -287,6 +288,7 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 		jobs:         []DataBackupJobStored{},
 		history:      []DataBackupRunRecord{},
 		running:      map[string]bool{},
+		pending:      map[string]bool{},
 		nowFn:        time.Now,
 		runCmd:       defaultDataBackupRunCmd,
 		runCmdSplit:  defaultDataBackupRunCmdSplit,
@@ -1069,7 +1071,9 @@ func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryR
 			m.jobs[i].LastSummary = rec.Summary
 			m.jobs[i].LastError = rec.Error
 			m.jobs[i].LastDurationMs = rec.DurationMs
-			_ = m.saveJobsLocked()
+			if err := m.saveJobsLocked(); err != nil {
+				log.Printf("[data-backup] saveJobs failed after run %s: %v", id, err)
+			}
 			break
 		}
 	}
@@ -1700,7 +1704,10 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				}
 				usbLockKey := "usb:" + mount
 				m.mu.Lock()
-				busy := m.running[usbLockKey]
+				busy := m.running[usbLockKey] || m.pending[usbLockKey]
+				if !busy {
+					m.pending[usbLockKey] = true
+				}
 				m.mu.Unlock()
 				if busy {
 					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
@@ -1709,6 +1716,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				m.wg.Add(1)
 				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, func(ctx context.Context, _ func(int64, int64)) error {
 					defer m.wg.Done()
+					defer func() {
+						m.mu.Lock()
+						delete(m.pending, usbLockKey)
+						m.mu.Unlock()
+					}()
 					_, err := m.runUSBBackup(ctx, req)
 					return err
 				})
@@ -1903,7 +1915,10 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					if j.ID == id {
 						found = true
 						jobName = j.Name
-						busy = m.running[id]
+						busy = m.running[id] || m.pending[id]
+						if !busy {
+							m.pending[id] = true
+						}
 						break
 					}
 				}
@@ -1923,6 +1938,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				m.wg.Add(1)
 				task := s.fsServer.Tasks.Start(user.ID, "data-backup", title, jobName, func(ctx context.Context, _ func(int64, int64)) error {
 					defer m.wg.Done()
+					defer func() {
+						m.mu.Lock()
+						delete(m.pending, id)
+						m.mu.Unlock()
+					}()
 					_, err := m.runJob(ctx, id, "manual", req.DryRun)
 					return err
 				})
@@ -2068,7 +2088,10 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					if j.ID == id {
 						found = true
 						isRestic = j.Kind == "restic"
-						busy = m.running[id]
+						busy = m.running[id] || m.pending[id]
+						if !busy && isRestic {
+							m.pending[id] = true
+						}
 						break
 					}
 				}
@@ -2088,6 +2111,11 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				m.wg.Add(1)
 				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, func(ctx context.Context, _ func(int64, int64)) error {
 					defer m.wg.Done()
+					defer func() {
+						m.mu.Lock()
+						delete(m.pending, id)
+						m.mu.Unlock()
+					}()
 					_, err := m.restoreResticSnapshot(ctx, id, snapID, req.TargetDir)
 					return err
 				})
@@ -2323,26 +2351,8 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	if cfgPath != "" {
 		env = append(env, "RCLONE_CONFIG="+cfgPath)
 	}
-	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
-	defer cancel()
-	var stdout, stderr string
-	if m.runCmdSplit != nil {
-		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
-	} else {
-		stdout, err = m.runCmd(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
-	}
-	if err != nil {
-		detail := strings.TrimSpace(stderr)
-		if detail == "" {
-			detail = err.Error()
-		}
-		return nil, fmt.Errorf("浏览快照文件失败：%s", scrubJobOutput(detail, *job))
-	}
 	const maxFiles = 500
-	items := make([]ResticFileEntry, 0, 64)
-	sc := bufio.NewScanner(strings.NewReader(stdout))
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() && len(items) < maxFiles {
+	parseNodeLine := func(line []byte) (ResticFileEntry, bool) {
 		var row struct {
 			MessageType string `json:"message_type"`
 			Name        string `json:"name"`
@@ -2350,15 +2360,70 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 			Path        string `json:"path"`
 			Size        int64  `json:"size"`
 		}
-		if json.Unmarshal(sc.Bytes(), &row) != nil || row.MessageType != "node" || row.Path == "" {
-			continue
+		if json.Unmarshal(line, &row) != nil || row.MessageType != "node" || row.Path == "" {
+			return ResticFileEntry{}, false
 		}
-		items = append(items, ResticFileEntry{
-			Name: row.Name,
-			Type: row.Type,
-			Path: row.Path,
-			Size: row.Size,
-		})
+		return ResticFileEntry{Name: row.Name, Type: row.Type, Path: row.Path, Size: row.Size}, true
+	}
+
+	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
+	defer cancel()
+	// Stream restic ls output directly when using the default runner so large snapshots
+	// never fail by exceeding the 8 MiB buffered output limit.
+	items := make([]ResticFileEntry, 0, 64)
+	if m.runCmdSplit == nil || fmt.Sprintf("%p", m.runCmdSplit) == fmt.Sprintf("%p", defaultDataBackupRunCmdSplit) {
+		cmd := exec.CommandContext(qCtx, "restic", "ls", "--json", snapshotID)
+		cmd.Env = append(os.Environ(), env...)
+		stdoutPipe, pipeErr := cmd.StdoutPipe()
+		if pipeErr != nil {
+			return nil, fmt.Errorf("浏览快照文件失败：%w", pipeErr)
+		}
+		var errBuf bytes.Buffer
+		cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxDataBackupOutputBytes}
+		if startErr := cmd.Start(); startErr != nil {
+			return nil, fmt.Errorf("浏览快照文件失败：%s", scrubJobOutput(startErr.Error(), *job))
+		}
+		sc := bufio.NewScanner(stdoutPipe)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		hitLimit := false
+		for sc.Scan() {
+			if entry, ok := parseNodeLine(sc.Bytes()); ok {
+				items = append(items, entry)
+				if len(items) >= maxFiles {
+					hitLimit = true
+					break
+				}
+			}
+		}
+		if hitLimit {
+			cancel()
+		}
+		waitErr := cmd.Wait()
+		if !hitLimit && waitErr != nil {
+			detail := strings.TrimSpace(errBuf.String())
+			if detail == "" {
+				detail = waitErr.Error()
+			}
+			return nil, fmt.Errorf("浏览快照文件失败：%s", scrubJobOutput(detail, *job))
+		}
+		return items, nil
+	}
+
+	var stdout, stderr string
+	stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
+	if err != nil {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = err.Error()
+		}
+		return nil, fmt.Errorf("浏览快照文件失败：%s", scrubJobOutput(detail, *job))
+	}
+	sc := bufio.NewScanner(strings.NewReader(stdout))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() && len(items) < maxFiles {
+		if entry, ok := parseNodeLine(sc.Bytes()); ok {
+			items = append(items, entry)
+		}
 	}
 	return items, nil
 }

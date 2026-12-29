@@ -142,7 +142,7 @@ const EMPTY_JOB_FORM: JobFormState = {
 
 function splitLines(text: string): string[] {
   return text
-    .split(/[\n,]+/)
+    .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -168,6 +168,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   // Job editor modal
   const [jobModal, setJobModal] = useState<JobFormState | null>(null);
+  const [jobModalError, setJobModalError] = useState('');
   const [savingJob, setSavingJob] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DataBackupJob | null>(null);
 
@@ -193,11 +194,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     };
   }, []);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     try {
       const [stRes, jobsRes, histRes, mediaRes] = await Promise.allSettled([
         request<DataBackupStatus>('/api/harbordesk/data-backups/status', { signal: ac.signal }),
@@ -253,15 +254,19 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   useEffect(() => {
     void loadAll();
-    const onMediaRefresh = () => void loadAll();
-    const onTasksChanged = () => void loadAll();
+    const onMediaRefresh = () => {
+      if (visible) void loadAll({ silent: true });
+    };
+    const onTasksChanged = () => {
+      if (visible) void loadAll({ silent: true });
+    };
     window.addEventListener('harbordesk:media-refresh', onMediaRefresh);
     window.addEventListener('harbordesk:snapshot-refresh', onTasksChanged);
     return () => {
       window.removeEventListener('harbordesk:media-refresh', onMediaRefresh);
       window.removeEventListener('harbordesk:snapshot-refresh', onTasksChanged);
     };
-  }, [loadAll]);
+  }, [loadAll, visible]);
 
   const anyRunning =
     (status?.runningJobIds?.length ?? 0) > 0 ||
@@ -271,12 +276,13 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   useEffect(() => {
     if (!visible || !anyRunning) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) void loadAll();
+      if (!document.hidden) void loadAll({ silent: true });
     }, 3000);
     return () => window.clearInterval(timer);
   }, [visible, anyRunning, loadAll]);
 
   function openCreateModal(kind: 'restic' | 'rclone' = 'restic') {
+    setJobModalError('');
     setJobModal({
       ...EMPTY_JOB_FORM,
       kind,
@@ -285,6 +291,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   }
 
   function openEditModal(job: DataBackupJob) {
+    setJobModalError('');
     setJobModal({
       id: job.id,
       name: job.name,
@@ -314,9 +321,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     const sources = splitLines(jobModal.sourcePathsText);
     const trimmedTarget = jobModal.target.trim();
     if (!trimmedName || sources.length === 0 || !trimmedTarget) {
+      setJobModalError('请填写任务名称、源目录和目标位置');
       onToast('请填写任务名称、源目录和目标位置');
       return;
     }
+    setJobModalError('');
     setSavingJob(true);
     try {
       const payload = {
@@ -487,6 +496,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function runRestore() {
     if (!snapJob || !restoreSnapId || !restoreDir.trim() || restoring) return;
+    if (!window.confirm(`确认将快照 ${restoreSnapId} 恢复至 ${restoreDir.trim()}？若目标目录已有同名文件将被覆盖。`)) {
+      return;
+    }
     setRestoring(true);
     try {
       const res = await request<{ task?: { id: string } }>(
@@ -953,6 +965,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }
         >
           <div className="space-y-3 text-xs">
+            {jobModalError && (
+              <div role="alert" className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-[var(--danger)]">
+                {jobModalError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1.5">
                 <span className="font-medium text-[var(--fg-2)]">任务名称</span>
@@ -1206,6 +1223,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }
         >
           <div className="space-y-3 text-xs">
+            {jobModalError && (
+              <div role="alert" className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-[var(--danger)]">
+                {jobModalError}
+              </div>
+            )}
             {snapsLoading ? (
               <p className="text-[var(--fg-3)]">正在读取 Restic 快照…</p>
             ) : snapsError ? (
@@ -1232,7 +1254,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                             type="radio"
                             name="restic-snap"
                             checked={selected}
-                            onChange={() => setRestoreSnapId(sid)}
+                            onChange={() => {
+                              setRestoreSnapId(sid);
+                              setSnapFiles([]);
+                              setSnapFilesError('');
+                            }}
                             className="mt-0.5"
                           />
                           <div className="min-w-0 flex-1">

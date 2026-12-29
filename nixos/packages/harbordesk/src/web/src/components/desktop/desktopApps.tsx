@@ -54,6 +54,23 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
     adminOnly: true,
   },
   {
+    id: 'backup',
+    name: '数据备份',
+    keywords: 'backup restic rclone usb snapshot restore 备份 快照 恢复 云端',
+    group: 'sys',
+    desktop: true,
+    adminOnly: true,
+    hideInDemo: true,
+  },
+  {
+    id: 'ups',
+    name: 'UPS 保护',
+    keywords: 'ups nut battery power shutdown 电源 电池 断电 自动关机',
+    group: 'sys',
+    desktop: true,
+    adminOnly: true,
+  },
+  {
     id: 'network',
     name: '网络管理',
     keywords: 'network nic ipv4 ipv6 端口 openwrt',
@@ -261,6 +278,24 @@ export function DesktopAppIcon({
           <circle cx="22" cy="19.5" r="2.7" fill="#E2E8F0" />
           <rect x="14.5" y="29.5" width="15" height="2.4" rx="1.2" fill="#334155" fillOpacity="0.45" />
           <circle cx="16.5" cy="30.7" r="1.1" fill="#10B981" />
+        </Squircle>
+      );
+    case 'backup':
+      return (
+        <Squircle top="#34D399" bot="#047857" className={className}>
+          <rect x="11" y="11" width="22" height="7" rx="2.5" fill="#fff" fillOpacity="0.92" />
+          <path d="M13 18h18v12a3 3 0 0 1-3 3H16a3 3 0 0 1-3-3V18Z" fill="#fff" fillOpacity="0.28" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
+          <path d="M18.5 23.5h7" stroke="#fff" strokeWidth="2.1" strokeLinecap="round" />
+          <path d="M22 20.5v6.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeOpacity="0.9" />
+          <path d="m19.5 25 2.5 2.4 2.5-2.4" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </Squircle>
+      );
+    case 'ups':
+      return (
+        <Squircle top="#FBBF24" bot="#B45309" className={className}>
+          <rect x="11.5" y="15" width="19" height="14" rx="3" fill="#fff" fillOpacity="0.25" stroke="#fff" strokeWidth="1.7" />
+          <rect x="30.5" y="19" width="2.8" height="6" rx="1.2" fill="#fff" fillOpacity="0.92" />
+          <path d="M22.2 17.4 17.5 22.8h3.7l-1.4 4.2 5-5.6h-3.7l1.1-4Z" fill="#fff" />
         </Squircle>
       );
     case 'network':

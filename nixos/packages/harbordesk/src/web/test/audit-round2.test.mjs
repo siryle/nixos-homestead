@@ -133,7 +133,7 @@ test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clic
 
   const env = setupDom();
   const { createRoot } = require('react-dom/client');
-  let selectedTab = null;
+  let openedApp = null;
   globalThis.fetch = async (url) => {
     assert.match(String(url), /\/api\/harbordesk\/infra\/status/);
     return new globalThis.Response(
@@ -149,7 +149,7 @@ test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clic
   const root = createRoot(env.dom.window.document.getElementById('root'));
   try {
     await act(async () => {
-      root.render(React.createElement(InfraStatusCard, { onSelectTab: (t) => { selectedTab = t; } }));
+      root.render(React.createElement(InfraStatusCard, { onSelectTab: () => {}, onOpenApp: (p) => { openedApp = p; } }));
       await flushMicrotasks();
     });
     const text = env.dom.window.document.body.textContent || '';
@@ -157,11 +157,11 @@ test('InfraStatusCard renders Chinese UPS labels, canceled backup copy, and clic
     assert.match(text, /电池供电中 · 68%/);
     const buttons = [...env.dom.window.document.querySelectorAll('button')];
     const upsBtn = buttons.find((b) => b.textContent?.includes('UPS 保护'));
-    assert.ok(upsBtn, 'UPS tile should be a button when onSelectTab is provided');
+    assert.ok(upsBtn, 'UPS tile should be a button when onOpenApp is provided');
     await act(async () => {
       upsBtn.click();
     });
-    assert.equal(selectedTab, 'ups');
+    assert.equal(openedApp, 'ups');
   } finally {
     await act(async () => {
       root.unmount();
@@ -351,6 +351,120 @@ test('DataBackupPanel renders canceled status badge instead of red failure', asy
     const canceledMatches = text.match(/已取消/g) || [];
     assert.ok(canceledMatches.length >= 2, `Expected canceled badge in both job row and history, got: ${text}`);
     assert.match(text, /校验/);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
+});
+
+test('UsersPanel requires confirmation before revoking a WebDAV app password', async () => {
+  const { UsersPanel } = await loadModule('../src/components/UsersPanel.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  let deleteCalls = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const s = String(url);
+    if (s.includes('/api/auth/totp/status')) {
+      return new globalThis.Response(JSON.stringify({ enabled: true, remainingRecoveryCodes: 8 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/auth/webdav-passwords') && init.method === 'DELETE') {
+      deleteCalls += 1;
+      return new globalThis.Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/auth/webdav-passwords')) {
+      return new globalThis.Response(JSON.stringify({ items: [{ id: 7, label: 'iPhone', createdAt: '2026-12-29T00:00:00Z' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/admin/users')) {
+      return new globalThis.Response(JSON.stringify({ users: [{ id: 1, username: 'sean', role: 'admin', totpEnabled: true }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new globalThis.Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(UsersPanel, { currentUser: { id: 1, username: 'sean', role: 'admin' } }));
+      await flushMicrotasks();
+    });
+    const revokeBtn = [...env.dom.window.document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '撤销');
+    assert.ok(revokeBtn, 'Revoke button should be rendered');
+    await act(async () => {
+      revokeBtn.click();
+    });
+    assert.equal(deleteCalls, 0, 'Clicking revoke must open confirmation before calling DELETE');
+    assert.match(env.dom.window.document.body.textContent || '', /撤销 WebDAV 应用密码/);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
+});
+
+test('WorkspaceBackupsPanel shows loading copy before empty state', async () => {
+  const { WorkspaceBackupsPanel } = await loadModule('../src/components/WorkspaceBackupsPanel.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  let resolveFetch;
+  globalThis.fetch = () => new Promise((r) => { resolveFetch = r; });
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(WorkspaceBackupsPanel));
+    });
+    assert.match(env.dom.window.document.body.textContent || '', /正在加载工作台备份/);
+    assert.doesNotMatch(env.dom.window.document.body.textContent || '', /暂无工作台备份/);
+    await act(async () => {
+      resolveFetch(new globalThis.Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      await flushMicrotasks();
+    });
+    assert.match(env.dom.window.document.body.textContent || '', /暂无工作台备份/);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    env.cleanup();
+  }
+});
+
+test('BackupView and UpsView render standalone WindowSidebarLayout tabs', async () => {
+  const { BackupView } = await loadModule('../src/components/BackupView.tsx');
+  const { UpsView } = await loadModule('../src/components/UpsView.tsx');
+  const env = setupDom();
+  const { createRoot } = require('react-dom/client');
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/ups/status')) {
+      return new globalThis.Response(JSON.stringify({
+        settings: { enabled: false, upsName: 'ups', host: '127.0.0.1', port: 3493, pollSeconds: 15, lowBatteryPct: 25, criticalBatteryPct: 15, autoShutdown: false, shutdownDelaySec: 60 },
+        reading: { state: 'disabled' },
+        upscReady: true,
+        autoShutdownArmed: false,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/api/harbordesk/backups')) {
+      return new globalThis.Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s.includes('/data-backups/status')) {
+      return new globalThis.Response(JSON.stringify({ resticReady: true, rcloneReady: true, jobCount: 0, enabledCount: 0, runningJobIds: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new globalThis.Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const root = createRoot(env.dom.window.document.getElementById('root'));
+  try {
+    await act(async () => {
+      root.render(React.createElement(BackupView, { onToast: () => {} }));
+      await flushMicrotasks();
+    });
+    assert.match(env.dom.window.document.body.textContent || '', /用户数据备份/);
+    assert.match(env.dom.window.document.body.textContent || '', /工作台备份/);
+    await act(async () => {
+      root.render(React.createElement(UpsView, { onToast: () => {} }));
+      await flushMicrotasks();
+    });
+    assert.match(env.dom.window.document.body.textContent || '', /实时状态/);
+    assert.match(env.dom.window.document.body.textContent || '', /保护策略/);
   } finally {
     await act(async () => {
       root.unmount();

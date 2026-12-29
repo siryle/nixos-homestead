@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Box, FileText, Terminal, MoreHorizontal } from 'lucide-react';
 import { request } from '../api';
 import { formatMemory } from '../liveAdapter';
@@ -31,7 +31,9 @@ export function LiveContainersPanel({
     action: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const logsAbortRef = { current: null as AbortController | null };
+  const logsAbortRef = useRef<AbortController | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollSeqRef = useRef(0);
   useEffect(() => {
     if (!selected || view === 'exec') return;
     const controller = new AbortController();
@@ -42,24 +44,45 @@ export function LiveContainersPanel({
       `/api/docker/containers/${encodeURIComponent(selected.id)}/${view}`,
       { signal: controller.signal },
     )
-      .then((data) => setOutput(data.output))
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setOutput(data.output);
+          setError('');
+        }
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setError(String(e.message));
       });
     return () => {
       controller.abort();
       logsAbortRef.current = null;
+      pollAbortRef.current?.abort();
+      pollAbortRef.current = null;
     };
   }, [selected, view]);
 
   useVisibilityPoll(
     () => {
       if (!selected || view !== 'logs') return;
+      pollAbortRef.current?.abort();
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
+      const seq = ++pollSeqRef.current;
       void request<{ output: string }>(
         `/api/docker/containers/${encodeURIComponent(selected.id)}/logs`,
+        { signal: controller.signal },
       )
-        .then((data) => setOutput(data.output))
-        .catch((e) => setError(String(e.message)));
+        .then((data) => {
+          if (!controller.signal.aborted && pollSeqRef.current === seq) {
+            setOutput(data.output);
+            setError('');
+          }
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted && pollSeqRef.current === seq) {
+            setError(String(e.message));
+          }
+        });
     },
     3000,
     Boolean(selected && view === 'logs' && windowVisible),

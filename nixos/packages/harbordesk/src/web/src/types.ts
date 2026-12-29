@@ -13,6 +13,8 @@ export type PageId =
   | 'network'
   | 'resources'
   | 'disks'
+  | 'backup'
+  | 'ups'
   | 'settings';
 
 export type MountId = string;

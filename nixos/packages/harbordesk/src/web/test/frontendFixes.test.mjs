@@ -176,8 +176,8 @@ test('SettingsView preserves unsaved automation draft across polls and guards co
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(document.getElementById('root'));
   try {
-    const { SettingsView } = await loadModule(
-      '../src/components/SettingsView.tsx',
+    const { StacksView } = await loadModule(
+      '../src/components/StacksView.tsx',
     );
     let resolveSave;
     const calls = [];
@@ -189,18 +189,17 @@ test('SettingsView preserves unsaved automation draft across polls and guards co
     };
     const makeProps = (automation) => ({
       live: true,
-      isAdmin: true,
-      currentUser: { id: 1, username: 'admin', role: 'admin' },
-      status: null,
       containers: [
         { id: 'c1', name: 'media', image: 'nginx:latest', state: 'running', stack: 'media' },
       ],
       stacks: [{ name: 'media', status: 'running', services: '1/1', cpu: '0%', mem: '1 MB', port: 0, hasUpdate: false, blacklisted: false, desc: '', tint: '' }],
-      mounts: [],
+      images: [],
+      volumes: [],
+      networks: [],
+      unusedVols: [],
       registries: [],
       automation,
-      initialTab: 'resources',
-      onRefreshStatus: () => {},
+      onClearInitialEditor: () => {},
       onAction,
       onToast: () => {},
     });
@@ -213,8 +212,13 @@ test('SettingsView preserves unsaved automation draft across polls and guards co
       blacklist: [],
     };
     await act(async () => {
-      root.render(React.createElement(SettingsView, makeProps(initialAuto)));
+      root.render(React.createElement(StacksView, makeProps(initialAuto)));
     });
+    const maintTab = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === '镜像维护',
+    );
+    assert.ok(maintTab, '镜像维护 tab should exist in StacksView');
+    await act(async () => maintTab.click());
 
     // Open blacklist picker and toggle 'media' so draft diverges from saved automation.
     const pickBtn = Array.from(document.querySelectorAll('button')).find((b) =>
@@ -236,7 +240,7 @@ test('SettingsView preserves unsaved automation draft across polls and guards co
     await act(async () => {
       root.render(
         React.createElement(
-          SettingsView,
+          StacksView,
           makeProps({ ...initialAuto, blacklist: [] }),
         ),
       );
@@ -247,7 +251,7 @@ test('SettingsView preserves unsaved automation draft across polls and guards co
     await act(async () => {
       root.render(
         React.createElement(
-          SettingsView,
+          StacksView,
           makeProps({ ...initialAuto, updateCheckSchedule: 'daily', blacklist: [] }),
         ),
       );

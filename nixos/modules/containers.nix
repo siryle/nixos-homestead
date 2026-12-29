@@ -241,7 +241,11 @@ let
           fi
           while IFS= read -r p; do
             [ -n "$p" ] || continue
-            printf -- '-A %s %s-i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
+            if [ "$include_icmp" = "1" ]; then
+              printf -- '-A %s %s-i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
+            else
+              printf -- '-A %s %s-i %s -m addrtype --dst-type LOCAL -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
+            fi
           done <<< "$tcp_ports_text"
           if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] && [ -n "$ports_text" ]; then
             while IFS= read -r entry; do
@@ -298,8 +302,12 @@ let
           ports_text="$(collect_host_ports)"
         fi
         if [ "$MANAGE_HD" = "1" ]; then
-          hd_pid="$(systemctl show --property MainPID --value harbordesk.service)" || return 1
-          hd_ports="$(management_ports "$hd_pid")" || return 1
+          if hd_pid="$(systemctl show --property MainPID --value harbordesk.service 2>/dev/null)"; then
+            hd_ports="$(management_ports "$hd_pid" 2>/dev/null || true)"
+          else
+            hd_pid=""
+            hd_ports=""
+          fi
         fi
         lan_ports="$ports_text"
         while read -r port; do

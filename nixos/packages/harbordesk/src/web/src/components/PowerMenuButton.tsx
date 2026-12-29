@@ -34,6 +34,10 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!stopped) timer = setTimeout(() => void load(), 2000);
+        return;
+      }
       const current = ++revision.current;
       try {
         const data = await fetchSystemOverview();

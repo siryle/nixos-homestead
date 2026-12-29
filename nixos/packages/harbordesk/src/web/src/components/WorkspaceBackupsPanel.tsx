@@ -16,6 +16,7 @@ interface Backup {
 export function WorkspaceBackupsPanel() {
   const visible = useWindowVisible();
   const [items, setItems] = useState<Backup[]>([]);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [remove, setRemove] = useState<Backup | null>(null);
@@ -39,6 +40,9 @@ export function WorkspaceBackupsPanel() {
         if (!controller.signal.aborted) {
           setError((e as Error).message);
         }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
   }, []);
 
@@ -123,7 +127,8 @@ export function WorkspaceBackupsPanel() {
         </div>
       ))}
 
-      {!items.length && <p className="text-[var(--fg-3)]">暂无工作台备份</p>}
+      {loading && !items.length && <p className="text-[var(--fg-3)]">正在加载工作台备份…</p>}
+      {!loading && !items.length && <p className="text-[var(--fg-3)]">暂无工作台备份</p>}
 
       {remove && (
         <ActionDialog

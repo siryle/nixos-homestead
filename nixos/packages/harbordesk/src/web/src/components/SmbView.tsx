@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FolderCog,
   KeyRound,
@@ -60,24 +60,34 @@ export function SmbView({ onToast }: { onToast: (msg: string) => void }) {
     onSubmit: () => Promise<void>;
   } | null>(null);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
     setLoading(true);
     setError('');
     try {
       const [c, s] = await Promise.all([fetchHostCapabilities(), fetchSMBStatus()]);
+      if (ac.signal.aborted) return;
       setCaps(c);
       setStatus(s);
       setWgDraft(s.config.global.workgroup || 'WORKGROUP');
       setIfacesDraft((s.config.global.interfaces || []).filter((x) => x !== 'lo').join(', '));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [load]);
 
   const canWrite = Boolean(caps?.helperConnected || caps?.demo);

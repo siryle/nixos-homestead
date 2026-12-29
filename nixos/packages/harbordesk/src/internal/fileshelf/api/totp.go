@@ -279,6 +279,10 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "关闭两步验证失败")
 		return
 	}
+	if err := s.DB.DeleteAllWebDAVAppPasswords(u.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "清理 WebDAV 应用密码失败")
+		return
+	}
 	if s.WebDAV != nil {
 		s.WebDAV.InvalidateUser(u.ID)
 	}
@@ -359,6 +363,10 @@ func (s *Server) handleAdminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.DB.SetUserTOTP(id, false, "", "[]"); err != nil {
 		writeError(w, http.StatusInternalServerError, "重置两步验证失败")
+		return
+	}
+	if err := s.DB.DeleteAllWebDAVAppPasswords(id); err != nil {
+		writeError(w, http.StatusInternalServerError, "清理 WebDAV 应用密码失败")
 		return
 	}
 	if s.WebDAV != nil {

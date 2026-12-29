@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
+  Archive,
   Bell,
   Box,
   FolderInput,
@@ -17,6 +18,7 @@ import {
   Terminal,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { request } from '../api';
 import { avatarUrl } from '../lib/avatar';
@@ -28,6 +30,7 @@ import type {
 } from '../types';
 import { formatBytes } from '../lib/format';
 import { BrandLogo } from './BrandLogo';
+import { useDialogFocus } from './Modal';
 import { PowerMenuButton } from './PowerMenuButton';
 import {
   formatTaskBytes,
@@ -77,6 +80,8 @@ const CORE_NAV_ITEMS: readonly SidebarNavItem[] = [
 const SYSTEM_NAV_ITEMS: readonly SidebarNavItem[] = [
   {id:'resources',label:'资源监控',icon:Activity,adminOnly:true},
   { id: 'disks', label: '磁盘管理', icon: HardDrive, adminOnly: true },
+  { id: 'backup', label: '数据备份', icon: Archive, adminOnly: true, hideInDemo: true },
+  { id: 'ups', label: 'UPS 保护', icon: Zap, adminOnly: true },
   { id: 'network', label: '网络管理', icon: Network, adminOnly: true },
   { id: 'terminal', label: '本地终端', icon: Terminal, adminOnly: true },
   { id: 'logs', label: '运行日志', icon: ScrollText, adminOnly: true },
@@ -95,12 +100,41 @@ const PAGE_LABELS: Record<PageId, string> = {
   scripts: '用户脚本',
   resources:'资源监控',
   disks: '磁盘管理',
+  backup: '数据备份',
+  ups: 'UPS 保护',
   network: '网络管理',
   terminal: '本地终端',
   logs: '运行日志',
   tasks: '任务中心',
   settings: '控制面板',
 };
+
+function MobileNavDrawer({
+  onClose,
+  children,
+}: {
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useDialogFocus(ref, onClose);
+  return (
+    <div className="fixed inset-0 z-50 md:hidden flex" onClick={onClose}>
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px]" />
+      <aside
+        ref={ref}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="主导航"
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-[240px] max-w-[82vw] h-full hd-sidebar z-10 rounded-r-[18px] outline-none"
+      >
+        {children}
+      </aside>
+    </div>
+  );
+}
 
 export function ClassicSidebarShell({
   activePage,
@@ -367,18 +401,9 @@ export function ClassicSidebarShell({
 
       {/* Mobile Drawer */}
       {drawerOpen && (
-        <div
-          className="fixed inset-0 z-50 md:hidden flex"
-          onClick={() => setDrawerOpen(false)}
-        >
-          <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px]" />
-          <aside
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-[240px] max-w-[82vw] h-full hd-sidebar z-10 rounded-r-[18px]"
-          >
-            {sidebarContent}
-          </aside>
-        </div>
+        <MobileNavDrawer onClose={() => setDrawerOpen(false)}>
+          {sidebarContent}
+        </MobileNavDrawer>
       )}
 
       {/* Main Content Area */}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Archive, Lock, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
 import { request } from '../api';
 import { formatTime } from '../lib/format';
+import type { PageId } from '../types';
 
 export interface InfraStatus {
   snapraid: {
@@ -58,8 +59,10 @@ function pillClass(tone: 'ok' | 'warn' | 'muted') {
 
 export function InfraStatusCard({
   onSelectTab,
+  onOpenApp,
 }: {
-  onSelectTab?: (tab: 'general' | 'resources' | 'system' | 'notifications' | 'ups' | 'updates') => void;
+  onSelectTab?: (tab: 'general' | 'resources' | 'system' | 'notifications' | 'updates') => void;
+  onOpenApp?: (page: PageId) => void;
 }) {
   const [data, setData] = useState<InfraStatus | null>(null);
   const [error, setError] = useState('');
@@ -155,16 +158,16 @@ export function InfraStatusCard({
     : `${formatUPSStateLabel(data.ups.state)}${data.ups.chargePct != null ? ` · ${data.ups.chargePct}%` : ''}`;
 
   const wrapClick = (
-    target: 'general' | 'resources' | 'system' | 'notifications' | 'ups' | 'updates',
+    action: (() => void) | undefined,
     tone: 'ok' | 'warn' | 'muted',
     icon: React.ReactNode,
     title: string,
     text: string,
   ) => {
-    const cls = `text-left w-full rounded-xl border px-3.5 py-2.5 transition-opacity ${pillClass(tone)} ${onSelectTab ? 'cursor-pointer hover:opacity-90' : ''}`;
-    if (onSelectTab) {
+    const cls = `text-left w-full rounded-xl border px-3.5 py-2.5 transition-opacity ${pillClass(tone)} ${action ? 'cursor-pointer hover:opacity-90' : ''}`;
+    if (action) {
       return (
-        <button type="button" onClick={() => onSelectTab(target)} className={cls}>
+        <button type="button" onClick={action} className={cls}>
           <div className="flex items-center gap-1.5 font-medium">
             {icon}
             <span>{title}</span>
@@ -197,17 +200,29 @@ export function InfraStatusCard({
         </button>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        {wrapClick('system', backupTone, <Archive className="w-3.5 h-3.5 shrink-0" />, '数据备份', backupSummary)}
-        {wrapClick('ups', upsTone, <Zap className="w-3.5 h-3.5 shrink-0" />, 'UPS 保护', upsSummary)}
         {wrapClick(
-          'resources',
+          onOpenApp ? () => onOpenApp('backup') : onSelectTab ? () => onSelectTab('system') : undefined,
+          backupTone,
+          <Archive className="w-3.5 h-3.5 shrink-0" />,
+          '数据备份',
+          backupSummary,
+        )}
+        {wrapClick(
+          onOpenApp ? () => onOpenApp('ups') : undefined,
+          upsTone,
+          <Zap className="w-3.5 h-3.5 shrink-0" />,
+          'UPS 保护',
+          upsSummary,
+        )}
+        {wrapClick(
+          onOpenApp ? () => onOpenApp('disks') : onSelectTab ? () => onSelectTab('resources') : undefined,
           snapTone,
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
           'SnapRAID',
           !data.snapraid.installed ? '未启用校验盘' : data.snapraid.summary || '已安装，待首次同步',
         )}
         {wrapClick(
-          'general',
+          onSelectTab ? () => onSelectTab('general') : undefined,
           httpsTone,
           <Lock className="w-3.5 h-3.5 shrink-0" />,
           'HTTPS / DDNS',

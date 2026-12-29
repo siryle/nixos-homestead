@@ -316,7 +316,10 @@ func (s *Server) initUPS() error {
 			return errors.New("宿主机助手未连接，无法执行安全关机")
 		}
 		var st syshelper.SystemPowerState
-		return hm.helper.Call(ctx, "system.power", "ups-monitor", syshelper.SystemPowerRequest{Action: "poweroff"}, &st)
+		return hm.helper.Call(ctx, "system.power", "ups-monitor", syshelper.SystemPowerRequest{
+			Action:  "poweroff",
+			Confirm: "POWEROFF",
+		}, &st)
 	}
 	um, err := newUPSManager(doc, notifyFn, resolveFn, poweroffFn)
 	if err != nil {

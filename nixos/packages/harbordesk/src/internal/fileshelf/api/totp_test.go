@@ -72,6 +72,9 @@ func TestTOTPReenrollAndAdminSelfResetGuards(t *testing.T) {
 	if err := s.DB.SetUserTOTP(u2.ID, true, "dummy-enc-2", "[]"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.DB.CreateWebDAVAppPasswordLimited(u2.ID, "mac", "hash-mac", 10); err != nil {
+		t.Fatal(err)
+	}
 	otherReq := httptest.NewRequest(http.MethodPost, "/api/admin/users/"+strconv.FormatInt(u2.ID, 10)+"/totp/reset", bytes.NewReader([]byte("{}")))
 	otherReq.Header.Set("Content-Type", "application/json")
 	otherReq.AddCookie(cookie)
@@ -83,5 +86,8 @@ func TestTOTPReenrollAndAdminSelfResetGuards(t *testing.T) {
 	after, err := s.DB.GetUserByID(u2.ID)
 	if err != nil || after == nil || after.TOTPEnabled {
 		t.Fatalf("expected member TOTP disabled after admin reset, got %+v %v", after, err)
+	}
+	if pws, err := s.DB.ListWebDAVAppPasswords(u2.ID); err != nil || len(pws) != 0 {
+		t.Fatalf("expected member WebDAV app passwords revoked on admin TOTP reset, got %+v %v", pws, err)
 	}
 }

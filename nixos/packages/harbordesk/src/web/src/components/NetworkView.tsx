@@ -130,25 +130,43 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   } | null>(null);
 
   const inFlightRef = useRef(false);
-  const load = useCallback(async () => {
+  const mountedRef = useRef(true);
+  const failCountRef = useRef(0);
+  const nextPollAtRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const load = useCallback(async (force = false) => {
     if (inFlightRef.current) return;
+    if (!force && Date.now() < nextPollAtRef.current) return;
     inFlightRef.current = true;
     try {
       const ov = await fetchNetworkOverview();
-      setOverview(ov);
-      setError('');
+      if (mountedRef.current) {
+        setOverview(ov);
+        setError('');
+      }
+      failCountRef.current = 0;
+      nextPollAtRef.current = 0;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+      failCountRef.current = Math.min(failCountRef.current + 1, 4);
+      nextPollAtRef.current = Date.now() + failCountRef.current * 3000;
     } finally {
       inFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
-  useVisibilityPoll(() => void load(), 3000, tab === 'interfaces' && windowVisible);
+  useVisibilityPoll(() => void load(false), 3000, tab === 'interfaces' && windowVisible);
 
   function openEdit(iface: HostNetInterface) {
     setEditIface(iface);

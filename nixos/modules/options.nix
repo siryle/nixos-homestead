@@ -97,6 +97,7 @@ let
       "contentFiles"
       "dataDisks"
       "exclude"
+      "deleteThreshold"
       "syncSchedule"
       "scrubEnable"
       "scrubSchedule"
@@ -574,6 +575,12 @@ in
         description = "Patterns excluded from SnapRAID sync and scrub.";
       };
 
+      deleteThreshold = mkOption {
+        type = types.ints.unsigned;
+        default = 50;
+        description = "Abort automatic snapraid sync when deleted file count exceeds this threshold (0 disables the guard).";
+      };
+
       syncSchedule = mkOption {
         type = types.str;
         default = "daily";
@@ -830,6 +837,12 @@ in
             "harbordesk-storage-mount.service"
             "harbordesk-syshelper.service"
             "harbordesk.service"
+            "caddy.service"
+            "ddclient.service"
+            "harbordesk-snapraid-sync.service"
+            "harbordesk-snapraid-scrub.service"
+            "nut-monitor.service"
+            "nut-server.service"
           ];
           description = "Systemd unit names to attach harbordesk-unit-alert@%n.service to via unitConfig.OnFailure (built-in conditional guards apply to the standard Homestead services so disabled units are never created as stubs).";
         };
@@ -841,6 +854,15 @@ in
     # Shared alert-queue group declared unconditionally so producer modules
     # (ups, snapraid, maintenance) remain valid even when HarborDesk is disabled.
     users.groups.harbordesk-alert = { };
+    systemd.tmpfiles.rules = lib.mkIf (
+      config.homestead.harbordesk.enable
+      || config.homestead.ups.enable
+      || config.homestead.snapraid.enable
+      || config.homestead.maintenance.smartd.enable
+      || config.homestead.maintenance.unitAlerts.enable
+    ) [
+      "d /var/lib/harbordesk-alerts 2770 ${config.homestead.admin.name} harbordesk-alert -"
+    ];
 
     assertions = lib.optionals (host != null) [
       {
@@ -975,6 +997,7 @@ in
         contentFiles = mapHost [ "snapraid" "contentFiles" ];
         dataDisks = mapHost [ "snapraid" "dataDisks" ];
         exclude = mapHost [ "snapraid" "exclude" ];
+        deleteThreshold = mapHost [ "snapraid" "deleteThreshold" ];
         syncSchedule = mapHost [ "snapraid" "syncSchedule" ];
         scrubEnable = mapHost [ "snapraid" "scrubEnable" ];
         scrubSchedule = mapHost [ "snapraid" "scrubSchedule" ];

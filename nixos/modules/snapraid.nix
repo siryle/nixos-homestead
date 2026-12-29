@@ -92,7 +92,7 @@ let
 
   snapraidSyncScript = pkgs.writeShellApplication {
     name = "harbordesk-snapraid-sync";
-    runtimeInputs = with pkgs; [ coreutils jq snapraid util-linux ];
+    runtimeInputs = with pkgs; [ coreutils gnused jq snapraid util-linux ];
     text = ''
       set -euo pipefail
       ${emitSnapraidAlert}
@@ -105,7 +105,10 @@ let
       fi
 
       diff_rc=0
-      snapraid diff || diff_rc=$?
+      diff_out="$(mktemp)"
+      trap 'rm -f "$diff_out"' EXIT
+      snapraid diff >"$diff_out" 2>&1 || diff_rc=$?
+      cat "$diff_out"
       # Exit code 0 = no changes, 2 = pending changes (expected before sync).
       # Only treat exit code 1 as initial run when zero content files exist yet.
       if [ "$diff_rc" -ne 0 ] && [ "$diff_rc" -ne 2 ]; then
@@ -123,6 +126,19 @@ let
           write_status "sync" false "$diff_rc" "$msg"
           emit_alert "critical" "SnapRAID 校验差异检查失败" "$msg" "snapraid:sync" false
           exit "$diff_rc"
+        fi
+      fi
+
+      del_threshold=${toString cfg.deleteThreshold}
+      if [ "$del_threshold" -gt 0 ] && [ "$diff_rc" -eq 2 ]; then
+        del_count="$(sed -nE 's/^[[:space:]]*([0-9]+)[[:space:]]+removed.*/\1/p' "$diff_out" | tail -n1 || true)"
+        del_count="''${del_count:-0}"
+        if [ "$del_count" -gt "$del_threshold" ]; then
+          msg="检测到 $del_count 个待删除文件（超过阈值 $del_threshold），已中止自动 snapraid sync 防止误删扩散。"
+          echo "ERROR: $msg" >&2
+          write_status "sync" false 2 "$msg"
+          emit_alert "critical" "SnapRAID 自动同步已拦截（删除过多）" "$msg" "snapraid:sync" false
+          exit 2
         fi
       fi
 

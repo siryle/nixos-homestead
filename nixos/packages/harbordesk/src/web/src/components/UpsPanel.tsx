@@ -120,9 +120,11 @@ function stateBadge(state: string) {
 export function UpsPanel({
   onToast,
   onDirtyChange,
+  section = 'all',
 }: {
   onToast: (msg: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  section?: 'all' | 'status' | 'policy';
 }) {
   const visible = useWindowVisible();
   const [view, setView] = useState<UPSStatusView | null>(null);
@@ -350,7 +352,7 @@ export function UpsPanel({
       )}
 
       {/* Live Status Card */}
-      <section className="rounded-[14px] hd-card overflow-hidden">
+      {(section === 'all' || section === 'status') && <section className="rounded-[14px] hd-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border)]">
           <div className="flex flex-wrap items-center gap-2">
             <Zap className="w-4 h-4 text-[var(--accent)]" />
@@ -442,10 +444,10 @@ export function UpsPanel({
             </div>
           )}
         </div>
-      </section>
+      </section>}
 
       {/* Settings Card */}
-      <section className="rounded-[14px] hd-card overflow-hidden">
+      {(section === 'all' || section === 'policy') && <section className="rounded-[14px] hd-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
           <div className="flex items-center gap-2">
             <BatteryCharging className="w-4 h-4 text-[var(--accent)]" />
@@ -607,7 +609,7 @@ export function UpsPanel({
             </div>
           </div>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

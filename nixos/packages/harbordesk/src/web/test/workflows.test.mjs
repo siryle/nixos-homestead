@@ -323,7 +323,10 @@ test('live stack overview and Docker CLI tabs are reachable', async () => {
   });
   const buttons = [...document.querySelectorAll('button')].map((b) => b.textContent.trim());
   assert.ok(!buttons.includes('概览'));
-  assert.equal(buttons[buttons.indexOf('更新') + 1], 'Docker CLI');
+  assert.equal(buttons[buttons.indexOf('更新') + 1], '镜像仓库');
+  assert.equal(buttons[buttons.indexOf('镜像仓库') + 1], '镜像维护');
+  assert.equal(buttons[buttons.indexOf('镜像维护') + 1], '栈备份');
+  assert.equal(buttons[buttons.indexOf('栈备份') + 1], 'Docker CLI');
   await click('Docker CLI');
   assert.ok(document.querySelector('input[aria-label="Docker 命令"]'));
 });
@@ -411,7 +414,7 @@ test('system settings present one workbench, identity and configuration database
   assert.ok(![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='重启工作台'));
   await click('刷新状态');
   assert.equal(refreshes,1);
-  for (const label of ['外观与桌面','存储与容器','账户与备份']) {
+  for (const label of ['外观与桌面','存储挂载','账户与安全']) {
     await click(label);
     assert.ok(![...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'),label);
     assert.doesNotMatch(document.querySelector('header').textContent,/v9\.8\.7/);
@@ -641,6 +644,8 @@ test('ordinary users can change their password without seeing admin tabs', async
   assert.ok(
     ![...document.querySelectorAll('button')].some(
       (b) =>
+        b.textContent.trim() === '存储挂载' ||
+        b.textContent.trim() === '账户与安全' ||
         b.textContent.trim() === '存储与容器' ||
         b.textContent.trim() === '账户与备份' ||
         b.textContent.trim() === '网络与网关',
@@ -651,28 +656,37 @@ test('ordinary users can change their password without seeing admin tabs', async
   assert.ok(document.querySelector('input[autocomplete="current-password"]'));
   assert.ok(!document.body.textContent.includes('创建用户'));
 });
-test('regrouped settings keep storage and images together and isolate pending backup edits', async () => {
+test('relocated settings keep mounts/accounts in SettingsView and registries/maintenance/backups in StacksView', async () => {
   globalThis.fetch=async url=>Response.json(String(url)==='/api/harbordesk/backups'?[]:{});
   const calls=[];
-  const props={live:true,isAdmin:true,status:null,currentUser:{id:1,username:'admin',role:'admin'},
+  await render('SettingsView',{live:true,isAdmin:true,status:null,currentUser:{id:1,username:'admin',role:'admin'},
     stacks:[],mounts:[],registries:[],automation:{hostLabel:'nas',backupSchedule:'off',updateCheckSchedule:'off',autoUpdateSchedule:'off',blacklist:[]},
-    onRefreshStatus:noop,onToast:noop,onAction:async(type,payload)=>calls.push([type,payload])};
-  await render('SettingsView',props);
-  await click('存储与容器');
-  for(const heading of ['存储挂载卷','镜像仓库账号','容器镜像维护','文件搜索索引']) assert.match(document.body.textContent,new RegExp(heading));
-  assert.doesNotMatch(document.body.textContent,/应用栈配置定时备份/);
+    onRefreshStatus:noop,onToast:noop,onAction:async(type,payload)=>calls.push([type,payload])});
+  await click('存储挂载');
+  for(const heading of ['存储挂载卷','文件搜索索引']) assert.match(document.body.textContent,new RegExp(heading));
+  assert.doesNotMatch(document.body.textContent,/镜像仓库账号|容器镜像维护|应用栈配置定时备份/);
+  await click('账户与安全');
+  assert.doesNotMatch(document.body.textContent,/应用栈配置定时备份|用户管理|创建用户/);
+
+  await render('StacksView',{live:true,stacks:[],images:[],volumes:[],networks:[],unusedVols:[],registries:[],
+    workspace:{info:{connected:true},backups:[],settings:{hostLabel:'nas',backupSchedule:'off',updateCheckSchedule:'off',autoUpdateSchedule:'off',blacklist:[]}},
+    automation:{hostLabel:'nas',backupSchedule:'off',updateCheckSchedule:'off',autoUpdateSchedule:'off',blacklist:[]},
+    onClearInitialEditor:noop,onToast:noop,onAction:async(type,payload)=>calls.push([type,payload])});
+  await click('镜像仓库');
+  assert.match(document.body.textContent,/镜像仓库账号/);
+  await click('镜像维护');
+  assert.match(document.body.textContent,/容器镜像维护/);
   const select=document.querySelector('select[aria-label="执行计划"]');
   await act(async()=>{select.value='daily';select.dispatchEvent(new Event('change',{bubbles:true}));});
-  await click('账户与备份');
+  await click('栈备份');
   assert.match(document.body.textContent,/应用栈配置定时备份/);
-  assert.doesNotMatch(document.body.textContent,/用户管理|挂载卷与目录权限|创建用户|添加规则/);
   const backup=document.querySelector('select[aria-label="执行计划"]');
   await act(async()=>{backup.value='weekly';backup.dispatchEvent(new Event('change',{bubbles:true}));});
-  await click('存储与容器');
+  await click('镜像维护');
   await click('保存策略');
   assert.equal(calls.at(-1)[1].updateCheckSchedule,'daily');
   assert.equal(calls.at(-1)[1].backupSchedule,'off','image save must not submit pending backup draft');
-  await click('账户与备份');await click('保存计划');
+  await click('栈备份');await click('保存计划');
   assert.equal(calls.at(-1)[1].backupSchedule,'weekly');
   assert.equal(calls.at(-1)[1].updateCheckSchedule,'daily','backup save must preserve saved image policy');
 });

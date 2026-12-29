@@ -729,6 +729,16 @@ func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[
 			}
 		}
 	}
+	if err := s.checkMediaSessions(ctx, []MediaVolume{{MountPoint: mm.MountPoint, Name: mm.Name}}); err != nil {
+		return nil, err
+	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+	out, ferr := exec.CommandContext(probeCtx, findTool("fuser"), "-mM", mm.MountPoint).CombinedOutput()
+	cancelProbe()
+	var exitErr *exec.ExitError
+	if !errors.As(ferr, &exitErr) || exitErr.ExitCode() != 1 || len(out) > 0 {
+		return nil, fmt.Errorf("%s 正在使用或无法检查占用，请关闭文件、共享连接和容器后重试", mm.Name)
+	}
 	if err := s.umountFS(ctx, mm.MountPoint); err != nil {
 		return nil, err
 	}

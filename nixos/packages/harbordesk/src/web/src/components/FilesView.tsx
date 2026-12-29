@@ -1300,7 +1300,7 @@ export function FilesView({
                       {multiMode && (
                         <span
                           className="glass-check absolute -top-0.5 -left-0.5 z-10 size-[22px]"
-                          aria-checked={isChecked}
+                          aria-hidden="true"
                         >
                           {isChecked && (
                             <Check className="w-3.5 h-3.5 stroke-[2.75]" />

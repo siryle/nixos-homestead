@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -203,5 +205,17 @@ func TestUPSStatusViewCoalescesConcurrentProbes(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if len(started) != 0 {
 		t.Fatalf("expected concurrent statusView calls to coalesce into 1 probe, saw %d extra", len(started))
+	}
+}
+
+func TestUPSPoweroffSendsConfirmToken(t *testing.T) {
+	// Guard against regression where ups.go omits Confirm: "POWEROFF" required by syshelper.
+	srcBytes, err := os.ReadFile("ups.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(srcBytes)
+	if !strings.Contains(src, `Action:  "poweroff"`) || !strings.Contains(src, `Confirm: "POWEROFF"`) {
+		t.Fatal("ups.go system.power poweroff call must include Confirm: \"POWEROFF\"")
 	}
 }

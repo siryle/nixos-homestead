@@ -171,6 +171,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "认证失败次数过多，请稍后重试", http.StatusTooManyRequests)
 		return
 	}
+	if allowed, _ := s.attempts.AllowAccount("webdav", user); !allowed {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "账号认证失败次数过多，请稍后重试", http.StatusTooManyRequests)
+		return
+	}
 	u, err := s.authenticateWebDAV(user, pass)
 	if err != nil {
 		http.Error(w, "Authentication backend error", http.StatusInternalServerError)
@@ -178,10 +183,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if u == nil {
 		s.attempts.Failed(r, user)
+		s.attempts.RecordAccountFailure("webdav", user)
 		w.Header().Set("WWW-Authenticate", `Basic realm="FileShelf WebDAV"`)
 		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
 		return
 	}
+	s.attempts.ResetAccountFailure("webdav", user)
 
 	access := s.authSvc.AccessFor(u)
 	v := &virtualFS{db: s.db, storage: s.storage, access: access, hooks: s.Hooks, metadataOnly: r.Method == "PROPFIND", copying: r.Method == "COPY"}

@@ -1,13 +1,18 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowDownToLine,
+  Ban,
   Box,
+  Check,
   Code2,
   Database,
   FileText,
   Grid2x2,
+  KeyRound,
   Layers,
   List,
+  LogOut,
   MoreHorizontal,
   Network,
   Pause,
@@ -15,22 +20,30 @@ import {
   Plus,
   PowerOff,
   RefreshCw,
+  Save,
+  ShieldCheck,
   Square,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { request } from '../api';
 import { LiveContainersPanel } from './LiveContainersPanel';
+import { buttonClass, fieldClass } from './ManagementUI';
+import { ScheduleField } from './ScheduleField';
 import type {
-  LiveWorkspace,
-  LiveContainer,
+  DemoAutomation,
   DemoImage,
   DemoNetwork,
+  DemoRegistryAccount,
   DemoStack,
   DemoVolume,
+  LiveContainer,
+  LiveWorkspace,
 } from '../types';
 import {
+  BackupsPanel,
   DockerCliPanel,
   UpdatesPanel,
 } from './MaintenancePanels';
@@ -60,6 +73,31 @@ const ComposeConverterPanel = lazy(() =>
   })),
 );
 
+const DEFAULT_AUTOMATION: DemoAutomation = {
+  hostLabel: '',
+  backupSchedule: 'off',
+  updateCheckSchedule: 'off',
+  autoUpdateSchedule: 'off',
+  blacklist: [],
+};
+
+const SCHEDULE_OPTIONS = [
+  { value: 'off', label: '关闭' },
+  { value: 'daily', label: '每天一次（24 小时间隔）' },
+  { value: 'weekly', label: '每周一次（7 天间隔）' },
+  { value: '0 3 * * *', label: '自定义：每天 03:00 (Cron)' },
+];
+
+function serializeAutomation(a: DemoAutomation): string {
+  return JSON.stringify({
+    hostLabel: a.hostLabel ?? '',
+    backupSchedule: a.backupSchedule ?? 'off',
+    updateCheckSchedule: a.updateCheckSchedule ?? 'off',
+    autoUpdateSchedule: a.autoUpdateSchedule ?? 'off',
+    blacklist: a.blacklist ?? [],
+  });
+}
+
 interface StacksViewProps {
   live?: boolean;
   workspace?: LiveWorkspace;
@@ -69,11 +107,14 @@ interface StacksViewProps {
   volumes: DemoVolume[];
   networks: DemoNetwork[];
   unusedVols: string[];
+  registries?: DemoRegistryAccount[];
+  automation?: DemoAutomation;
   initialCompose?: string | null;
   initialEditorStack?: string | null;
   onClearInitialEditor: () => void;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function StacksView({
@@ -85,11 +126,14 @@ export function StacksView({
   volumes,
   networks,
   unusedVols,
+  registries = [],
+  automation = DEFAULT_AUTOMATION,
   initialCompose,
   initialEditorStack,
   onClearInitialEditor,
   onAction,
   onToast,
+  onDirtyChange,
 }: StacksViewProps) {
   const [sub, setSub] = useState<
     | 'cli'
@@ -99,8 +143,74 @@ export function StacksView({
     | 'volumes'
     | 'networks'
     | 'updates'
+    | 'registries'
+    | 'maintenance'
+    | 'backups'
     | 'converter'
   >('stacks');
+  const [autoDraft, setAutoDraft] = useState<DemoAutomation>(automation);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [regPlatform, setRegPlatform] = useState<'Docker Hub' | 'GitHub (GHCR)' | 'Gitea' | '自定义 OCI'>('Docker Hub');
+  const [regServer, setRegServer] = useState('docker.io');
+  const [regUser, setRegUser] = useState('');
+  const [regPass, setRegPass] = useState('');
+  const savedAutomation = useRef(automation);
+  const [savingAutomation, setSavingAutomation] = useState(false);
+  const automationDirty = serializeAutomation(autoDraft) !== serializeAutomation(automation);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(automationDirty);
+  }, [automationDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevSaved = savedAutomation.current;
+    savedAutomation.current = automation;
+    const prevKey = serializeAutomation(prevSaved);
+    const nextKey = serializeAutomation(automation);
+    if (prevKey === nextKey) return;
+    setAutoDraft((draft) =>
+      serializeAutomation(draft) === prevKey ? automation : draft,
+    );
+  }, [automation]);
+
+  function selectRegPlatform(p: 'Docker Hub' | 'GitHub (GHCR)' | 'Gitea' | '自定义 OCI') {
+    setRegPlatform(p);
+    if (p === 'Docker Hub') setRegServer('docker.io');
+    else if (p === 'GitHub (GHCR)') setRegServer('ghcr.io');
+    else if (p === 'Gitea') setRegServer('git.home.example.com');
+    else setRegServer('');
+  }
+
+  async function saveAutomation(scope: 'images' | 'backup' = 'images') {
+    if (savingAutomation) return;
+    const patch =
+      scope === 'backup'
+        ? { backupSchedule: autoDraft.backupSchedule }
+        : {
+            updateCheckSchedule: autoDraft.updateCheckSchedule,
+            autoUpdateSchedule: autoDraft.autoUpdateSchedule,
+            blacklist: autoDraft.blacklist,
+          };
+    const next = { ...savedAutomation.current, ...patch };
+    setSavingAutomation(true);
+    try {
+      await onAction('settings.automation', next);
+      savedAutomation.current = next;
+    } catch {
+      /* onAction surfaces the failure; do not mark the draft as saved. */
+    } finally {
+      setSavingAutomation(false);
+    }
+  }
   const [filter, setFilter] = useState<StackFilter>('all');
   const [viewMode, setViewMode] = useState<StackViewMode>(loadStackViewMode);
 
@@ -416,6 +526,9 @@ export function StacksView({
     { id: 'volumes' as const, label: '数据卷', icon: Database },
     { id: 'networks' as const, label: '网络', icon: Network },
     { id: 'updates' as const, label: '更新', icon: RefreshCw },
+    { id: 'registries' as const, label: '镜像仓库', icon: KeyRound },
+    { id: 'maintenance' as const, label: '镜像维护', icon: ShieldCheck },
+    { id: 'backups' as const, label: '栈备份', icon: Archive },
     ...(live ? ([{ id: 'cli' as const, label: 'Docker CLI', icon: Terminal }] as const) : []),
     { id: 'converter' as const, label: '命令转 YAML', icon: Code2 },
   ];
@@ -501,20 +614,24 @@ export function StacksView({
               <Grid2x2 className="w-3.5 h-3.5" />
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void onAction('stack.scan').catch(() => {})}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> 扫描
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditorModal({ initialTab: 'compose' })}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer transition-colors active:scale-[0.975]"
-          >
-            <Plus className="w-3.5 h-3.5" /> 新建应用栈
-          </button>
+          {sub !== 'registries' && sub !== 'maintenance' && sub !== 'backups' && (
+            <>
+              <button
+                type="button"
+                onClick={() => void onAction('stack.scan').catch(() => {})}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] text-xs font-medium hover:bg-[var(--hover)] cursor-pointer transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> 扫描
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorModal({ initialTab: 'compose' })}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer transition-colors active:scale-[0.975]"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建应用栈
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -1005,6 +1122,229 @@ export function StacksView({
           </div>
         )}
 
+        {sub === 'registries' && (
+          <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
+              <h2 className="text-sm font-semibold m-0">镜像仓库账号</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  selectRegPlatform('Docker Hub');
+                  setRegUser('');
+                  setRegPass('');
+                  setLoginOpen(true);
+                }}
+                className={`inline-flex items-center gap-1 h-8 ${buttonClass}`}
+              >
+                <Plus className="w-3.5 h-3.5" /> 登录仓库
+              </button>
+            </div>
+            <div className="p-4 flex flex-col gap-2.5 flex-1">
+              {registries.length === 0 ? (
+                <p className="text-xs text-[var(--fg-3)] m-0 py-6 text-center">
+                  尚未登录任何镜像仓库
+                </p>
+              ) : (
+                registries.map((acc) => (
+                  <div
+                    key={acc.server}
+                    className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold font-mono-num truncate">
+                        {acc.server}
+                      </div>
+                      <div className="text-[11px] text-[var(--fg-3)] mt-0.5 truncate">
+                        {acc.platform} · {acc.username}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          live
+                            ? void onAction('registry.test', {
+                                server: acc.server,
+                              }).catch(() => {})
+                            : onToast('演示：连接测试通过')
+                        }
+                        className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+                      >
+                        <Check className="w-3.5 h-3.5" /> 测试
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onAction('registry.logout', {
+                            server: acc.server,
+                          }).catch(() => {})
+                        }
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-xs font-medium shadow-[var(--shadow-sm)] cursor-pointer transition-all active:scale-[0.98]"
+                      >
+                        <LogOut className="w-3.5 h-3.5" /> 退出
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {sub === 'maintenance' && (
+          <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 border-b border-[var(--border)]">
+              <h2 className="text-sm font-semibold m-0">容器镜像维护</h2>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 p-5">
+              {[
+                { key: 'updateCheckSchedule' as const, title: '定时镜像检查' },
+                { key: 'autoUpdateSchedule' as const, title: '自动更新镜像' },
+              ].map((plan) => (
+                <div
+                  key={plan.key}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-4 flex flex-col gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--fg)]">
+                      {plan.title}
+                    </div>
+                    {workspace?.settings && (
+                      <p className="text-[11px] text-[var(--fg-3)] mt-0.5 m-0 font-mono-num">
+                        上次执行：
+                        {workspace.settings[
+                          plan.key === 'updateCheckSchedule'
+                            ? 'lastScheduledUpdateCheck'
+                            : 'lastScheduledAutoUpdate'
+                        ] || '尚未执行'}
+                      </p>
+                    )}
+                  </div>
+                  {live ? (
+                    <ScheduleField
+                      value={autoDraft[plan.key]}
+                      onChange={(value) =>
+                        setAutoDraft({ ...autoDraft, [plan.key]: value })
+                      }
+                    />
+                  ) : (
+                    <select
+                      value={autoDraft[plan.key]}
+                      onChange={(e) =>
+                        setAutoDraft({
+                          ...autoDraft,
+                          [plan.key]: e.target.value,
+                        })
+                      }
+                      className={`${fieldClass} h-9`}
+                    >
+                      {SCHEDULE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="px-5 py-4 border-t border-[var(--border)] flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold m-0">自动更新排除项</h2>
+                  <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
+                    自动更新镜像时跳过以下容器
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(true)}
+                  className={`inline-flex items-center gap-1 h-8 ${buttonClass}`}
+                >
+                  <Plus className="w-3.5 h-3.5" /> 添加
+                </button>
+              </div>
+              {autoDraft.blacklist.length === 0 ? (
+                <p className="text-xs text-[var(--fg-3)] m-0">暂无排除项</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {autoDraft.blacklist.map((item) => (
+                    <span
+                      key={item}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-[var(--border)] bg-[var(--surface-2)] font-mono-num"
+                    >
+                      <Ban className="w-3 h-3 text-[var(--warning)]" />
+                      {item}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAutoDraft({
+                            ...autoDraft,
+                            blacklist: autoDraft.blacklist.filter(
+                              (x) => x !== item,
+                            ),
+                          })
+                        }
+                        aria-label={`移除 ${item}`}
+                        className="hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)]/50">
+              <span className="text-[11px] text-[var(--fg-3)]">
+                保存后立即生效
+              </span>
+              <button
+                type="button"
+                disabled={savingAutomation}
+                onClick={() => void saveAutomation('images')}
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" /> {savingAutomation ? '保存中…' : '保存策略'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {sub === 'backups' && (
+          <div className="space-y-5">
+            <section className="rounded-[14px] hd-card p-5 space-y-4">
+              <h2 className="text-sm font-semibold m-0">应用栈配置定时备份</h2>
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  <span className="text-xs text-[var(--fg-2)]">备份计划</span>
+                  <ScheduleField
+                    value={autoDraft.backupSchedule}
+                    onChange={(value) =>
+                      setAutoDraft({ ...autoDraft, backupSchedule: value })
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAutomation}
+                  className={buttonClass}
+                  onClick={() => void saveAutomation('backup')}
+                >
+                  {savingAutomation ? '保存中…' : '保存计划'}
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--fg-3)] m-0">
+                上次执行：{workspace?.settings?.lastScheduledBackup || '尚未执行'}
+              </p>
+            </section>
+            <BackupsPanel
+              backups={workspace?.backups ?? []}
+              onAction={onAction}
+            />
+          </div>
+        )}
+
         {sub === 'converter' && (
           <Suspense fallback={<p>正在加载转换器…</p>}>
             <ComposeConverterPanel
@@ -1299,6 +1639,164 @@ export function StacksView({
             <p className="text-xs text-[var(--fg-2)] leading-relaxed m-0">
               运行中及已停止容器引用的卷都会保留；执行前会重新检查引用。未使用卷也可能含重要数据，请先备份。
             </p>
+          </div>
+        </Modal>
+      )}
+      {/* Blacklist Container Picker Modal */}
+      {pickerOpen && (
+        <Modal
+          title="选择要排除自动更新的容器"
+          subtitle="勾选后需点击「保存策略」生效。"
+          onClose={() => setPickerOpen(false)}
+          footer={
+            <button
+              type="button"
+              onClick={() => setPickerOpen(false)}
+              className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer"
+            >
+              完成
+            </button>
+          }
+        >
+          <div className="space-y-2 text-xs">
+            {(live
+              ? containers
+                  .filter((c) => c.stack)
+                  .map((c) => ({
+                    name: 'container:' + c.name,
+                    label: c.name,
+                    desc: c.image,
+                    port: 0,
+                  }))
+              : stacks.map((s) => ({ ...s, label: s.name + '_app' }))
+            ).map((s) => {
+              const checked = autoDraft.blacklist.includes(s.name);
+              return (
+                <label
+                  key={s.name}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] px-3.5 py-2.5 hover:bg-[var(--hover)]/60 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setAutoDraft({
+                          ...autoDraft,
+                          blacklist: e.target.checked
+                            ? [...new Set([...autoDraft.blacklist, s.name])]
+                            : autoDraft.blacklist.filter((x) => x !== s.name),
+                        })
+                      }
+                    />
+                    <span>
+                      <strong className="block font-mono-num">{s.label}</strong>
+                      <span className="text-[var(--fg-2)]">{s.desc}</span>
+                    </span>
+                  </span>
+                  <span className="text-[var(--fg-2)] font-mono-num">
+                    :{s.port}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </Modal>
+      )}
+
+      {/* Registry Login Modal */}
+      {loginOpen && (
+        <Modal
+          title="登录镜像仓库"
+          subtitle="支持 Docker Hub、GHCR、自建 Gitea 与自定义 OCI 仓库。"
+          onClose={() => setLoginOpen(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => setLoginOpen(false)}
+                className={`h-8 ${buttonClass}`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={!regServer.trim() || !regUser.trim() || !regPass}
+                onClick={() => {
+                  void onAction('registry.login', {
+                    platform: regPlatform,
+                    server: regServer.trim(),
+                    username: regUser.trim(),
+                    password: regPass,
+                  })
+                    .then(() => {
+                      setLoginOpen(false);
+                      setRegPass('');
+                    })
+                    .catch(() => {});
+                }}
+                className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                保存并登录
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">仓库平台</span>
+                <select
+                  value={regPlatform}
+                  onChange={(e) =>
+                    selectRegPlatform(
+                      e.target.value as
+                        | 'Docker Hub'
+                        | 'GitHub (GHCR)'
+                        | 'Gitea'
+                        | '自定义 OCI',
+                    )
+                  }
+                  className={`${fieldClass} h-9`}
+                >
+                  <option value="Docker Hub">Docker Hub</option>
+                  <option value="GitHub (GHCR)">GitHub (GHCR)</option>
+                  <option value="Gitea">Gitea</option>
+                  <option value="自定义 OCI">自定义 OCI</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">仓库地址</span>
+                <input
+                  value={regServer}
+                  readOnly={
+                    regPlatform === 'Docker Hub' ||
+                    regPlatform === 'GitHub (GHCR)'
+                  }
+                  onChange={(e) => setRegServer(e.target.value)}
+                  className={`${fieldClass} h-9 font-mono-num read-only:bg-[var(--surface-2)]`}
+                />
+              </label>
+            </div>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">用户名</span>
+              <input
+                value={regUser}
+                onChange={(e) => setRegUser(e.target.value)}
+                className={`${fieldClass} h-9`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-medium text-[var(--fg-2)]">
+                访问令牌 / 密码
+              </span>
+              <input
+                type="password"
+                value={regPass}
+                onChange={(e) => setRegPass(e.target.value)}
+                className={`${fieldClass} h-9`}
+              />
+            </label>
           </div>
         </Modal>
       )}

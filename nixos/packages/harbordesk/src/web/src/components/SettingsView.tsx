@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpCircle, Ban, BellRing,
+import {
+  ArrowUpCircle,
+  BellRing,
   Check,
   HardDrive,
   LayoutGrid,
-  LogOut,
   Monitor,
   Moon,
   Palette,
@@ -11,13 +12,10 @@ import { ArrowUpCircle, Ban, BellRing,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Settings2,
   ShieldCheck,
   Sun,
   Trash2,
-  X,
-  Zap,
 } from 'lucide-react';
 import {
   WALLPAPER_PRESETS,
@@ -40,15 +38,13 @@ import type {
 import { HostOverviewStrip } from './HostOverviewStrip';
 import { MetricsHistoryPanel } from './MetricsHistoryPanel';
 import { buttonClass, fieldClass } from './ManagementUI';
-import { BackupsPanel } from './MaintenancePanels';
 import { Modal } from './Modal';
 import { MountEditorModal } from './MountEditorModal';
-import { ScheduleField } from './ScheduleField';
 import { UsersPanel } from './UsersPanel';
 import { InfraStatusCard } from './InfraStatusCard';
-import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { TabErrorBoundary } from './TabErrorBoundary';
+import type { PageId } from '../types';
 
 const NotificationsPanel = lazy(() =>
   import('./NotificationsPanel').then((m) => ({ default: m.NotificationsPanel })),
@@ -56,14 +52,8 @@ const NotificationsPanel = lazy(() =>
 const SystemUpdateView = lazy(() =>
   import('./SystemUpdateView').then((m) => ({ default: m.SystemUpdateView })),
 );
-const DataBackupPanel = lazy(() =>
-  import('./DataBackupPanel').then((m) => ({ default: m.DataBackupPanel })),
-);
-const UpsPanel = lazy(() =>
-  import('./UpsPanel').then((m) => ({ default: m.UpsPanel })),
-);
 
-type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'notifications' | 'ups' | 'updates';
+type SettingsTab = 'general' | 'appearance' | 'resources' | 'system' | 'notifications' | 'updates';
 
 interface SettingsViewProps {
   live?: boolean;
@@ -73,10 +63,10 @@ interface SettingsViewProps {
   hardware?: HardwareInfo | null;
   isAdmin?: boolean;
   status: SystemStatus | null;
-  stacks: DemoStack[];
+  stacks?: DemoStack[];
   mounts: DemoMount[];
-  registries: DemoRegistryAccount[];
-  automation: DemoAutomation;
+  registries?: DemoRegistryAccount[];
+  automation?: DemoAutomation;
   theme?: ThemeMode;
   wallpaper?: WallpaperId;
   layoutMode?: LayoutMode;
@@ -90,14 +80,9 @@ interface SettingsViewProps {
   onPasswordChanged?: () => void | Promise<void>;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
+  onOpenApp?: (page: PageId) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
-
-const SCHEDULE_OPTIONS = [
-  { value: 'off', label: '关闭' },
-  { value: 'daily', label: '每天一次（24 小时间隔）' },
-  { value: 'weekly', label: '每周一次（7 天间隔）' },
-  { value: '0 3 * * *', label: '自定义：每天 03:00 (Cron)' },
-];
 
 function formatTempC(val?: number | null): string {
   if (val == null || !Number.isFinite(val)) return '—';
@@ -120,16 +105,6 @@ function formatDiskCapacity(bytes?: number | null): string {
   return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
-function serializeAutomation(a: DemoAutomation): string {
-  return JSON.stringify({
-    hostLabel: a.hostLabel ?? '',
-    backupSchedule: a.backupSchedule ?? 'off',
-    updateCheckSchedule: a.updateCheckSchedule ?? 'off',
-    autoUpdateSchedule: a.autoUpdateSchedule ?? 'off',
-    blacklist: a.blacklist ?? [],
-  });
-}
-
 function StatusCell({label,children}:{label:string;children:ReactNode}) {
   return <div className="settings-status-cell"><div className="text-[11px] text-[var(--fg-3)]">{label}</div><div className="settings-status-value">{children}</div></div>;
 }
@@ -145,10 +120,8 @@ export function SettingsView({
   hardware = null,
   isAdmin = true,
   status,
-  stacks,
+  stacks = [],
   mounts,
-  registries,
-  automation,
   theme = 'system',
   wallpaper = 'silk',
   layoutMode = 'desktop',
@@ -162,21 +135,30 @@ export function SettingsView({
   onPasswordChanged,
   onAction,
   onToast,
+  onOpenApp,
+  onDirtyChange,
 }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [mountModal, setMountModal] = useState<DemoMount | null>(null);
   const [notificationsDirty, setNotificationsDirty] = useState(false);
-  const [upsDirty, setUpsDirty] = useState(false);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(notificationsDirty);
+  }, [notificationsDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
 
   const handleSelectTab = (next: SettingsTab) => {
     if (next === tab) return;
     if (tab === 'notifications' && notificationsDirty) {
       if (!window.confirm('「通知与告警」有未保存修改，确定离开并放弃？')) return;
       setNotificationsDirty(false);
-    }
-    if (tab === 'ups' && upsDirty) {
-      if (!window.confirm('「电源与 UPS」有未保存修改，确定离开并放弃？')) return;
-      setUpsDirty(false);
     }
     setTab(next);
   };
@@ -189,7 +171,6 @@ export function SettingsView({
       (initialTab === 'resources' && isAdmin) ||
       (initialTab === 'system' && live) ||
       (initialTab === 'notifications' && isAdmin) ||
-      (initialTab === 'ups' && isAdmin) ||
       (initialTab === 'updates' && isAdmin)
     ) {
       setTab(initialTab);
@@ -197,85 +178,15 @@ export function SettingsView({
     onClearInitialTab?.();
   }, [initialTab, isAdmin, live, onClearInitialTab]);
 
-  // Automation draft
-  const [autoDraft, setAutoDraft] = useState<DemoAutomation>(automation);
-  const [pickerOpen, setPickerOpen] = useState(false);
-
-  // Registry login modal
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [regPlatform, setRegPlatform] = useState<
-    'Docker Hub' | 'GitHub (GHCR)' | 'Gitea' | '自定义 OCI'
-  >('Docker Hub');
-  const [regServer, setRegServer] = useState('docker.io');
-  const [regUser, setRegUser] = useState('');
-  const [regPass, setRegPass] = useState('');
-
-  function selectRegPlatform(
-    p: 'Docker Hub' | 'GitHub (GHCR)' | 'Gitea' | '自定义 OCI',
-  ) {
-    setRegPlatform(p);
-    if (p === 'Docker Hub') setRegServer('docker.io');
-    else if (p === 'GitHub (GHCR)') setRegServer('ghcr.io');
-    else if (p === 'Gitea') setRegServer('git.home.example.com');
-    else setRegServer('');
-  }
-
-  const savedAutomation = useRef(automation);
-  const [savingAutomation, setSavingAutomation] = useState(false);
-  const automationDirty = serializeAutomation(autoDraft) !== serializeAutomation(automation);
-  useEffect(() => {
-    if (!automationDirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [automationDirty]);
-  useEffect(() => {
-    const prevSaved = savedAutomation.current;
-    savedAutomation.current = automation;
-    const prevKey = serializeAutomation(prevSaved);
-    const nextKey = serializeAutomation(automation);
-    if (prevKey === nextKey) return;
-    setAutoDraft((draft) =>
-      serializeAutomation(draft) === prevKey ? automation : draft,
-    );
-  }, [automation]);
-  async function saveAutomation(scope: 'images' | 'backup' = 'images') {
-    if (savingAutomation) return;
-    const patch =
-      scope === 'backup'
-        ? { backupSchedule: autoDraft.backupSchedule }
-        : {
-            updateCheckSchedule: autoDraft.updateCheckSchedule,
-            autoUpdateSchedule: autoDraft.autoUpdateSchedule,
-            blacklist: autoDraft.blacklist,
-          };
-    const next = { ...savedAutomation.current, ...patch };
-    setSavingAutomation(true);
-    try {
-      await onAction('settings.automation', next);
-      savedAutomation.current = next;
-    } catch {
-      /* onAction surfaces the failure; do not mark the draft as saved. */
-    } finally {
-      setSavingAutomation(false);
-    }
-  }
-
   const tabs: readonly (readonly [SettingsTab, string, typeof Settings2])[] = [
     ['general', '常规与状态', Settings2],
     ['appearance', '外观与桌面', Palette],
-    ['resources', '存储与容器', HardDrive],
+    ['resources', '存储挂载', HardDrive],
     ...(live
-      ? ([['system', isAdmin ? '账户与备份' : '我的账户', ShieldCheck]] as const)
+      ? ([['system', isAdmin ? '账户与安全' : '我的账户', ShieldCheck]] as const)
       : []),
     ...(isAdmin
       ? ([['notifications', '通知与告警', BellRing]] as const)
-      : []),
-    ...(isAdmin
-      ? ([['ups', '电源与 UPS', Zap]] as const)
       : []),
     ...(isAdmin
       ? ([['updates', '系统更新', ArrowUpCircle]] as const)
@@ -641,10 +552,9 @@ export function SettingsView({
             </div>
           )}
 
-          {/* Storage connections and image maintenance */}
+          {/* Storage mounts */}
           {tab === 'resources' && <div className="space-y-5">
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-stretch">
-              <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
+            <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
                   <h2 className="text-sm font-semibold m-0">存储挂载卷</h2>
                   <button
@@ -738,223 +648,13 @@ export function SettingsView({
                   </section>
                 )}
               </section>
-
-              <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-[var(--border)]">
-                  <h2 className="text-sm font-semibold m-0">镜像仓库账号</h2>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      selectRegPlatform('Docker Hub');
-                      setRegUser('');
-                      setRegPass('');
-                      setLoginOpen(true);
-                    }}
-                    className={`inline-flex items-center gap-1 h-8 ${buttonClass}`}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> 登录仓库
-                  </button>
-                </div>
-                <div className="p-4 flex flex-col gap-2.5 flex-1">
-                  {registries.length === 0 ? (
-                    <p className="text-xs text-[var(--fg-3)] m-0 py-6 text-center">
-                      尚未登录任何镜像仓库
-                    </p>
-                  ) : (
-                    registries.map((acc) => (
-                      <div
-                        key={acc.server}
-                        className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold font-mono-num truncate">
-                            {acc.server}
-                          </div>
-                          <div className="text-[11px] text-[var(--fg-3)] mt-0.5 truncate">
-                            {acc.platform} · {acc.username}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              live
-                                ? void onAction('registry.test', {
-                                    server: acc.server,
-                                  }).catch(() => {})
-                                : onToast('演示：连接测试通过')
-                            }
-                            className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
-                          >
-                            <Check className="w-3.5 h-3.5" /> 测试
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onAction('registry.logout', {
-                                server: acc.server,
-                              }).catch(() => {})
-                            }
-                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)] text-xs font-medium shadow-[var(--shadow-sm)] cursor-pointer transition-all active:scale-[0.98]"
-                          >
-                            <LogOut className="w-3.5 h-3.5" /> 退出
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-            </div>
-            <section className="rounded-[14px] hd-card overflow-hidden flex flex-col">
-                <div className="px-5 py-3.5 border-b border-[var(--border)]">
-                  <h2 className="text-sm font-semibold m-0">容器镜像维护</h2>
-                </div>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 p-5">
-                  {[
-                    { key: 'updateCheckSchedule' as const, title: '定时镜像检查' },
-                    { key: 'autoUpdateSchedule' as const, title: '自动更新镜像' },
-                  ].map((plan) => (
-                    <div
-                      key={plan.key}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-4 flex flex-col gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--fg)]">
-                          {plan.title}
-                        </div>
-                        {workspace?.settings && (
-                          <p className="text-[11px] text-[var(--fg-3)] mt-0.5 m-0 font-mono-num">
-                            上次执行：
-                            {workspace.settings[
-                              plan.key === 'updateCheckSchedule'
-                                  ? 'lastScheduledUpdateCheck'
-                                  : 'lastScheduledAutoUpdate'
-                            ] || '尚未执行'}
-                          </p>
-                        )}
-                      </div>
-                      {live ? (
-                        <ScheduleField
-                          value={autoDraft[plan.key]}
-                          onChange={(value) =>
-                            setAutoDraft({ ...autoDraft, [plan.key]: value })
-                          }
-                        />
-                      ) : (
-                        <select
-                          value={autoDraft[plan.key]}
-                          onChange={(e) =>
-                            setAutoDraft({
-                              ...autoDraft,
-                              [plan.key]: e.target.value,
-                            })
-                          }
-                          className={`${fieldClass} h-9`}
-                        >
-                          {SCHEDULE_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <div className="px-5 py-4 border-t border-[var(--border)] flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-semibold m-0">自动更新排除项</h2>
-                      <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                        自动更新镜像时跳过以下容器
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPickerOpen(true)}
-                      className={`inline-flex items-center gap-1 h-8 ${buttonClass}`}
-                    >
-                      <Plus className="w-3.5 h-3.5" /> 添加
-                    </button>
-                  </div>
-
-                  {autoDraft.blacklist.length === 0 ? (
-                    <p className="text-xs text-[var(--fg-3)] m-0">暂无排除项</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {autoDraft.blacklist.map((item) => (
-                        <span
-                          key={item}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-[var(--border)] bg-[var(--surface-2)] font-mono-num"
-                        >
-                          <Ban className="w-3 h-3 text-[var(--warning)]" />
-                          {item}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAutoDraft({
-                                ...autoDraft,
-                                blacklist: autoDraft.blacklist.filter(
-                                  (x) => x !== item,
-                                ),
-                              })
-                            }
-                            aria-label={`移除 ${item}`}
-                            className="hover:text-[var(--danger)] cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)]/50">
-                  <span className="text-[11px] text-[var(--fg-3)]">
-                    保存后立即生效
-                  </span>
-                  <button
-                    type="button"
-                    disabled={savingAutomation}
-                    onClick={() => void saveAutomation()}
-                    className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
-                  >
-                    <Save className="w-3.5 h-3.5" /> {savingAutomation ? '保存中…' : '保存策略'}
-                  </button>
-                </div>
-              </section>
           </div>}
 
-          {/* Tab 3: Users & Backups */}
+          {/* Tab 3: Accounts & Security */}
           {tab === 'system' && live && (
             <div className="space-y-5">
-              {isAdmin && <InfraStatusCard onSelectTab={handleSelectTab} />}
+              {isAdmin && <InfraStatusCard onSelectTab={handleSelectTab} onOpenApp={onOpenApp} />}
               <UsersPanel currentUser={currentUser} onPasswordChanged={onPasswordChanged} />
-              {isAdmin && (
-                <>
-                  <WorkspaceBackupsPanel />
-                  <TabErrorBoundary label="用户数据备份">
-                    <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载用户数据备份模块…</div>}>
-                      <DataBackupPanel onToast={onToast} />
-                    </Suspense>
-                  </TabErrorBoundary>
-                  <section className="rounded-[14px] hd-card p-5 space-y-4">
-                    <h2 className="text-sm font-semibold">应用栈配置定时备份</h2>
-                    <div className="flex flex-wrap items-end justify-between gap-4">
-                      <div className="flex flex-col gap-1.5 min-w-0"><span className="text-xs text-[var(--fg-2)]">备份计划</span>
-                        <ScheduleField value={autoDraft.backupSchedule} onChange={value => setAutoDraft({...autoDraft,backupSchedule:value})} />
-                      </div>
-                      <button type="button" disabled={savingAutomation} className={buttonClass} onClick={() => void saveAutomation('backup')}>{savingAutomation ? '保存中…' : '保存计划'}</button>
-                    </div>
-                    <p className="text-[11px] text-[var(--fg-3)]">上次执行：{workspace?.settings?.lastScheduledBackup || '尚未执行'}</p>
-                  </section>
-                  <BackupsPanel
-                    backups={workspace?.backups ?? []}
-                    onAction={onAction}
-                  />
-                </>
-              )}
             </div>
           )}
 
@@ -967,16 +667,7 @@ export function SettingsView({
             </TabErrorBoundary>
           )}
 
-          {/* Tab 5: UPS Power Protection */}
-          {tab === 'ups' && isAdmin && (
-            <TabErrorBoundary label="电源与 UPS">
-              <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载 UPS 断电保护…</div>}>
-                <UpsPanel onToast={onToast} onDirtyChange={setUpsDirty} />
-              </Suspense>
-            </TabErrorBoundary>
-          )}
-
-          {/* Tab 6: NixOS Updates, Rollback, GC & Power */}
+          {/* Tab 5: NixOS Updates, Rollback, GC & Power */}
           {tab === 'updates' && isAdmin && (
             <TabErrorBoundary label="系统更新">
               <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载系统更新…</div>}>
@@ -1119,164 +810,6 @@ export function SettingsView({
         </Modal>
       )}
 
-      {/* Blacklist Container Picker Modal */}
-      {pickerOpen && (
-        <Modal
-          title="选择要排除自动更新的容器"
-          subtitle="勾选后需点击「保存策略」生效。"
-          onClose={() => setPickerOpen(false)}
-          footer={
-            <button
-              type="button"
-              onClick={() => setPickerOpen(false)}
-              className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold cursor-pointer"
-            >
-              完成
-            </button>
-          }
-        >
-          <div className="space-y-2 text-xs">
-            {(live
-              ? containers
-                  .filter((c) => c.stack)
-                  .map((c) => ({
-                    name: 'container:' + c.name,
-                    label: c.name,
-                    desc: c.image,
-                    port: 0,
-                  }))
-              : stacks.map((s) => ({ ...s, label: s.name + '_app' }))
-            ).map((s) => {
-              const checked = autoDraft.blacklist.includes(s.name);
-              return (
-                <label
-                  key={s.name}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] px-3.5 py-2.5 hover:bg-[var(--hover)]/60 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) =>
-                        setAutoDraft({
-                          ...autoDraft,
-                          blacklist: e.target.checked
-                            ? [...new Set([...autoDraft.blacklist, s.name])]
-                            : autoDraft.blacklist.filter((x) => x !== s.name),
-                        })
-                      }
-                    />
-                    <span>
-                      <strong className="block font-mono-num">{s.label}</strong>
-                      <span className="text-[var(--fg-2)]">{s.desc}</span>
-                    </span>
-                  </span>
-                  <span className="text-[var(--fg-2)] font-mono-num">
-                    :{s.port}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </Modal>
-      )}
-
-      {/* Registry Login Modal */}
-      {loginOpen && (
-        <Modal
-          title="登录镜像仓库"
-          subtitle="支持 Docker Hub、GHCR、自建 Gitea 与自定义 OCI 仓库。"
-          onClose={() => setLoginOpen(false)}
-          footer={
-            <>
-              <button
-                type="button"
-                onClick={() => setLoginOpen(false)}
-                className={`h-8 ${buttonClass}`}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!regServer.trim() || !regUser.trim() || !regPass}
-                onClick={() => {
-                  void onAction('registry.login', {
-                    platform: regPlatform,
-                    server: regServer.trim(),
-                    username: regUser.trim(),
-                    password: regPass,
-                  })
-                    .then(() => {
-                      setLoginOpen(false);
-                      setRegPass('');
-                    })
-                    .catch(() => {});
-                }}
-                className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
-              >
-                保存并登录
-              </button>
-            </>
-          }
-        >
-          <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-[var(--fg-2)]">仓库平台</span>
-                <select
-                  value={regPlatform}
-                  onChange={(e) =>
-                    selectRegPlatform(
-                      e.target.value as
-                        | 'Docker Hub'
-                        | 'GitHub (GHCR)'
-                        | 'Gitea'
-                        | '自定义 OCI',
-                    )
-                  }
-                  className={`${fieldClass} h-9`}
-                >
-                  <option value="Docker Hub">Docker Hub</option>
-                  <option value="GitHub (GHCR)">GitHub (GHCR)</option>
-                  <option value="Gitea">Gitea</option>
-                  <option value="自定义 OCI">自定义 OCI</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-[var(--fg-2)]">仓库地址</span>
-                <input
-                  value={regServer}
-                  readOnly={
-                    regPlatform === 'Docker Hub' ||
-                    regPlatform === 'GitHub (GHCR)'
-                  }
-                  onChange={(e) => setRegServer(e.target.value)}
-                  className={`${fieldClass} h-9 font-mono-num read-only:bg-[var(--surface-2)]`}
-                />
-              </label>
-            </div>
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">用户名</span>
-              <input
-                value={regUser}
-                onChange={(e) => setRegUser(e.target.value)}
-                className={`${fieldClass} h-9`}
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">
-                访问令牌 / 密码
-              </span>
-              <input
-                type="password"
-                value={regPass}
-                onChange={(e) => setRegPass(e.target.value)}
-                className={`${fieldClass} h-9`}
-              />
-            </label>
-          </div>
-        </Modal>
-      )}
     </WindowSidebarLayout>
   );
 }

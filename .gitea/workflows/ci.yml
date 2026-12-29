@@ -32,6 +32,9 @@ jobs:
       - name: Run Docker published firewall unit tests
         run: python3 nixos/tests/docker-published-firewall.py
 
+      - name: Run installer target safety guard tests
+        run: bash nixos/tests/installer-target.sh
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

@@ -186,10 +186,6 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     '';
   };
 
-  systemd.tmpfiles.rules = [
-    "d ${alertQueuePath} 2770 ${adminName} harbordesk-alert -"
-  ];
-
   systemd.services.harbordesk = {
     description = "HarborDesk NAS workbench";
     wantedBy = [ "multi-user.target" ] ++ serviceDeps;
