@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -53,8 +54,12 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 		{"webhook": map[string]any{"enabled": true, "url": ""}},
 		{"webhook": map[string]any{"enabled": true, "url": "ftp://example.com/hook"}},
 		{"webhook": map[string]any{"enabled": false, "url": "javascript:alert(1)"}},
-		{"ntfy": map[string]any{"enabled": true, "serverUrl": "https://ntfy.sh", "topic": ""}},
-		{"ntfy": map[string]any{"enabled": true, "serverUrl": "https://ntfy.sh", "topic": "bad/topic"}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "", "agentId": 1000002, "secret": "s"}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "ww123", "agentId": 0, "secret": "s"}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "ww123", "agentId": 1000002, "secret": ""}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "ww123", "agentId": 1000002, "secret": "s", "msgType": "invalid"}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "ww123", "agentId": 1000002, "secret": "s", "apiBaseUrl": "ftp://example.com"}},
+		{"wecom": map[string]any{"enabled": true, "corpId": "ww123", "agentId": 1000002, "secret": "s", "toUser": "@all\r\nbad"}},
 		{"telegram": map[string]any{"enabled": true, "botToken": "", "chatId": "123"}},
 		{"smtp": map[string]any{"enabled": true, "host": "smtp.example.com", "port": 587, "from": "a@example.com", "to": "b@example.com", "tlsMode": "invalid"}},
 		{"smtp": map[string]any{"enabled": true, "host": "smtp.example.com", "port": 70000, "from": "a@example.com", "to": "b@example.com", "tlsMode": "starttls"}},
@@ -71,10 +76,10 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 
 	// Save full settings with all secrets
 	const (
-		whSecret = "wh-super-secret"
-		ntfyTok  = "ntfy-bearer-tok"
-		tgTok    = "123456:TG-SECRET-TOKEN"
-		smtpPass = "smtp-super-pass"
+		whSecret    = "wh-super-secret"
+		wecomSecret = "wecom-app-super-secret"
+		tgTok       = "123456:TG-SECRET-TOKEN"
+		smtpPass    = "smtp-super-pass"
 	)
 	savePayload := map[string]any{
 		"enabled":              true,
@@ -82,7 +87,7 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 		"diskFreePctThreshold": 15,
 		"cooldownMinutes":      120,
 		"webhook":              map[string]any{"enabled": true, "url": "https://example.com/hook", "secret": whSecret},
-		"ntfy":                 map[string]any{"enabled": true, "serverUrl": "https://ntfy.example.com", "topic": "alerts", "token": ntfyTok},
+		"wecom":                map[string]any{"enabled": true, "corpId": "ww123456", "agentId": 1000002, "secret": wecomSecret, "toUser": "@all", "msgType": "text", "apiBaseUrl": "https://qyapi.weixin.qq.com"},
 		"telegram":             map[string]any{"enabled": true, "botToken": tgTok, "chatId": "999888"},
 		"smtp":                 map[string]any{"enabled": true, "host": "smtp.example.com", "port": 465, "username": "u", "password": smtpPass, "from": "nas@example.com", "to": "admin@example.com", "tlsMode": "tls"},
 	}
@@ -93,7 +98,7 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 		t.Fatalf("PUT settings failed: %d %s", res.StatusCode, string(rawBytes))
 	}
 	rawStr := string(rawBytes)
-	for _, secret := range []string{whSecret, ntfyTok, tgTok, smtpPass} {
+	for _, secret := range []string{whSecret, wecomSecret, tgTok, smtpPass} {
 		if strings.Contains(rawStr, secret) {
 			t.Fatalf("PUT response leaked secret %q: %s", secret, rawStr)
 		}
@@ -102,14 +107,14 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rawBytes, &view); err != nil {
 		t.Fatal(err)
 	}
-	if !view.Webhook.HasSecret || !view.Ntfy.HasToken || !view.Telegram.HasBotToken || !view.SMTP.HasPassword {
+	if !view.Webhook.HasSecret || !view.Wecom.HasSecret || !view.Telegram.HasBotToken || !view.SMTP.HasPassword {
 		t.Fatalf("expected all has* flags true, got %+v", view)
 	}
 
 	// Preserve existing secrets when omitted/empty
 	res = liveRequest(t, host, cookies, http.MethodPut, route, map[string]any{
 		"webhook":  map[string]any{"enabled": true, "url": "https://example.com/hook2", "secret": ""},
-		"ntfy":     map[string]any{"enabled": true, "serverUrl": "https://ntfy.example.com", "topic": "alerts2", "token": ""},
+		"wecom":    map[string]any{"enabled": true, "corpId": "ww123456", "agentId": 1000003, "secret": "", "toUser": "zhangsan, lisi", "msgType": "markdown", "apiBaseUrl": "https://wecom-proxy.example.com/"},
 		"telegram": map[string]any{"enabled": true, "botToken": "", "chatId": "999888"},
 		"smtp":     map[string]any{"enabled": true, "host": "smtp.example.com", "port": 465, "username": "u", "password": "", "from": "nas@example.com", "to": "admin@example.com", "tlsMode": "tls"},
 	})
@@ -121,8 +126,11 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rawBytes, &view); err != nil {
 		t.Fatal(err)
 	}
-	if !view.Webhook.HasSecret || !view.Ntfy.HasToken || !view.Telegram.HasBotToken || !view.SMTP.HasPassword {
+	if !view.Webhook.HasSecret || !view.Wecom.HasSecret || !view.Telegram.HasBotToken || !view.SMTP.HasPassword {
 		t.Fatalf("empty secrets should preserve existing secrets, got %+v", view)
+	}
+	if view.Wecom.AgentID != 1000003 || view.Wecom.MsgType != "markdown" || view.Wecom.ToUser != "zhangsan|lisi" || view.Wecom.APIBaseURL != "https://wecom-proxy.example.com" {
+		t.Fatalf("wecom fields did not update properly: %+v", view.Wecom)
 	}
 
 	// Verify persistence across server restart
@@ -143,7 +151,7 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("GET after restart failed: %d", res.StatusCode)
 	}
-	for _, secret := range []string{whSecret, ntfyTok, tgTok, smtpPass} {
+	for _, secret := range []string{whSecret, wecomSecret, tgTok, smtpPass} {
 		if strings.Contains(string(rawBytes), secret) {
 			t.Fatalf("GET response leaked secret %q", secret)
 		}
@@ -158,7 +166,7 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 	// Clear secrets via clear*: true
 	res = liveRequest(t, nextHost, cookies, http.MethodPut, route, map[string]any{
 		"webhook":  map[string]any{"enabled": true, "url": "https://example.com/hook2", "clearSecret": true},
-		"ntfy":     map[string]any{"enabled": true, "serverUrl": "https://ntfy.example.com", "topic": "alerts2", "clearToken": true},
+		"wecom":    map[string]any{"enabled": false, "corpId": "ww123456", "agentId": 1000003, "clearSecret": true, "toUser": "@all", "msgType": "text", "apiBaseUrl": ""},
 		"telegram": map[string]any{"enabled": false, "clearBotToken": true, "chatId": "999888"},
 		"smtp":     map[string]any{"enabled": true, "host": "smtp.example.com", "port": 465, "username": "u", "clearPassword": true, "from": "nas@example.com", "to": "admin@example.com", "tlsMode": "tls"},
 	})
@@ -170,7 +178,7 @@ func TestNotificationSettingsMaskPreserveClearAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rawBytes, &view); err != nil {
 		t.Fatal(err)
 	}
-	if view.Webhook.HasSecret || view.Ntfy.HasToken || view.Telegram.HasBotToken || view.SMTP.HasPassword {
+	if view.Webhook.HasSecret || view.Wecom.HasSecret || view.Telegram.HasBotToken || view.SMTP.HasPassword {
 		t.Fatalf("clear* flags did not clear secrets: %+v", view)
 	}
 }
@@ -181,12 +189,13 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 		whHits      int
 		whSigHeader string
 		whBody      []byte
-		ntfyPath    string
-		ntfyAuth    string
-		ntfyTitle   string
-		ntfyPrio    string
-		ntfyBody    string
-		tgPath      string
+		wecomTokHits int
+		wecomTokSeq  int
+		wecomSendTok string
+		wecomPath    string
+		wecomBody    map[string]any
+		wecomErrCod  int
+		tgPath       string
 		tgBody      map[string]string
 		tgStatus    = http.StatusOK
 	)
@@ -202,18 +211,33 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 	}))
 	defer whSrv.Close()
 
-	ntfySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+	wecomSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/cgi-bin/gettoken" {
+			mu.Lock()
+			wecomTokHits++
+			wecomTokSeq++
+			tok := fmt.Sprintf("wx-token-%d", wecomTokSeq)
+			mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"errcode":0,"errmsg":"ok","access_token":"%s","expires_in":7200}`, tok)
+			return
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
 		mu.Lock()
-		ntfyPath = r.URL.Path
-		ntfyAuth = r.Header.Get("Authorization")
-		ntfyTitle = r.Header.Get("Title")
-		ntfyPrio = r.Header.Get("Priority")
-		ntfyBody = string(body)
+		wecomPath = r.URL.Path
+		wecomSendTok = r.URL.Query().Get("access_token")
+		wecomBody = payload
+		errCode := wecomErrCod
+		wecomErrCod = 0
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		if errCode == 0 {
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		} else {
+			_, _ = fmt.Fprintf(w, `{"errcode":%d,"errmsg":"token error"}`, errCode)
+		}
 	}))
-	defer ntfySrv.Close()
+	defer wecomSrv.Close()
 
 	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]string
@@ -242,9 +266,9 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 	app.notifications.nowFn = func() time.Time { return now }
 
 	const (
-		whSecret = "hmac-secret-123"
-		ntfyTok  = "tk_ntfy_456"
-		tgTok    = "987654:ABC-DEF-SENSITIVE"
+		whSecret    = "hmac-secret-123"
+		wecomSecret = "wecom-app-secret-456"
+		tgTok       = "987654:ABC-DEF-SENSITIVE"
 	)
 
 	// Start with enabled=false to verify zero traffic when disabled AND test endpoint still works.
@@ -252,7 +276,7 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 		"enabled":         false,
 		"cooldownMinutes": 60,
 		"webhook":         map[string]any{"enabled": true, "url": whSrv.URL + "/hook", "secret": whSecret},
-		"ntfy":            map[string]any{"enabled": true, "serverUrl": ntfySrv.URL, "topic": "homelab", "token": ntfyTok},
+		"wecom":           map[string]any{"enabled": true, "corpId": "ww999", "agentId": 1000008, "secret": wecomSecret, "toUser": "@all", "msgType": "text", "apiBaseUrl": wecomSrv.URL},
 		"telegram":        map[string]any{"enabled": true, "botToken": tgTok, "chatId": "-100123"},
 	})
 	res.Body.Close()
@@ -291,11 +315,30 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 	if whSigHeader != wantSig {
 		t.Fatalf("webhook signature mismatch: got %q want %q", whSigHeader, wantSig)
 	}
-	if ntfyPath != "/homelab" || ntfyAuth != "Bearer "+ntfyTok || ntfyPrio != "default" || ntfyTitle == "" || ntfyBody == "" {
-		t.Fatalf("unexpected ntfy request: path=%q auth=%q prio=%q title=%q body=%q", ntfyPath, ntfyAuth, ntfyPrio, ntfyTitle, ntfyBody)
+	if wecomPath != "/cgi-bin/message/send" || wecomSendTok != "wx-token-1" || wecomBody["msgtype"] != "text" || wecomBody["touser"] != "@all" || int(wecomBody["agentid"].(float64)) != 1000008 {
+		t.Fatalf("unexpected wecom request: path=%q tok=%q body=%+v", wecomPath, wecomSendTok, wecomBody)
+	}
+	if wecomTokHits != 1 {
+		t.Fatalf("expected 1 gettoken call, got %d", wecomTokHits)
 	}
 	if tgPath != "/bot"+tgTok+"/sendMessage" || tgBody["chat_id"] != "-100123" || tgBody["text"] == "" {
 		t.Fatalf("unexpected telegram request: path=%q body=%+v", tgPath, tgBody)
+	}
+	mu.Unlock()
+
+	// Expired token (42001) refreshes once and retries seamlessly
+	mu.Lock()
+	wecomErrCod = 42001
+	mu.Unlock()
+	res = liveRequest(t, host, cookies, http.MethodPost, "/api/harbordesk/notifications/test", map[string]any{"channel": "wecom"})
+	wxRetryBody, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(wxRetryBody), `"ok":true`) {
+		t.Fatalf("expected wecom token refresh retry to succeed, got: %s", string(wxRetryBody))
+	}
+	mu.Lock()
+	if wecomTokHits != 2 || wecomSendTok != "wx-token-2" {
+		t.Fatalf("expected token refresh to wx-token-2 (hits=2), got hits=%d tok=%q", wecomTokHits, wecomSendTok)
 	}
 	mu.Unlock()
 
@@ -328,8 +371,27 @@ func TestNotificationChannelsTestCooldownAndAlertQueue(t *testing.T) {
 	if whHits != beforeHits+1 {
 		t.Fatalf("expected exactly 1 webhook hit after cooldown dedup, got %d", whHits-beforeHits)
 	}
-	if ntfyPrio != "urgent" {
-		t.Fatalf("critical alert should use ntfy priority urgent, got %q", ntfyPrio)
+	if wecomTokHits != 2 {
+		t.Fatalf("expected cached token reused across alerts (hits=2), got %d", wecomTokHits)
+	}
+	mu.Unlock()
+
+	// WeCom markdown mode uses color="warning" for critical alerts and normalizes toUser
+	res = liveRequest(t, host, cookies, http.MethodPut, "/api/harbordesk/notifications/settings", map[string]any{
+		"wecom": map[string]any{"enabled": true, "corpId": "ww999", "agentId": 1000008, "toUser": "alice, bob", "msgType": "markdown", "apiBaseUrl": wecomSrv.URL},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("switch wecom to markdown failed: %d", res.StatusCode)
+	}
+	res = liveRequest(t, host, cookies, http.MethodPost, "/api/harbordesk/notifications/test", map[string]any{"channel": "wecom"})
+	res.Body.Close()
+	mu.Lock()
+	if wecomBody["msgtype"] != "markdown" || wecomBody["touser"] != "alice|bob" {
+		t.Fatalf("expected wecom markdown msgtype and touser=alice|bob, got %+v", wecomBody)
+	}
+	if md, ok := wecomBody["markdown"].(map[string]any); !ok || !strings.Contains(fmt.Sprint(md["content"]), `color="info"`) {
+		t.Fatalf("unexpected wecom markdown body: %+v", wecomBody)
 	}
 	mu.Unlock()
 
@@ -459,7 +521,7 @@ func TestNotificationSecretsEncryptedAtRestAndLegacyMigration(t *testing.T) {
 		"diskFreePctThreshold": 10,
 		"cooldownMinutes": 60,
 		"webhook": {"enabled": true, "url": "https://example.com/hook", "secret": "legacy-wh-plain"},
-		"ntfy": {"enabled": true, "serverUrl": "https://ntfy.example.com", "topic": "t", "token": "legacy-ntfy-plain"},
+		"wecom": {"enabled": true, "corpId": "ww1", "agentId": 1000002, "secret": "legacy-wecom-plain", "toUser": "@all", "msgType": "text", "apiBaseUrl": "https://qyapi.weixin.qq.com"},
 		"telegram": {"enabled": true, "botToken": "legacy-tg-plain", "chatId": "1"},
 		"smtp": {"enabled": true, "host": "smtp.example.com", "port": 587, "username": "u", "password": "legacy-smtp-plain", "from": "a@example.com", "to": "b@example.com", "tlsMode": "starttls"}
 	}`
@@ -471,7 +533,7 @@ func TestNotificationSecretsEncryptedAtRestAndLegacyMigration(t *testing.T) {
 		t.Fatalf("failed to load legacy plaintext settings: %v", err)
 	}
 	if reloaded.settings.Webhook.Secret != "legacy-wh-plain" ||
-		reloaded.settings.Ntfy.Token != "legacy-ntfy-plain" ||
+		reloaded.settings.Wecom.Secret != "legacy-wecom-plain" ||
 		reloaded.settings.Telegram.BotToken != "legacy-tg-plain" ||
 		reloaded.settings.SMTP.Password != "legacy-smtp-plain" {
 		t.Fatalf("legacy plaintext secrets not read back properly: %+v", reloaded.settings)
@@ -491,7 +553,7 @@ func TestNotificationSecretsEncryptedAtRestAndLegacyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawStr := string(raw)
-	for _, plain := range []string{"legacy-wh-plain", "legacy-ntfy-plain", "legacy-tg-plain", "legacy-smtp-plain"} {
+	for _, plain := range []string{"legacy-wh-plain", "legacy-wecom-plain", "legacy-tg-plain", "legacy-smtp-plain"} {
 		if strings.Contains(rawStr, plain) {
 			t.Fatalf("persisted settings leaked plaintext secret %q: %s", plain, rawStr)
 		}
@@ -502,7 +564,7 @@ func TestNotificationSecretsEncryptedAtRestAndLegacyMigration(t *testing.T) {
 	}
 	for name, val := range map[string]string{
 		"webhook.secret":    disk.Webhook.Secret,
-		"ntfy.token":        disk.Ntfy.Token,
+		"wecom.secret":      disk.Wecom.Secret,
 		"telegram.botToken": disk.Telegram.BotToken,
 		"smtp.password":     disk.SMTP.Password,
 	} {
@@ -543,10 +605,10 @@ func TestNotificationRedirectAndLinkLocalBlocked(t *testing.T) {
 	}, alertPayload{Title: "t"}); err == nil {
 		t.Fatal("expected webhook redirect to fail instead of following")
 	}
-	if err := app.notifications.sendNtfy(context.Background(), ntfyStored{
-		Enabled: true, ServerURL: redirSrv.URL, Topic: "alerts", Token: "tok",
+	if err := app.notifications.sendWecom(context.Background(), wecomStored{
+		Enabled: true, CorpID: "ww1", AgentID: 1000002, Secret: "sec", ToUser: "@all", MsgType: "text", APIBaseURL: redirSrv.URL,
 	}, alertPayload{Title: "t"}); err == nil {
-		t.Fatal("expected ntfy redirect to fail instead of following")
+		t.Fatal("expected wecom redirect to fail instead of following")
 	}
 	if targetHits != 0 {
 		t.Fatalf("redirect target received %d hits, expected 0", targetHits)

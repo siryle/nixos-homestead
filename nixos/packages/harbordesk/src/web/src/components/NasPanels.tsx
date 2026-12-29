@@ -4,6 +4,7 @@ import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { MetricsHistoryPanel } from './MetricsHistoryPanel';
 import { request } from '../api';
+import { startDiskSelfTest } from '../hostApi';
 import { formatBytes } from '../lib/format';
 
 const card = 'hd-card rounded-[14px] p-4 space-y-3 text-xs';
@@ -253,15 +254,47 @@ type Disk = {
   sleepMinutes?: number;
 };
 type Point = { at: number; sample: Sample };
-export function DiskHealth() {
+export function DiskHealth({
+  helperConnected = false,
+  smartctlReady = false,
+  smartLoading = false,
+  onOpenSmart,
+  onToast,
+}: {
+  helperConnected?: boolean;
+  smartctlReady?: boolean;
+  smartLoading?: boolean;
+  onOpenSmart?: (devicePath: string) => void;
+  onToast?: (msg: string) => void;
+} = {}) {
   const r = useReading<{ disks: Disk[]; series: Record<string, Point[]> }>('disks');
   const [disk, choose] = useState<Disk>(),
-    [minutes, setMinutes] = useState(20);
+    [minutes, setMinutes] = useState(20),
+    [testingKey, setTestingKey] = useState('');
+
+  async function runSelfTest(path: string, mode: 'short' | 'long') {
+    const key = `${path}:${mode}`;
+    setTestingKey(key);
+    try {
+      const res = await startDiskSelfTest(path, mode);
+      onToast?.(res.output || (mode === 'short' ? '已启动短期自检' : '已启动长期自检'));
+    } catch (err) {
+      onToast?.(`启动自检失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTestingKey('');
+    }
+  }
+
   return (
     <>
-      <div className="flex gap-3 items-center">
-        <span className={muted}>每 15 分钟采样 · 近 30 天 · 休眠时跳过 SMART</span>
-        <button className={buttonClass} onClick={r.refresh}>
+      <div className="flex flex-wrap gap-3 items-center justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={muted}>每 15 分钟采样 · 近 30 天 · 休眠时跳过 SMART</span>
+          <span className="text-[11px] px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]">
+            {smartctlReady ? 'smartmontools 已就绪' : 'smartmontools 未就绪'}
+          </span>
+        </div>
+        <button type="button" className={`h-8 ${buttonClass}`} onClick={r.refresh}>
           刷新趋势
         </button>
       </div>
@@ -272,16 +305,18 @@ export function DiskHealth() {
           awake = pts.filter((p, i) => i && pts[i - 1].sample.standby && !p.sample.standby);
         const valid = pts.filter((p) => p.sample.tempC != null),
           first = pts.find((p) => p.sample.reallocated != null || p.sample.pending != null)?.sample;
+        const canTest = helperConnected && smartctlReady && !testingKey;
         return (
           <section key={d.path} className={card}>
             <div className="flex flex-wrap items-center gap-2">
               <strong className="mr-auto text-sm">
                 {d.model} · {d.path}
               </strong>
-              {s.standby ? '休眠中' : d.kind}
+              <span className="text-[var(--fg-2)]">{s.standby ? '休眠中' : d.kind}</span>
               {d.kind === 'HDD' && d.serial && d.path.startsWith('/dev/sd') && (
                 <button
-                  className={buttonClass}
+                  type="button"
+                  className={`h-7 px-2.5 ${buttonClass}`}
                   onClick={() => {
                     choose(d);
                     setMinutes(d.sleepMinutes ?? 20);
@@ -295,6 +330,32 @@ export function DiskHealth() {
                       : '关闭'}
                 </button>
               )}
+              {onOpenSmart && (
+                <button
+                  type="button"
+                  disabled={smartLoading || !helperConnected}
+                  className={`h-7 px-2.5 ${buttonClass}`}
+                  onClick={() => onOpenSmart(d.path)}
+                >
+                  SMART 详情
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canTest}
+                className={`h-7 px-2.5 ${buttonClass}`}
+                onClick={() => void runSelfTest(d.path, 'short')}
+              >
+                {testingKey === `${d.path}:short` ? '启动中…' : '短期自检'}
+              </button>
+              <button
+                type="button"
+                disabled={!canTest}
+                className={`h-7 px-2.5 ${buttonClass}`}
+                onClick={() => void runSelfTest(d.path, 'long')}
+              >
+                {testingKey === `${d.path}:long` ? '启动中…' : '长期自检'}
+              </button>
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {Object.entries({

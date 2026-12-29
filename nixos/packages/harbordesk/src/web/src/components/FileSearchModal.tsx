@@ -227,8 +227,8 @@ export function FileSearchModal({
         id: 'settings:notifications',
         group: 'settings',
         title: '通知与告警',
-        subtitle: '控制面板 · Webhook / ntfy / Telegram / SMTP',
-        keywords: 'notifications alerts webhook ntfy telegram smtp 通知 告警',
+        subtitle: '控制面板 · Webhook / 企业微信 / Telegram / SMTP',
+        keywords: 'notifications alerts webhook wecom wechat telegram smtp 通知 告警 企业微信',
         settingsTab: 'notifications',
       });
       push({

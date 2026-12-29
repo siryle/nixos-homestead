@@ -18,7 +18,6 @@ import {
   mountMergerFSPool,
   saveMergerFSPool,
   saveSMBShare,
-  startDiskSelfTest,
   unmountManagedDisk,
   unmountMergerFSPool,
   type HostDiskDevice,
@@ -35,7 +34,7 @@ import { Modal } from './Modal';
 
 import {DiskHealth} from './NasPanels';
 import { MediaVolumes } from './MediaVolumes';
-type DiskTab = 'external' | 'health' | 'disks' | 'mounts' | 'init' | 'smart';
+type DiskTab = 'external' | 'health' | 'disks' | 'mounts' | 'init';
 
 export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   const [tab, setTab] = useState<DiskTab>('disks');
@@ -310,8 +309,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
     { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert },
     { id: 'external' as const, label: '外接设备', icon: Usb },
     { id: 'init' as const, label: '初始化新盘向导', icon: Plus },
-    {id:'health' as const,label:'健康与休眠',icon:Activity},
-    { id: 'smart' as const, label: 'SMART 自检', icon: Activity },
+    { id: 'health' as const, label: '健康与休眠', icon: Activity },
   ];
 
   return (
@@ -728,52 +726,17 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
           </section>
         )}
 
-        {tab==='health'&&<DiskHealth/>}
-        {tab === 'smart' && (
-          <section className="rounded-[14px] hd-card overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--border)]">
-              <h2 className="text-sm font-semibold m-0">SMART 自检</h2>
-              <p className="text-[11px] text-[var(--fg-3)] m-0 mt-0.5">
-                {overview?.smartctlReady ? 'smartmontools 已就绪' : '当前环境未安装 smartmontools，部署 NixOS 模块后可用'}
-              </p>
-            </div>
-            <div className="divide-y divide-[var(--border)]">
-              {disks.map((d) => (
-                <div key={d.path} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-semibold font-mono-num">{d.path}</div>
-                    <div className="text-[11px] text-[var(--fg-3)]">{d.model}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!overview?.helperConnected || !overview?.smartctlReady}
-                      onClick={() =>
-                        void startDiskSelfTest(d.path, 'short')
-                          .then((r) => onToast(r.output || '已启动短期自检'))
-                          .catch((err) => onToast(`启动自检失败：${err instanceof Error ? err.message : String(err)}`))
-                      }
-                      className={`h-8 ${buttonClass}`}
-                    >
-                      短期自检
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!overview?.helperConnected || !overview?.smartctlReady}
-                      onClick={() =>
-                        void startDiskSelfTest(d.path, 'long')
-                          .then((r) => onToast(r.output || '已启动长期自检'))
-                          .catch((err) => onToast(`启动自检失败：${err instanceof Error ? err.message : String(err)}`))
-                      }
-                      className={`h-8 ${buttonClass}`}
-                    >
-                      长期自检
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
+        {tab === 'health' && (
+          <DiskHealth
+            helperConnected={Boolean(overview?.helperConnected)}
+            smartctlReady={Boolean(overview?.smartctlReady)}
+            smartLoading={smartLoading}
+            onOpenSmart={(path) => {
+              const dev = disks.find((d) => d.path === path);
+              if (dev) void openSMART(dev);
+            }}
+            onToast={onToast}
+          />
         )}
       </div>
 

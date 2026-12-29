@@ -77,11 +77,16 @@ type webhookStored struct {
 	Secret  string `json:"secret,omitempty"`
 }
 
-type ntfyStored struct {
-	Enabled   bool   `json:"enabled"`
-	ServerURL string `json:"serverUrl"`
-	Topic     string `json:"topic"`
-	Token     string `json:"token,omitempty"`
+const defaultWecomAPIBaseURL = "https://qyapi.weixin.qq.com"
+
+type wecomStored struct {
+	Enabled    bool   `json:"enabled"`
+	CorpID     string `json:"corpId"`
+	AgentID    int    `json:"agentId"`
+	Secret     string `json:"secret,omitempty"`
+	ToUser     string `json:"toUser"`
+	MsgType    string `json:"msgType"` // text | markdown
+	APIBaseURL string `json:"apiBaseUrl,omitempty"`
 }
 
 type telegramStored struct {
@@ -108,7 +113,7 @@ type notificationSettingsStored struct {
 	CooldownMinutes      int                `json:"cooldownMinutes"`
 	Events               notificationEvents `json:"events"`
 	Webhook              webhookStored      `json:"webhook"`
-	Ntfy                 ntfyStored         `json:"ntfy"`
+	Wecom                wecomStored        `json:"wecom"`
 	Telegram             telegramStored     `json:"telegram"`
 	SMTP                 smtpStored         `json:"smtp"`
 }
@@ -119,11 +124,14 @@ type webhookView struct {
 	HasSecret bool   `json:"hasSecret"`
 }
 
-type ntfyView struct {
-	Enabled   bool   `json:"enabled"`
-	ServerURL string `json:"serverUrl"`
-	Topic     string `json:"topic"`
-	HasToken  bool   `json:"hasToken"`
+type wecomView struct {
+	Enabled    bool   `json:"enabled"`
+	CorpID     string `json:"corpId"`
+	AgentID    int    `json:"agentId"`
+	HasSecret  bool   `json:"hasSecret"`
+	ToUser     string `json:"toUser"`
+	MsgType    string `json:"msgType"`
+	APIBaseURL string `json:"apiBaseUrl"`
 }
 
 type telegramView struct {
@@ -150,7 +158,7 @@ type notificationSettingsView struct {
 	CooldownMinutes      int                `json:"cooldownMinutes"`
 	Events               notificationEvents `json:"events"`
 	Webhook              webhookView        `json:"webhook"`
-	Ntfy                 ntfyView           `json:"ntfy"`
+	Wecom                wecomView          `json:"wecom"`
 	Telegram             telegramView       `json:"telegram"`
 	SMTP                 smtpView           `json:"smtp"`
 }
@@ -162,12 +170,15 @@ type webhookUpdate struct {
 	ClearSecret bool   `json:"clearSecret,omitempty"`
 }
 
-type ntfyUpdate struct {
-	Enabled    bool   `json:"enabled"`
-	ServerURL  string `json:"serverUrl"`
-	Topic      string `json:"topic"`
-	Token      string `json:"token,omitempty"`
-	ClearToken bool   `json:"clearToken,omitempty"`
+type wecomUpdate struct {
+	Enabled     bool   `json:"enabled"`
+	CorpID      string `json:"corpId"`
+	AgentID     int    `json:"agentId"`
+	Secret      string `json:"secret,omitempty"`
+	ClearSecret bool   `json:"clearSecret,omitempty"`
+	ToUser      string `json:"toUser"`
+	MsgType     string `json:"msgType"`
+	APIBaseURL  string `json:"apiBaseUrl"`
 }
 
 type telegramUpdate struct {
@@ -196,7 +207,7 @@ type notificationSettingsUpdate struct {
 	CooldownMinutes      *int                `json:"cooldownMinutes,omitempty"`
 	Events               *notificationEvents `json:"events,omitempty"`
 	Webhook              *webhookUpdate      `json:"webhook,omitempty"`
-	Ntfy                 *ntfyUpdate         `json:"ntfy,omitempty"`
+	Wecom                *wecomUpdate        `json:"wecom,omitempty"`
 	Telegram             *telegramUpdate     `json:"telegram,omitempty"`
 	SMTP                 *smtpUpdate         `json:"smtp,omitempty"`
 }
@@ -255,6 +266,12 @@ type queuedEngineAlert struct {
 	resolve  bool
 }
 
+type wecomTokenCache struct {
+	keyHash   string
+	token     string
+	expiresAt time.Time
+}
+
 type notificationManager struct {
 	mu           sync.Mutex
 	settingsDoc  *workspace.Document
@@ -265,6 +282,7 @@ type notificationManager struct {
 	history      []NotificationHistoryEntry
 	cooldowns    map[string]time.Time
 	activeAlerts map[string]activeAlertState
+	wecomToken   wecomTokenCache
 	httpClient   *http.Client
 	host         string
 	dataDir      string
@@ -282,7 +300,7 @@ func isBlockedNotificationIP(ip net.IP) bool {
 	}
 	if ip4 := ip.To4(); ip4 != nil {
 		// Block unspecified / "this host" (0.0.0.0/8) and link-local / cloud metadata (169.254.0.0/16).
-		// RFC1918 and loopback remain allowed for self-hosted homelab ntfy/webhooks.
+		// RFC1918 and loopback remain allowed for self-hosted homelab webhooks/proxies.
 		return ip4[0] == 0 || (ip4[0] == 169 && ip4[1] == 254)
 	}
 	return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
@@ -349,8 +367,8 @@ func encryptNotificationSecrets(st notificationSettingsStored) (notificationSett
 			return st, err
 		}
 	}
-	if out.Ntfy.Token != "" {
-		if out.Ntfy.Token, err = fsstore.ProtectConfigJSON(out.Ntfy.Token); err != nil {
+	if out.Wecom.Secret != "" {
+		if out.Wecom.Secret, err = fsstore.ProtectConfigJSON(out.Wecom.Secret); err != nil {
 			return st, err
 		}
 	}
@@ -380,7 +398,7 @@ func decryptNotificationSecrets(st *notificationSettingsStored) {
 		return plain
 	}
 	st.Webhook.Secret = decrypt("webhook.secret", st.Webhook.Secret)
-	st.Ntfy.Token = decrypt("ntfy.token", st.Ntfy.Token)
+	st.Wecom.Secret = decrypt("wecom.secret", st.Wecom.Secret)
 	st.Telegram.BotToken = decrypt("telegram.botToken", st.Telegram.BotToken)
 	st.SMTP.Password = decrypt("smtp.password", st.SMTP.Password)
 }
@@ -392,6 +410,11 @@ func defaultNotificationSettings() notificationSettingsStored {
 		DiskFreePctThreshold: defaultDiskFreePct,
 		CooldownMinutes:      defaultCooldownMinutes,
 		Events:               defaultNotificationEvents(),
+		Wecom: wecomStored{
+			ToUser:     "@all",
+			MsgType:    "text",
+			APIBaseURL: defaultWecomAPIBaseURL,
+		},
 		SMTP: smtpStored{
 			Port:    587,
 			TLSMode: "starttls",
@@ -577,11 +600,14 @@ func (nm *notificationManager) viewLocked() notificationSettingsView {
 			URL:       st.Webhook.URL,
 			HasSecret: st.Webhook.Secret != "",
 		},
-		Ntfy: ntfyView{
-			Enabled:   st.Ntfy.Enabled,
-			ServerURL: st.Ntfy.ServerURL,
-			Topic:     st.Ntfy.Topic,
-			HasToken:  st.Ntfy.Token != "",
+		Wecom: wecomView{
+			Enabled:    st.Wecom.Enabled,
+			CorpID:     st.Wecom.CorpID,
+			AgentID:    st.Wecom.AgentID,
+			HasSecret:  st.Wecom.Secret != "",
+			ToUser:     normalizeWecomToUser(st.Wecom.ToUser),
+			MsgType:    normalizeWecomMsgType(st.Wecom.MsgType),
+			APIBaseURL: normalizeWecomAPIBaseURL(st.Wecom.APIBaseURL),
 		},
 		Telegram: telegramView{
 			Enabled:     st.Telegram.Enabled,
@@ -699,28 +725,59 @@ func applyNotificationUpdate(cur notificationSettingsStored, upd notificationSet
 			next.Webhook.Secret = s
 		}
 	}
-	if upd.Ntfy != nil {
-		u, err := validateHTTPURL(upd.Ntfy.ServerURL, upd.Ntfy.Enabled, "ntfy 服务地址")
+	if upd.Wecom != nil {
+		corpID := strings.TrimSpace(upd.Wecom.CorpID)
+		if corpID != "" && strings.ContainsAny(corpID, " \t\r\n/") {
+			return cur, errors.New("企业微信 CorpID 格式无效")
+		}
+		if upd.Wecom.AgentID < 0 || (upd.Wecom.Enabled && upd.Wecom.AgentID <= 0) {
+			return cur, errors.New("企业微信 AgentID 必须为正整数")
+		}
+		msgType := strings.ToLower(strings.TrimSpace(upd.Wecom.MsgType))
+		if msgType == "" {
+			msgType = "text"
+		}
+		if msgType != "text" && msgType != "markdown" {
+			return cur, errors.New("企业微信 msgType 仅支持 text 或 markdown")
+		}
+		if hasCRLF(upd.Wecom.ToUser) {
+			return cur, errors.New("企业微信接收成员不能包含换行符")
+		}
+		toUser := normalizeWecomToUser(upd.Wecom.ToUser)
+		baseRaw := strings.TrimSpace(upd.Wecom.APIBaseURL)
+		if baseRaw == "" {
+			baseRaw = defaultWecomAPIBaseURL
+		}
+		baseURL, err := validateHTTPURL(baseRaw, true, "企业微信 API 地址")
 		if err != nil {
 			return cur, err
 		}
-		topic := strings.TrimSpace(upd.Ntfy.Topic)
-		if upd.Ntfy.Enabled && topic == "" {
-			return cur, errors.New("ntfy Topic 不能为空")
-		}
-		if topic != "" && strings.ContainsAny(topic, "/\\ \t\r\n") {
-			return cur, errors.New("ntfy Topic 不能包含斜杠或空白字符")
-		}
-		next.Ntfy.Enabled = upd.Ntfy.Enabled
-		next.Ntfy.ServerURL = strings.TrimRight(u, "/")
-		next.Ntfy.Topic = topic
-		if upd.Ntfy.ClearToken {
-			next.Ntfy.Token = ""
-		} else if tok := strings.TrimSpace(upd.Ntfy.Token); tok != "" {
-			if hasCRLF(tok) {
-				return cur, errors.New("ntfy Token 不能包含换行符")
+		baseURL = strings.TrimRight(baseURL, "/")
+
+		next.Wecom.Enabled = upd.Wecom.Enabled
+		next.Wecom.CorpID = corpID
+		next.Wecom.AgentID = upd.Wecom.AgentID
+		next.Wecom.ToUser = toUser
+		next.Wecom.MsgType = msgType
+		next.Wecom.APIBaseURL = baseURL
+		if upd.Wecom.ClearSecret {
+			next.Wecom.Secret = ""
+		} else if sec := strings.TrimSpace(upd.Wecom.Secret); sec != "" {
+			if hasCRLF(sec) {
+				return cur, errors.New("企业微信 Secret 不能包含换行符")
 			}
-			next.Ntfy.Token = tok
+			next.Wecom.Secret = sec
+		}
+		if next.Wecom.Enabled {
+			if next.Wecom.CorpID == "" {
+				return cur, errors.New("启用企业微信通知前请填写 CorpID")
+			}
+			if next.Wecom.AgentID <= 0 {
+				return cur, errors.New("启用企业微信通知前请填写 AgentID")
+			}
+			if next.Wecom.Secret == "" {
+				return cur, errors.New("启用企业微信通知前请填写应用 Secret")
+			}
 		}
 	}
 	if upd.Telegram != nil {
@@ -871,6 +928,9 @@ func (s *Server) notificationSettingsHandler(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		nm.settings = next
+		if upd.Wecom != nil {
+			nm.wecomToken = wecomTokenCache{}
+		}
 		view := nm.viewLocked()
 		nm.mu.Unlock()
 		writeJSON(w, http.StatusOK, view)
@@ -907,8 +967,8 @@ func (s *Server) notificationTestHandler(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	req.Channel = strings.ToLower(strings.TrimSpace(req.Channel))
-	if req.Channel != "" && req.Channel != "webhook" && req.Channel != "ntfy" && req.Channel != "telegram" && req.Channel != "smtp" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持的通知渠道（仅支持 webhook、ntfy、telegram、smtp）"})
+	if req.Channel != "" && req.Channel != "webhook" && req.Channel != "wecom" && req.Channel != "telegram" && req.Channel != "smtp" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持的通知渠道（仅支持 webhook、wecom、telegram、smtp）"})
 		return
 	}
 	results, overallOK := s.notifications.sendTest(r.Context(), req.Channel)
@@ -1108,8 +1168,8 @@ func (nm *notificationManager) sendTest(ctx context.Context, channel string) ([]
 		if st.Webhook.Enabled {
 			targets = append(targets, "webhook")
 		}
-		if st.Ntfy.Enabled {
-			targets = append(targets, "ntfy")
+		if st.Wecom.Enabled {
+			targets = append(targets, "wecom")
 		}
 		if st.Telegram.Enabled {
 			targets = append(targets, "telegram")
@@ -1446,8 +1506,8 @@ func enabledChannels(st notificationSettingsStored) []string {
 	if st.Webhook.Enabled {
 		out = append(out, "webhook")
 	}
-	if st.Ntfy.Enabled {
-		out = append(out, "ntfy")
+	if st.Wecom.Enabled {
+		out = append(out, "wecom")
 	}
 	if st.Telegram.Enabled {
 		out = append(out, "telegram")
@@ -1489,8 +1549,8 @@ func (nm *notificationManager) sendToChannel(ctx context.Context, st notificatio
 	switch channel {
 	case "webhook":
 		return nm.sendWebhook(chCtx, st.Webhook, p)
-	case "ntfy":
-		return nm.sendNtfy(chCtx, st.Ntfy, p)
+	case "wecom":
+		return nm.sendWecom(chCtx, st.Wecom, p)
 	case "telegram":
 		return nm.sendTelegram(chCtx, st.Telegram, p)
 	case "smtp":
@@ -1531,54 +1591,216 @@ func (nm *notificationManager) sendWebhook(ctx context.Context, cfg webhookStore
 	return nil
 }
 
-func ntfyPriority(severity string) string {
-	switch strings.ToLower(severity) {
-	case "critical", "error":
-		return "urgent"
-	case "warning", "warn":
-		return "high"
+func normalizeWecomMsgType(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "markdown") {
+		return "markdown"
+	}
+	return "text"
+}
+
+func normalizeWecomAPIBaseURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" {
+		return defaultWecomAPIBaseURL
+	}
+	return s
+}
+
+func normalizeWecomToUser(raw string) string {
+	parts := strings.FieldsFunc(strings.TrimSpace(raw), func(r rune) bool {
+		return r == '|' || r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t'
+	})
+	if len(parts) == 0 {
+		return "@all"
+	}
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return "@all"
+	}
+	return strings.Join(out, "|")
+}
+
+func wecomMarkdownColor(severity string) string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical", "error", "warning", "warn":
+		return "warning"
 	default:
-		return "default"
+		return "info"
 	}
 }
 
-func (nm *notificationManager) sendNtfy(ctx context.Context, cfg ntfyStored, p alertPayload) error {
-	serverURL, err := validateHTTPURL(cfg.ServerURL, true, "ntfy 服务地址")
-	if err != nil {
-		return err
-	}
-	topic := strings.TrimSpace(cfg.Topic)
-	if topic == "" || strings.ContainsAny(topic, "/\\ \t\r\n") {
-		return errors.New("ntfy Topic 未配置或无效")
-	}
-	endpoint := strings.TrimRight(serverURL, "/") + "/" + url.PathEscape(topic)
-	text := p.Body
-	if text == "" {
-		text = p.Title
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(text))
-	if err != nil {
-		return errors.New("构造 ntfy 请求失败")
-	}
-	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	req.Header.Set("Title", stripCRLF(p.Title))
-	req.Header.Set("Priority", ntfyPriority(p.Severity))
-	if cfg.Token != "" {
-		if hasCRLF(cfg.Token) {
-			return errors.New("ntfy Token 无效")
+func wecomCacheKeyHash(baseURL, corpID, secret string) string {
+	sum := sha256.Sum256([]byte(baseURL + "\x00" + corpID + "\x00" + secret))
+	return hex.EncodeToString(sum[:])
+}
+
+func (nm *notificationManager) getWecomAccessToken(ctx context.Context, baseURL, corpID, secret string, forceRefresh bool) (string, error) {
+	keyHash := wecomCacheKeyHash(baseURL, corpID, secret)
+	now := nm.nowFn()
+	if !forceRefresh {
+		nm.mu.Lock()
+		cached := nm.wecomToken
+		nm.mu.Unlock()
+		if cached.keyHash == keyHash && cached.token != "" && now.Before(cached.expiresAt) {
+			return cached.token, nil
 		}
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+
+	endpoint := baseURL + "/cgi-bin/gettoken?corpid=" + url.QueryEscape(corpID) + "&corpsecret=" + url.QueryEscape(secret)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", errors.New("构造企业微信 token 请求失败")
 	}
 	resp, err := nm.httpClient.Do(req)
 	if err != nil {
-		return errors.New("ntfy 请求失败或超时")
+		// Never return raw *url.Error because it contains corpsecret in the query string.
+		return "", errors.New("获取企业微信 access_token 失败或超时")
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy 返回 HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("企业微信 token 接口返回 HTTP %d", resp.StatusCode)
 	}
-	return nil
+	var tokResp struct {
+		ErrCode     int    `json:"errcode"`
+		ErrMsg      string `json:"errmsg"`
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(respBody, &tokResp); err != nil {
+		return "", errors.New("企业微信 token 响应格式无效")
+	}
+	if tokResp.ErrCode != 0 {
+		if msg := stripCRLF(tokResp.ErrMsg); msg != "" {
+			return "", fmt.Errorf("获取企业微信 token 失败（%d）：%s", tokResp.ErrCode, msg)
+		}
+		return "", fmt.Errorf("获取企业微信 token 失败（%d）", tokResp.ErrCode)
+	}
+	if strings.TrimSpace(tokResp.AccessToken) == "" {
+		return "", errors.New("企业微信未返回有效 access_token")
+	}
+	ttl := time.Duration(tokResp.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 7200 * time.Second
+	}
+	if ttl > 2*time.Minute {
+		ttl -= 2 * time.Minute
+	} else {
+		ttl = ttl / 2
+	}
+	nm.mu.Lock()
+	nm.wecomToken = wecomTokenCache{
+		keyHash:   keyHash,
+		token:     tokResp.AccessToken,
+		expiresAt: now.Add(ttl),
+	}
+	nm.mu.Unlock()
+	return tokResp.AccessToken, nil
+}
+
+func (nm *notificationManager) sendWecom(ctx context.Context, cfg wecomStored, p alertPayload) error {
+	corpID := strings.TrimSpace(cfg.CorpID)
+	secret := strings.TrimSpace(cfg.Secret)
+	if corpID == "" || secret == "" || cfg.AgentID <= 0 {
+		return errors.New("企业微信 CorpID、AgentID 或 Secret 未配置")
+	}
+	baseURL, err := validateHTTPURL(normalizeWecomAPIBaseURL(cfg.APIBaseURL), true, "企业微信 API 地址")
+	if err != nil {
+		return err
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	msgType := normalizeWecomMsgType(cfg.MsgType)
+	toUser := normalizeWecomToUser(cfg.ToUser)
+
+	bodyMap := map[string]any{
+		"touser":  toUser,
+		"msgtype": msgType,
+		"agentid": cfg.AgentID,
+	}
+	if msgType == "markdown" {
+		color := wecomMarkdownColor(p.Severity)
+		lines := []string{
+			fmt.Sprintf(`<font color="%s">**[%s] %s**</font>`, color, strings.ToUpper(p.Severity), stripCRLF(p.Title)),
+		}
+		if b := strings.TrimSpace(p.Body); b != "" {
+			lines = append(lines, "> "+strings.ReplaceAll(b, "\n", "\n> "))
+		}
+		lines = append(lines,
+			fmt.Sprintf("> 主机：%s", stripCRLF(p.Host)),
+			fmt.Sprintf("> 时间：%s", stripCRLF(p.At)),
+		)
+		bodyMap["markdown"] = map[string]string{
+			"content": strings.Join(lines, "\n"),
+		}
+	} else {
+		var lines []string
+		lines = append(lines, fmt.Sprintf("[%s] %s", strings.ToUpper(p.Severity), p.Title))
+		if b := strings.TrimSpace(p.Body); b != "" {
+			lines = append(lines, b)
+		}
+		lines = append(lines, "", fmt.Sprintf("主机：%s", p.Host), fmt.Sprintf("时间：%s", p.At))
+		bodyMap["text"] = map[string]string{
+			"content": strings.Join(lines, "\n"),
+		}
+	}
+	data, err := json.Marshal(bodyMap)
+	if err != nil {
+		return err
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := nm.getWecomAccessToken(ctx, baseURL, corpID, secret, attempt > 0)
+		if err != nil {
+			return err
+		}
+		endpoint := baseURL + "/cgi-bin/message/send?access_token=" + url.QueryEscape(token)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+		if err != nil {
+			return errors.New("构造企业微信消息请求失败")
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		resp, err := nm.httpClient.Do(req)
+		if err != nil {
+			// Never return raw *url.Error because it contains access_token in the query string.
+			return errors.New("企业微信消息请求失败或超时")
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("企业微信返回 HTTP %d", resp.StatusCode)
+		}
+		var wxResp struct {
+			ErrCode int    `json:"errcode"`
+			ErrMsg  string `json:"errmsg"`
+		}
+		if err := json.Unmarshal(respBody, &wxResp); err != nil {
+			return errors.New("企业微信响应格式无效")
+		}
+		if wxResp.ErrCode == 0 {
+			return nil
+		}
+		// Token expired / invalid: refresh once and retry.
+		if attempt == 0 && (wxResp.ErrCode == 40014 || wxResp.ErrCode == 41001 || wxResp.ErrCode == 42001) {
+			continue
+		}
+		if msg := stripCRLF(wxResp.ErrMsg); msg != "" {
+			return fmt.Errorf("企业微信返回错误 %d：%s", wxResp.ErrCode, msg)
+		}
+		return fmt.Errorf("企业微信返回错误 %d", wxResp.ErrCode)
+	}
+	return errors.New("企业微信消息发送失败")
 }
 
 func (nm *notificationManager) sendTelegram(ctx context.Context, cfg telegramStored, p alertPayload) error {

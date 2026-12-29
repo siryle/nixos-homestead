@@ -977,7 +977,7 @@ test('NotificationsPanel auto-expands enabled channels and registers beforeunloa
           diskFreePctThreshold: 10,
           events: { smart: true, temp: true, diskSpace: true, container: true, backup: true, imageUpdate: true, nixosUpgrade: true },
           webhook: { enabled: false, url: '' },
-          ntfy: { enabled: false, serverUrl: 'https://ntfy.sh', topic: '' },
+          wecom: { enabled: false, corpId: '', agentId: 0, hasSecret: false, toUser: '@all', msgType: 'text', apiBaseUrl: 'https://qyapi.weixin.qq.com' },
           telegram: { enabled: true, chatId: '12345', hasBotToken: true },
           smtp: { enabled: false, host: '', port: 587, tlsMode: 'starttls', username: '', from: '', to: '' },
         }),

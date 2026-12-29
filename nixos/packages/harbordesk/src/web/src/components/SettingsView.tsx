@@ -321,20 +321,24 @@ export function SettingsView({
                     <StatusDivider>硬件与散热</StatusDivider>
                     <div className="settings-status-hardware">
                       <StatusCell label="CPU">
-                        <span title={hardware?.cpuModel}>{hardware?.cpuModel || '—'}</span>
-                        <div className="settings-status-metrics">
-                          <span>核心 <b>{hardware?.cpuCores ? hardware.cpuCores + ' 核' : '—'} / {hardware?.cpuThreads ? hardware.cpuThreads + ' 线程' : workspace?.info?.cpus ? workspace.info.cpus + ' 线程' : '—'}</b></span>
-                          <span>占用 <b>{workspace?.info?.cpu == null ? '—' : workspace.info.cpu.toFixed(1) + '%'}</b></span>
-                          <span>温度 <b>{formatTempC(hardware?.cpuTempC)}</b></span>
+                        <div className="settings-status-inline">
+                          <span className="settings-status-primary" title={hardware?.cpuModel}>{hardware?.cpuModel || '—'}</span>
+                          <div className="settings-status-metrics">
+                            <span>核心 <b>{hardware?.cpuCores ? hardware.cpuCores + ' 核' : '—'} / {hardware?.cpuThreads ? hardware.cpuThreads + ' 线程' : workspace?.info?.cpus ? workspace.info.cpus + ' 线程' : '—'}</b></span>
+                            <span>占用 <b>{workspace?.info?.cpu == null ? '—' : workspace.info.cpu.toFixed(1) + '%'}</b></span>
+                            <span>温度 <b>{formatTempC(hardware?.cpuTempC)}</b></span>
+                          </div>
                         </div>
                       </StatusCell>
                       <StatusCell label="内存">
-                        {workspace?.info?.usedMemory == null ? '—' : formatBytes(workspace.info.usedMemory)} / {workspace?.info?.totalMemory ? formatBytes(workspace.info.totalMemory) : '—'}
-                        <div className="settings-status-metrics"><span>占用 <b>{workspace?.info?.usedMemory != null && workspace.info.totalMemory > 0 ? Math.round(100 * workspace.info.usedMemory / workspace.info.totalMemory) + '%' : '—'}</b></span></div>
+                        <div className="settings-status-inline">
+                          <span className="settings-status-primary">{workspace?.info?.usedMemory == null ? '—' : formatBytes(workspace.info.usedMemory)} / {workspace?.info?.totalMemory ? formatBytes(workspace.info.totalMemory) : '—'}</span>
+                          <div className="settings-status-metrics"><span>占用 <b>{workspace?.info?.usedMemory != null && workspace.info.totalMemory > 0 ? Math.round(100 * workspace.info.usedMemory / workspace.info.totalMemory) + '%' : '—'}</b></span></div>
+                        </div>
                       </StatusCell>
                       <StatusCell label="风扇转速">
                         {hardware?.fans?.length ? (
-                          <div className="settings-status-metrics settings-status-fans">
+                          <div className="settings-status-fans">
                             {hardware.fans.map((f, i) => (
                               <span key={i} className="settings-status-fan-row">
                                 <span className="settings-status-fan-label">{shortFanLabel(f.label)}</span>{' '}
@@ -347,7 +351,27 @@ export function SettingsView({
                       </StatusCell>
                     </div>
                     <div className="settings-status-disks">
-                      {hardware?.disks?.length ? hardware.disks.map(d=><StatusCell key={d.device} label={'硬盘 · '+d.device+(d.kind ? ' ('+d.kind+')' : '')}><span title={d.model}>{d.model || '—'}</span><div className="settings-status-metrics"><span>容量 <b>{formatDiskCapacity(d.sizeBytes)}</b></span><span>温度 <b>{formatTempC(d.tempC)}</b></span></div></StatusCell>) : <StatusCell label="硬盘">—<div className="settings-status-metrics"><span>容量 <b>—</b></span><span>温度 <b>—</b></span></div></StatusCell>}
+                      {hardware?.disks?.length ? hardware.disks.map(d => (
+                        <StatusCell key={d.device} label={'硬盘 · ' + d.device + (d.kind ? ' (' + d.kind + ')' : '')}>
+                          <div className="settings-status-inline">
+                            <span className="settings-status-primary" title={d.model}>{d.model || '—'}</span>
+                            <div className="settings-status-metrics">
+                              <span>容量 <b>{formatDiskCapacity(d.sizeBytes)}</b></span>
+                              <span>温度 <b>{formatTempC(d.tempC)}</b></span>
+                            </div>
+                          </div>
+                        </StatusCell>
+                      )) : (
+                        <StatusCell label="硬盘">
+                          <div className="settings-status-inline">
+                            <span className="settings-status-primary">—</span>
+                            <div className="settings-status-metrics">
+                              <span>容量 <b>—</b></span>
+                              <span>温度 <b>—</b></span>
+                            </div>
+                          </div>
+                        </StatusCell>
+                      )}
                     </div>
                   </>
                 ) : (

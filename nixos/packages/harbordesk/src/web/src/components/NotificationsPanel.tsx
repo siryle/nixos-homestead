@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Mail,
+  MessageSquare,
   RefreshCw,
   Save,
   Search,
@@ -15,7 +16,7 @@ import { request } from '../api';
 import { formatTime } from '../lib/format';
 import { buttonClass, fieldClass } from './ManagementUI';
 
-export type NotificationChannelId = 'webhook' | 'ntfy' | 'telegram' | 'smtp';
+export type NotificationChannelId = 'webhook' | 'wecom' | 'telegram' | 'smtp';
 
 export interface NotificationEvents {
   smart: boolean;
@@ -35,11 +36,14 @@ export interface NotificationWebhookConfig {
   hasSecret?: boolean;
 }
 
-export interface NotificationNtfyConfig {
+export interface NotificationWecomConfig {
   enabled: boolean;
-  serverUrl: string;
-  topic: string;
-  hasToken?: boolean;
+  corpId: string;
+  agentId: number;
+  hasSecret?: boolean;
+  toUser: string;
+  msgType: 'text' | 'markdown';
+  apiBaseUrl: string;
 }
 
 export interface NotificationTelegramConfig {
@@ -66,7 +70,7 @@ export interface NotificationSettings {
   diskFreePctThreshold: number;
   events: NotificationEvents;
   webhook: NotificationWebhookConfig;
-  ntfy: NotificationNtfyConfig;
+  wecom: NotificationWecomConfig;
   telegram: NotificationTelegramConfig;
   smtp: NotificationSmtpConfig;
 }
@@ -104,10 +108,21 @@ interface NotificationHistoryRow {
 
 const VALID_CHANNELS: readonly NotificationChannelId[] = [
   'webhook',
-  'ntfy',
+  'wecom',
   'telegram',
   'smtp',
 ];
+
+const CHANNEL_LABELS: Record<NotificationChannelId, string> = {
+  webhook: 'Webhook',
+  wecom: '企业微信',
+  telegram: 'Telegram',
+  smtp: 'SMTP',
+};
+
+function formatChannelLabel(ch: string): string {
+  return isNotificationChannelId(ch) ? CHANNEL_LABELS[ch] : ch;
+}
 
 function isNotificationChannelId(ch: string): ch is NotificationChannelId {
   return (VALID_CHANNELS as readonly string[]).includes(ch);
@@ -116,8 +131,8 @@ function isNotificationChannelId(ch: string): ch is NotificationChannelId {
 interface SecretDrafts {
   webhookSecret: string;
   clearWebhookSecret: boolean;
-  ntfyToken: string;
-  clearNtfyToken: boolean;
+  wecomSecret: string;
+  clearWecomSecret: boolean;
   telegramBotToken: string;
   clearTelegramBotToken: boolean;
   smtpPassword: string;
@@ -127,8 +142,8 @@ interface SecretDrafts {
 const EMPTY_SECRETS: SecretDrafts = {
   webhookSecret: '',
   clearWebhookSecret: false,
-  ntfyToken: '',
-  clearNtfyToken: false,
+  wecomSecret: '',
+  clearWecomSecret: false,
   telegramBotToken: '',
   clearTelegramBotToken: false,
   smtpPassword: '',
@@ -152,7 +167,15 @@ const DEFAULT_SETTINGS: NotificationSettings = {
     nixosUpgrade: true,
   },
   webhook: { enabled: false, url: '', hasSecret: false },
-  ntfy: { enabled: false, serverUrl: 'https://ntfy.sh', topic: '', hasToken: false },
+  wecom: {
+    enabled: false,
+    corpId: '',
+    agentId: 0,
+    hasSecret: false,
+    toUser: '@all',
+    msgType: 'text',
+    apiBaseUrl: 'https://qyapi.weixin.qq.com',
+  },
   telegram: { enabled: false, hasBotToken: false, chatId: '' },
   smtp: {
     enabled: false,
@@ -193,6 +216,10 @@ const EVENT_SHORT_LABELS: Record<keyof NotificationEvents, string> = {
   nixosUpgrade: 'NixOS 升级',
 };
 
+function normalizeWecomMsgType(raw?: string): NotificationWecomConfig['msgType'] {
+  return raw === 'markdown' ? 'markdown' : 'text';
+}
+
 function normalizeTlsMode(raw?: string): NotificationSmtpConfig['tlsMode'] {
   if (raw === 'tls' || raw === 'none' || raw === 'starttls') return raw;
   return 'starttls';
@@ -219,7 +246,11 @@ function normalizeSettings(raw?: Partial<NotificationSettings> | null): Notifica
       ...(raw?.events ?? {}),
     },
     webhook: { ...DEFAULT_SETTINGS.webhook, ...(raw?.webhook ?? {}) },
-    ntfy: { ...DEFAULT_SETTINGS.ntfy, ...(raw?.ntfy ?? {}) },
+    wecom: {
+      ...DEFAULT_SETTINGS.wecom,
+      ...(raw?.wecom ?? {}),
+      msgType: normalizeWecomMsgType(raw?.wecom?.msgType),
+    },
     telegram: { ...DEFAULT_SETTINGS.telegram, ...(raw?.telegram ?? {}) },
     smtp: {
       ...DEFAULT_SETTINGS.smtp,
@@ -390,7 +421,7 @@ export function NotificationsPanel({
   const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [openChannels, setOpenChannels] = useState<Record<NotificationChannelId, boolean>>({
     webhook: true,
-    ntfy: true,
+    wecom: true,
     telegram: false,
     smtp: false,
   });
@@ -489,13 +520,13 @@ export function NotificationsPanel({
               hasInitializedOpenRef.current = true;
               const anyEnabled =
                 normalized.webhook.enabled ||
-                normalized.ntfy.enabled ||
+                normalized.wecom.enabled ||
                 normalized.telegram.enabled ||
                 normalized.smtp.enabled;
               if (anyEnabled) {
                 setOpenChannels({
                   webhook: normalized.webhook.enabled,
-                  ntfy: normalized.ntfy.enabled,
+                  wecom: normalized.wecom.enabled,
                   telegram: normalized.telegram.enabled,
                   smtp: normalized.smtp.enabled,
                 });
@@ -588,14 +619,17 @@ export function NotificationsPanel({
               ? { secret: secrets.webhookSecret }
               : {}),
         },
-        ntfy: {
-          enabled: draft.ntfy.enabled,
-          serverUrl: draft.ntfy.serverUrl.trim(),
-          topic: draft.ntfy.topic.trim(),
-          ...(secrets.clearNtfyToken
-            ? { clearToken: true }
-            : secrets.ntfyToken
-              ? { token: secrets.ntfyToken }
+        wecom: {
+          enabled: draft.wecom.enabled,
+          corpId: draft.wecom.corpId.trim(),
+          agentId: Math.max(0, Math.round(Number(draft.wecom.agentId) || 0)),
+          toUser: draft.wecom.toUser.trim() || '@all',
+          msgType: draft.wecom.msgType,
+          apiBaseUrl: draft.wecom.apiBaseUrl.trim() || 'https://qyapi.weixin.qq.com',
+          ...(secrets.clearWecomSecret
+            ? { clearSecret: true }
+            : secrets.wecomSecret.trim()
+              ? { secret: secrets.wecomSecret.trim() }
               : {}),
         },
         telegram: {
@@ -658,12 +692,12 @@ export function NotificationsPanel({
         method: 'POST',
         body: JSON.stringify(channel ? { channel } : {}),
       });
-      const label = channel ? channel.toUpperCase() : '全部通道';
+      const label = channel ? CHANNEL_LABELS[channel] : '全部通道';
       const detail =
         res?.message ||
         (Array.isArray(res?.results) && res.results.length > 0
           ? res.results
-              .map((r) => `${r.channel}: ${r.ok ? '成功' : r.error || '失败'}`)
+              .map((r) => `${formatChannelLabel(r.channel)}: ${r.ok ? '成功' : r.error || '失败'}`)
               .join('；')
           : `${label} 测试通知已发送`);
       const failed =
@@ -685,9 +719,9 @@ export function NotificationsPanel({
     markDirty();
     setDraft((prev) => ({ ...prev, webhook: { ...prev.webhook, ...patch } }));
   };
-  const updateNtfy = (patch: Partial<NotificationNtfyConfig>) => {
+  const updateWecom = (patch: Partial<NotificationWecomConfig>) => {
     markDirty();
-    setDraft((prev) => ({ ...prev, ntfy: { ...prev.ntfy, ...patch } }));
+    setDraft((prev) => ({ ...prev, wecom: { ...prev.wecom, ...patch } }));
   };
   const updateTelegram = (patch: Partial<NotificationTelegramConfig>) => {
     markDirty();
@@ -957,36 +991,36 @@ export function NotificationsPanel({
           )}
         </section>
 
-        {/* ntfy */}
+        {/* WeCom / 企业微信 */}
         <section className="rounded-[14px] hd-card overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)]">
             <button
               type="button"
-              onClick={() => toggleChannelOpen('ntfy')}
+              onClick={() => toggleChannelOpen('wecom')}
               className="flex items-center gap-2 font-semibold text-xs text-[var(--fg)] cursor-pointer min-w-0"
             >
-              {openChannels.ntfy ? (
+              {openChannels.wecom ? (
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-[var(--fg-3)]" />
               )}
-              <BellRing className="w-4 h-4 text-[var(--accent)]" />
-              <span>ntfy</span>
+              <MessageSquare className="w-4 h-4 text-[var(--accent)]" />
+              <span>企业微信</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
               <label
                 className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[10px] border text-xs font-medium leading-none select-none transition-colors cursor-pointer ${
-                  draft.ntfy.enabled
+                  draft.wecom.enabled
                     ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--fg-2)] hover:bg-[var(--hover)]'
                 }`}
               >
                 <input
                   type="checkbox"
-                  aria-label="启用 ntfy"
+                  aria-label="启用企业微信"
                   disabled={busy}
-                  checked={draft.ntfy.enabled}
-                  onChange={(e) => updateNtfy({ enabled: e.target.checked })}
+                  checked={draft.wecom.enabled}
+                  onChange={(e) => updateWecom({ enabled: e.target.checked })}
                   className="w-3.5 h-3.5 m-0 accent-[var(--accent)]"
                 />
                 <span>启用</span>
@@ -994,59 +1028,103 @@ export function NotificationsPanel({
               <button
                 type="button"
                 disabled={busy}
-                aria-label="测试 ntfy"
-                onClick={() => void handleTest('ntfy')}
+                aria-label="测试企业微信"
+                onClick={() => void handleTest('wecom')}
                 className={`${buttonClass} h-7 px-3`}
               >
-                {testingChannel === 'ntfy' ? '测试中…' : '测试'}
+                {testingChannel === 'wecom' ? '测试中…' : '测试'}
               </button>
             </div>
           </div>
-          {openChannels.ntfy && (
+          {openChannels.wecom && (
             <div className="p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">服务地址</span>
+                  <span className="font-medium text-[var(--fg-2)]">CorpID（企业 ID）</span>
                   <input
-                    type="url"
-                    aria-label="ntfy 服务地址"
+                    type="text"
+                    aria-label="企业微信 CorpID"
                     disabled={busy}
-                    value={draft.ntfy.serverUrl}
-                    onChange={(e) => updateNtfy({ serverUrl: e.target.value })}
-                    placeholder="https://ntfy.sh"
+                    value={draft.wecom.corpId}
+                    onChange={(e) => updateWecom({ corpId: e.target.value })}
+                    placeholder="ww..."
                     className={`${fieldClass} h-9 font-mono-num`}
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-[var(--fg-2)]">Topic</span>
+                  <span className="font-medium text-[var(--fg-2)]">AgentID（应用 ID）</span>
                   <input
-                    type="text"
-                    aria-label="ntfy Topic"
+                    type="number"
+                    min={0}
+                    aria-label="企业微信 AgentID"
                     disabled={busy}
-                    value={draft.ntfy.topic}
-                    onChange={(e) => updateNtfy({ topic: e.target.value })}
-                    placeholder="harbordesk-alerts"
+                    value={draft.wecom.agentId || ''}
+                    onChange={(e) =>
+                      updateWecom({ agentId: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    placeholder="1000002"
                     className={`${fieldClass} h-9 font-mono-num`}
                   />
                 </label>
               </div>
               <SecretField
-                label="访问令牌（可选）"
-                ariaLabel="ntfy Token"
-                value={secrets.ntfyToken}
-                hasSaved={Boolean(draft.ntfy.hasToken)}
-                clearChecked={secrets.clearNtfyToken}
-                placeholder="tk_..."
+                label="应用 Secret"
+                ariaLabel="企业微信 Secret"
+                value={secrets.wecomSecret}
+                hasSaved={Boolean(draft.wecom.hasSecret)}
+                clearChecked={secrets.clearWecomSecret}
+                placeholder="自建应用 Secret"
                 disabled={busy}
                 onChange={(val) => {
                   markDirty();
-                  setSecrets((s) => ({ ...s, ntfyToken: val }));
+                  setSecrets((s) => ({ ...s, wecomSecret: val }));
                 }}
                 onToggleClear={(checked) => {
                   markDirty();
-                  setSecrets((s) => ({ ...s, clearNtfyToken: checked }));
+                  setSecrets((s) => ({ ...s, clearWecomSecret: checked }));
                 }}
               />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">接收成员 (ToUser)</span>
+                  <input
+                    type="text"
+                    aria-label="企业微信接收成员"
+                    disabled={busy}
+                    value={draft.wecom.toUser}
+                    onChange={(e) => updateWecom({ toUser: e.target.value })}
+                    placeholder="@all 或 zhangsan|lisi"
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-[var(--fg-2)]">消息格式</span>
+                  <select
+                    aria-label="企业微信消息格式"
+                    disabled={busy}
+                    value={draft.wecom.msgType}
+                    onChange={(e) =>
+                      updateWecom({ msgType: normalizeWecomMsgType(e.target.value) })
+                    }
+                    className={`${fieldClass} h-9 cursor-pointer`}
+                  >
+                    <option value="text">纯文本（兼容微信插件）</option>
+                    <option value="markdown">Markdown（仅企业微信）</option>
+                  </select>
+                </label>
+              </div>
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-[var(--fg-2)]">API 地址（可选，用于固定 IP 代理）</span>
+                <input
+                  type="url"
+                  aria-label="企业微信 API 地址"
+                  disabled={busy}
+                  value={draft.wecom.apiBaseUrl}
+                  onChange={(e) => updateWecom({ apiBaseUrl: e.target.value })}
+                  placeholder="https://qyapi.weixin.qq.com"
+                  className={`${fieldClass} h-9 font-mono-num`}
+                />
+              </label>
             </div>
           )}
         </section>
@@ -1364,7 +1442,7 @@ export function NotificationsPanel({
             <option value="">全部通道</option>
             {VALID_CHANNELS.map((ch) => (
               <option key={ch} value={ch}>
-                {ch}
+                {CHANNEL_LABELS[ch]}
               </option>
             ))}
           </select>
@@ -1426,7 +1504,7 @@ export function NotificationsPanel({
                       <td className="px-3 py-2 max-w-[220px] truncate" title={row.title}>
                         {row.title}
                       </td>
-                      <td className="px-3 py-2 font-mono-num whitespace-nowrap">{row.channel}</td>
+                      <td className="px-3 py-2 font-mono-num whitespace-nowrap">{formatChannelLabel(row.channel)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {statusBadge(row.ok)}
