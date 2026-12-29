@@ -13,7 +13,7 @@ interface Backup {
   createdAt: string;
 }
 
-export function WorkspaceBackupsPanel() {
+export function WorkspaceBackupsPanel({ embedded = false }: { embedded?: boolean } = {}) {
   const visible = useWindowVisible();
   const [items, setItems] = useState<Backup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,7 +23,8 @@ export function WorkspaceBackupsPanel() {
   const [restore, setRestore] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(() => {
+  const load = useCallback((clearErr = false) => {
+    if (clearErr) setError('');
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -48,12 +49,17 @@ export function WorkspaceBackupsPanel() {
 
   useEffect(() => {
     load();
+    const onRefresh = () => load();
+    window.addEventListener('harbordesk:snapshot-refresh', onRefresh);
+    window.addEventListener('harbordesk:files-refresh', onRefresh);
     return () => {
       abortRef.current?.abort();
+      window.removeEventListener('harbordesk:snapshot-refresh', onRefresh);
+      window.removeEventListener('harbordesk:files-refresh', onRefresh);
     };
   }, [load]);
 
-  useVisibilityPoll(load, 15000, visible);
+  useVisibilityPoll(() => load(), 15000, visible);
 
   async function createBackup() {
     setBusy(true);
@@ -73,31 +79,44 @@ export function WorkspaceBackupsPanel() {
     }
   }
 
+  const containerCls = embedded
+    ? 'space-y-3 text-xs'
+    : 'space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs';
+
   return (
-    <section className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
+    <section className={containerCls}>
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-semibold mr-auto">工作台配置备份</h2>
-        <button
-          type="button"
-          className={buttonClass}
-          disabled={busy}
-          onClick={() => void createBackup()}
-        >
-          {busy ? '正在提交…' : '备份工作台'}
-        </button>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={() => setRestore(true)}
-        >
-          恢复工作台
-        </button>
+        {!embedded && <h2 className="text-sm font-semibold mr-auto">工作台配置备份</h2>}
+        <div className={embedded ? 'flex flex-wrap items-center gap-2 ml-auto' : 'flex flex-wrap items-center gap-2'}>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={busy}
+            onClick={() => void createBackup()}
+          >
+            {busy ? '正在提交…' : '备份工作台'}
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => setRestore(true)}
+          >
+            恢复工作台
+          </button>
+        </div>
       </div>
 
       {error && (
-        <p role="alert" className="text-[var(--danger)]">
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-[var(--danger)]">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="text-xs underline cursor-pointer"
+            onClick={() => load(true)}
+          >
+            重试
+          </button>
+        </div>
       )}
 
       {items.map((item) => (

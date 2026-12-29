@@ -111,6 +111,20 @@ interface StacksViewProps {
   automation?: DemoAutomation;
   initialCompose?: string | null;
   initialEditorStack?: string | null;
+  initialTab?:
+    | 'cli'
+    | 'stacks'
+    | 'containers'
+    | 'images'
+    | 'volumes'
+    | 'networks'
+    | 'updates'
+    | 'registries'
+    | 'maintenance'
+    | 'backups'
+    | 'converter'
+    | null;
+  initialTabSeq?: number;
   onClearInitialEditor: () => void;
   onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
@@ -130,6 +144,8 @@ export function StacksView({
   automation = DEFAULT_AUTOMATION,
   initialCompose,
   initialEditorStack,
+  initialTab = null,
+  initialTabSeq = 0,
   onClearInitialEditor,
   onAction,
   onToast,
@@ -147,7 +163,16 @@ export function StacksView({
     | 'maintenance'
     | 'backups'
     | 'converter'
-  >('stacks');
+  >(() => (initialTab && (initialTab !== 'cli' || live) ? initialTab : 'stacks'));
+  const lastTabSeqRef = useRef(initialTabSeq);
+  useEffect(() => {
+    if (!initialTabSeq || initialTabSeq === lastTabSeqRef.current) return;
+    lastTabSeqRef.current = initialTabSeq;
+    if (initialTab && (initialTab !== 'cli' || live)) {
+      setSub(initialTab);
+      setShowVolCleanup(false);
+    }
+  }, [initialTab, initialTabSeq, live]);
   const [autoDraft, setAutoDraft] = useState<DemoAutomation>(automation);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
@@ -158,6 +183,11 @@ export function StacksView({
   const savedAutomation = useRef(automation);
   const [savingAutomation, setSavingAutomation] = useState(false);
   const automationDirty = serializeAutomation(autoDraft) !== serializeAutomation(automation);
+  const maintenanceDirty =
+    autoDraft.updateCheckSchedule !== automation.updateCheckSchedule ||
+    autoDraft.autoUpdateSchedule !== automation.autoUpdateSchedule ||
+    JSON.stringify(autoDraft.blacklist ?? []) !== JSON.stringify(automation.blacklist ?? []);
+  const backupScheduleDirty = autoDraft.backupSchedule !== automation.backupSchedule;
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
 
@@ -527,8 +557,8 @@ export function StacksView({
     { id: 'networks' as const, label: '网络', icon: Network },
     { id: 'updates' as const, label: '更新', icon: RefreshCw },
     { id: 'registries' as const, label: '镜像仓库', icon: KeyRound },
-    { id: 'maintenance' as const, label: '镜像维护', icon: ShieldCheck },
-    { id: 'backups' as const, label: '栈备份', icon: Archive },
+    { id: 'maintenance' as const, label: '镜像维护', icon: ShieldCheck, dirty: maintenanceDirty },
+    { id: 'backups' as const, label: '栈备份', icon: Archive, dirty: backupScheduleDirty },
     ...(live ? ([{ id: 'cli' as const, label: 'Docker CLI', icon: Terminal }] as const) : []),
     { id: 'converter' as const, label: '命令转 YAML', icon: Code2 },
   ];
@@ -548,6 +578,11 @@ export function StacksView({
           <h1 className="hd-page-title">
             {sidebarItems.find((i) => i.id === sub)?.label ?? '容器与栈'}
           </h1>
+          {((sub === 'maintenance' && maintenanceDirty) || (sub === 'backups' && backupScheduleDirty)) && (
+            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--warning-soft)] text-[var(--warning)]">
+              有未保存草稿
+            </span>
+          )}
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--success-soft)] text-[var(--success)]">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />{' '}
             {runningCount} 运行中
@@ -1222,6 +1257,7 @@ export function StacksView({
                   </div>
                   {live ? (
                     <ScheduleField
+                      ariaLabel={`${plan.title}计划`}
                       value={autoDraft[plan.key]}
                       onChange={(value) =>
                         setAutoDraft({ ...autoDraft, [plan.key]: value })
@@ -1318,12 +1354,33 @@ export function StacksView({
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div className="flex flex-col gap-1.5 min-w-0">
                   <span className="text-xs text-[var(--fg-2)]">备份计划</span>
-                  <ScheduleField
-                    value={autoDraft.backupSchedule}
-                    onChange={(value) =>
-                      setAutoDraft({ ...autoDraft, backupSchedule: value })
-                    }
-                  />
+                  {live ? (
+                    <ScheduleField
+                      ariaLabel="应用栈配置备份计划"
+                      value={autoDraft.backupSchedule}
+                      onChange={(value) =>
+                        setAutoDraft({ ...autoDraft, backupSchedule: value })
+                      }
+                    />
+                  ) : (
+                    <select
+                      aria-label="应用栈配置备份计划"
+                      value={autoDraft.backupSchedule}
+                      onChange={(e) =>
+                        setAutoDraft({
+                          ...autoDraft,
+                          backupSchedule: e.target.value,
+                        })
+                      }
+                      className={`${fieldClass} h-9`}
+                    >
+                      {SCHEDULE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <button
                   type="button"

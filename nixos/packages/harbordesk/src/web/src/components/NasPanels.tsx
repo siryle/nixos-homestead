@@ -325,9 +325,9 @@ export function DiskHealth({
         </button>
       </div>
       {r.status}
-      {r.data?.disks.map((d) => {
+      {(Array.isArray(r.data?.disks) ? r.data.disks : []).map((d) => {
         const s = d.smart || {},
-          pts = r.data?.series[d.path] || [],
+          pts = Array.isArray(r.data?.series?.[d.path]) ? r.data!.series[d.path] : [],
           awake = pts.filter((p, i) => i && pts[i - 1].sample.standby && !p.sample.standby);
         const valid = pts.filter((p) => p.sample.tempC != null),
           first = pts.find((p) => p.sample.reallocated != null || p.sample.pending != null)?.sample;

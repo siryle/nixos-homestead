@@ -193,6 +193,8 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     };
   };
 
+  # nixpkgs' services.samba-wsdd.interface only accepts a single string, while
+  # upstream wsdd supports repeated --interface flags (argparse action='append').
   services.samba-wsdd = lib.mkIf (discoveryEnabled && cfg.samba.discovery.wsdd) {
     enable = true;
     openFirewall = false;
@@ -200,6 +202,8 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     hostname = cfg.hostName;
     discovery = true;
     interface = lib.head cfg.samba.trustedInterfaces;
+    extraOptions = [ "--shortlog" ]
+      ++ lib.concatMap (iface: [ "--interface" iface ]) (lib.tail cfg.samba.trustedInterfaces);
   };
 
   networking.firewall.interfaces = lib.genAttrs cfg.samba.trustedInterfaces (_: {

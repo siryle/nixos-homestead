@@ -5,6 +5,7 @@ export interface WindowSidebarItem<T extends string = string> {
   label: string;
   icon: ComponentType<{ className?: string }>;
   count?: number;
+  dirty?: boolean;
 }
 
 interface WindowSidebarLayoutProps<T extends string> {
@@ -40,7 +41,13 @@ export function WindowSidebarLayout<T extends string>({
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </span>
-              {typeof item.count === 'number' && (
+              {item.dirty ? (
+                <span
+                  aria-label="有未保存修改"
+                  title="有未保存修改"
+                  className="w-2 h-2 rounded-full bg-[var(--warning)] shrink-0"
+                />
+              ) : typeof item.count === 'number' && (
                 <>
                   {' '}
                   <span className="hd-win-nav-count font-mono-num">{item.count}</span>

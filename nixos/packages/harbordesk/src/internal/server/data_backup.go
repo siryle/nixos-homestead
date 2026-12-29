@@ -72,6 +72,19 @@ type DataBackupJobStored struct {
 	LastSummary       string   `json:"lastSummary,omitempty"`
 	LastError         string   `json:"lastError,omitempty"`
 	LastDurationMs    int64    `json:"lastDurationMs,omitempty"`
+	resticCredErr     string
+	rcloneCredErr     string
+}
+
+func (j DataBackupJobStored) credentialError() string {
+	var parts []string
+	if j.resticCredErr != "" {
+		parts = append(parts, j.resticCredErr)
+	}
+	if j.rcloneCredErr != "" {
+		parts = append(parts, j.rcloneCredErr)
+	}
+	return strings.Join(parts, "；")
 }
 
 type DataBackupJobView struct {
@@ -93,6 +106,7 @@ type DataBackupJobView struct {
 	NotifyOnSuccess   bool     `json:"notifyOnSuccess"`
 	NotifyOnFailure   bool     `json:"notifyOnFailure"`
 	Running           bool     `json:"running"`
+	CredentialError   string   `json:"credentialError,omitempty"`
 	CreatedAt         string   `json:"createdAt"`
 	UpdatedAt         string   `json:"updatedAt"`
 	LastRunAt         string   `json:"lastRunAt,omitempty"`
@@ -254,6 +268,17 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return origLen, nil
 }
 
+var mountInfoUnescaper = strings.NewReplacer(
+	`\040`, " ",
+	`\011`, "\t",
+	`\012`, "\n",
+	`\134`, `\`,
+)
+
+func unescapeMountInfoPath(s string) string {
+	return mountInfoUnescaper.Replace(s)
+}
+
 func defaultIsMountPoint(target string) bool {
 	if runtime.GOOS != "linux" {
 		st, err := os.Stat(target)
@@ -267,7 +292,7 @@ func defaultIsMountPoint(target string) bool {
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 5 {
-			mp := strings.ReplaceAll(fields[4], `\040`, " ")
+			mp := unescapeMountInfoPath(fields[4])
 			if path.Clean(mp) == clean {
 				return true
 			}
@@ -309,6 +334,7 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 					} else {
 						log.Printf("[data-backup] warning: decrypt resticPassword for job %s failed: %v", list[i].ID, err)
 						list[i].ResticPassword = ""
+						list[i].resticCredErr = "Restic 仓库密码解密失败，请重新填写"
 					}
 				}
 				if list[i].RcloneConfig != "" {
@@ -317,6 +343,7 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 					} else {
 						log.Printf("[data-backup] warning: decrypt rcloneConfig for job %s failed: %v", list[i].ID, err)
 						list[i].RcloneConfig = ""
+						list[i].rcloneCredErr = "rclone 配置解密失败，请重新填写"
 					}
 				}
 				if list[i].LastStatus == "running" {
@@ -693,6 +720,10 @@ func (m *dataBackupManager) appendHistory(rec DataBackupRunRecord) {
 	}
 }
 
+func (m *dataBackupManager) isBusyLocked(key string) bool {
+	return m.running[key] || m.pending[key]
+}
+
 func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobView {
 	nextRun := ""
 	if j.Enabled && j.Schedule != "" && j.Schedule != "off" {
@@ -707,10 +738,10 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 			}
 		}
 	}
-	ex := j.Excludes
-	if ex == nil {
-		ex = []string{}
-	}
+	ex := make([]string, len(j.Excludes))
+	copy(ex, j.Excludes)
+	sources := make([]string, len(j.SourcePaths))
+	copy(sources, j.SourcePaths)
 	rcMode := j.RcloneMode
 	if rcMode == "" {
 		rcMode = "copy"
@@ -720,11 +751,11 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 		Name:              j.Name,
 		Kind:              j.Kind,
 		Enabled:           j.Enabled,
-		SourcePaths:       append([]string(nil), j.SourcePaths...),
+		SourcePaths:       sources,
 		Target:            redactTargetURL(j.Target),
 		Schedule:          j.Schedule,
 		NextRunAt:         nextRun,
-		Excludes:          append([]string(nil), ex...),
+		Excludes:          ex,
 		HasPassword:       j.ResticPassword != "",
 		ResticKeepDaily:   j.ResticKeepDaily,
 		ResticKeepWeekly:  j.ResticKeepWeekly,
@@ -733,7 +764,8 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 		HasRcloneConfig:   j.RcloneConfig != "",
 		NotifyOnSuccess:   j.NotifyOnSuccess,
 		NotifyOnFailure:   j.NotifyOnFailure,
-		Running:           m.running[j.ID],
+		Running:           m.isBusyLocked(j.ID),
+		CredentialError:   j.credentialError(),
 		CreatedAt:         j.CreatedAt,
 		UpdatedAt:         j.UpdatedAt,
 		LastRunAt:         j.LastRunAt,
@@ -802,13 +834,107 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 			st.EnabledCount++
 		}
 	}
+	seenBusy := map[string]bool{}
 	for id, busy := range m.running {
-		if busy {
+		if busy && !seenBusy[id] {
+			seenBusy[id] = true
+			st.RunningJobIDs = append(st.RunningJobIDs, id)
+		}
+	}
+	for id, pend := range m.pending {
+		if pend && !seenBusy[id] {
+			seenBusy[id] = true
 			st.RunningJobIDs = append(st.RunningJobIDs, id)
 		}
 	}
 	m.mu.Unlock()
 	return st
+}
+
+func validateRcloneConfig(conf, dataDir string) error {
+	if strings.TrimSpace(conf) == "" {
+		return nil
+	}
+	section := ""
+	rType := ""
+	remoteVal := ""
+	checkSection := func() error {
+		if section == "" {
+			return nil
+		}
+		typ := strings.ToLower(strings.TrimSpace(rType))
+		if typ == "local" {
+			return fmt.Errorf("rclone 配置 [%s] 禁止使用 type = local（请直接使用本地路径作为源或目标）", section)
+		}
+		if typ == "alias" {
+			target := strings.TrimSpace(remoteVal)
+			if target == "" {
+				return fmt.Errorf("rclone 配置 [%s] 的 alias remote 不能为空", section)
+			}
+			// Check if alias points to a local path (no remote: prefix before any slash).
+			isRemote := reRcloneRemote.MatchString(target) && (strings.IndexByte(target, '/') < 0 || strings.IndexByte(target, ':') < strings.IndexByte(target, '/'))
+			if !isRemote {
+				if strings.ContainsAny(target, "\x00\r\n") {
+					return fmt.Errorf("rclone 配置 [%s] 的 alias 路径无效", section)
+				}
+				if !strings.HasPrefix(target, "/") {
+					return fmt.Errorf("rclone 配置 [%s] 的 alias 本地路径必须为绝对路径", section)
+				}
+				for _, seg := range strings.Split(target, "/") {
+					if seg == ".." {
+						return fmt.Errorf("rclone 配置 [%s] 的 alias 路径不能包含 '..'", section)
+					}
+				}
+				cleaned := path.Clean(target)
+				resolved, err := resolveBackupPathWithAncestor(cleaned)
+				if err != nil {
+					return fmt.Errorf("rclone 配置 [%s] 的 alias 路径解析失败：%w", section, err)
+				}
+				if isProtectedSystemPath(cleaned, dataDir) || isProtectedSystemPath(resolved, dataDir) {
+					return fmt.Errorf("rclone 配置 [%s] 的 alias 禁止指向 HarborDesk 系统或数据库目录", section)
+				}
+				okClean, okResolved := false, false
+				for _, prefix := range []string{"/srv/storage/", "/srv/pools/", "/mnt/"} {
+					if strings.HasPrefix(cleaned, prefix) {
+						okClean = true
+					}
+					if strings.HasPrefix(resolved, prefix) {
+						okResolved = true
+					}
+				}
+				if !okClean || !okResolved {
+					return fmt.Errorf("rclone 配置 [%s] 的 alias 本地路径必须位于 /srv/storage/、/srv/pools/ 或 /mnt/ 子目录下", section)
+				}
+			}
+		}
+		return nil
+	}
+	for _, line := range strings.Split(conf, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			if err := checkSection(); err != nil {
+				return err
+			}
+			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			rType = ""
+			remoteVal = ""
+			continue
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			rType = strings.TrimSpace(v)
+		case "remote":
+			remoteVal = strings.TrimSpace(v)
+		}
+	}
+	return checkSection()
 }
 
 func checkNoSourceTargetOverlap(sources []string, target string) error {
@@ -923,15 +1049,18 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	if !isNew && prevKind != "" && prevKind != kind {
 		if kind == "rclone" {
 			j.ResticPassword = ""
+			j.resticCredErr = ""
 		}
 	}
 	if in.ClearPassword {
 		j.ResticPassword = ""
+		j.resticCredErr = ""
 	} else if in.ResticPassword != "" {
 		if strings.ContainsAny(in.ResticPassword, "\x00\r\n") {
 			return base, errors.New("仓库密码不能包含换行符")
 		}
 		j.ResticPassword = in.ResticPassword
+		j.resticCredErr = ""
 	}
 	if kind == "restic" && j.ResticPassword == "" {
 		return base, errors.New("Restic 加密仓库必须设置仓库密码")
@@ -939,11 +1068,16 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 
 	if in.ClearRcloneConfig {
 		j.RcloneConfig = ""
+		j.rcloneCredErr = ""
 	} else if strings.TrimSpace(in.RcloneConfig) != "" {
 		if len(in.RcloneConfig) > 128*1024 || strings.ContainsRune(in.RcloneConfig, '\x00') {
 			return base, errors.New("rclone.conf 内容无效或过大")
 		}
+		if err := validateRcloneConfig(in.RcloneConfig, dataDir); err != nil {
+			return base, err
+		}
 		j.RcloneConfig = in.RcloneConfig
+		j.rcloneCredErr = ""
 	}
 
 	if isNew {
@@ -965,6 +1099,9 @@ func writeTempRcloneConfig(content string) (string, func(), error) {
 func writeTempRcloneConfigIn(dataDir, content string) (string, func(), error) {
 	if strings.TrimSpace(content) == "" {
 		return "", func() {}, nil
+	}
+	if err := validateRcloneConfig(content, dataDir); err != nil {
+		return "", func() {}, err
 	}
 	dir := ""
 	if strings.TrimSpace(dataDir) != "" {
@@ -992,6 +1129,10 @@ func writeTempRcloneConfigIn(dataDir, content string) (string, func(), error) {
 }
 
 func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryRun bool) (DataBackupRunRecord, error) {
+	return m.runJobWithReservation(ctx, id, trigger, dryRun, false)
+}
+
+func (m *dataBackupManager) runJobWithReservation(ctx context.Context, id, trigger string, dryRun, fromPending bool) (DataBackupRunRecord, error) {
 	m.mu.Lock()
 	idx := -1
 	for i := range m.jobs {
@@ -1004,7 +1145,13 @@ func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryR
 		m.mu.Unlock()
 		return DataBackupRunRecord{}, os.ErrNotExist
 	}
-	if m.running[id] {
+	if fromPending {
+		if m.running[id] {
+			m.mu.Unlock()
+			return DataBackupRunRecord{}, errBackupBusy
+		}
+		delete(m.pending, id)
+	} else if m.isBusyLocked(id) {
 		m.mu.Unlock()
 		return DataBackupRunRecord{}, errBackupBusy
 	}
@@ -1331,7 +1478,7 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 	var job *DataBackupJobStored
 	for i := range m.jobs {
 		if m.jobs[i].ID == id {
-			if m.running[id] {
+			if m.isBusyLocked(id) {
 				m.mu.Unlock()
 				return "", errBackupBusy
 			}
@@ -1379,6 +1526,10 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 }
 
 func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snapshotID, targetDir string) (string, error) {
+	return m.restoreResticSnapshotWithReservation(ctx, id, snapshotID, targetDir, false)
+}
+
+func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Context, id, snapshotID, targetDir string, fromPending bool) (string, error) {
 	snapshotID = strings.TrimSpace(snapshotID)
 	if snapshotID != "latest" && !reBackupSnapshotID.MatchString(snapshotID) {
 		return "", errors.New("快照 ID 格式无效")
@@ -1391,7 +1542,13 @@ func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snaps
 	var job *DataBackupJobStored
 	for i := range m.jobs {
 		if m.jobs[i].ID == id {
-			if m.running[id] {
+			if fromPending {
+				if m.running[id] {
+					m.mu.Unlock()
+					return "", errBackupBusy
+				}
+				delete(m.pending, id)
+			} else if m.isBusyLocked(id) {
 				m.mu.Unlock()
 				return "", errBackupBusy
 			}
@@ -1465,44 +1622,65 @@ func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snaps
 	return out, nil
 }
 
-func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupRequest) (DataBackupRunRecord, error) {
-	mount := path.Clean(strings.TrimSpace(req.TargetMount))
+func (m *dataBackupManager) validateUSBBackupRequest(req USBBackupRequest) (mount, target, engine string, sources, excludes []string, err error) {
+	mount = path.Clean(strings.TrimSpace(req.TargetMount))
 	if syshelper.MediaRoot(mount) != mount {
-		return DataBackupRunRecord{}, errors.New("USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）")
+		return "", "", "", nil, nil, errors.New("USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）")
 	}
 	if m.isMountPoint != nil && !m.isMountPoint(mount) {
-		return DataBackupRunRecord{}, fmt.Errorf("目标外接盘 %s 当前未挂载（拒绝写入根分区）", mount)
+		return "", "", "", nil, nil, fmt.Errorf("目标外接盘 %s 当前未挂载（拒绝写入根分区）", mount)
 	}
-	sources, err := normalizeBackupPaths(req.SourcePaths)
+	sources, err = normalizeBackupPaths(req.SourcePaths)
 	if err != nil {
-		return DataBackupRunRecord{}, err
+		return "", "", "", nil, nil, err
 	}
-	excludes, err := normalizeExcludes(req.Excludes)
+	excludes, err = normalizeExcludes(req.Excludes)
 	if err != nil {
-		return DataBackupRunRecord{}, err
+		return "", "", "", nil, nil, err
 	}
 	subDir := strings.TrimSpace(req.SubDir)
 	if subDir == "" {
 		subDir = "harbordesk-usb-backup"
 	}
 	if !reUSBSubDir.MatchString(subDir) || subDir == "." || subDir == ".." {
-		return DataBackupRunRecord{}, errors.New("USB 备份子目录名仅支持字母、数字、点、下划线和连字符")
+		return "", "", "", nil, nil, errors.New("USB 备份子目录名仅支持字母、数字、点、下划线和连字符")
 	}
-	engine := strings.ToLower(strings.TrimSpace(req.Engine))
+	engine = strings.ToLower(strings.TrimSpace(req.Engine))
 	if engine == "" {
 		engine = "rclone"
 	}
 	if engine != "rclone" && engine != "restic" {
-		return DataBackupRunRecord{}, errors.New("USB 备份引擎仅支持 rclone 或 restic")
+		return "", "", "", nil, nil, errors.New("USB 备份引擎仅支持 rclone 或 restic")
 	}
 	if engine == "restic" && strings.TrimSpace(req.ResticPassword) == "" {
-		return DataBackupRunRecord{}, errors.New("使用 Restic 加密备份到 USB 时请填写仓库密码")
+		return "", "", "", nil, nil, errors.New("使用 Restic 加密备份到 USB 时请填写仓库密码")
+	}
+	target = path.Join(mount, subDir)
+	if err := checkNoSourceTargetOverlap(sources, target); err != nil {
+		return "", "", "", nil, nil, err
+	}
+	return mount, target, engine, sources, excludes, nil
+}
+
+func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupRequest) (DataBackupRunRecord, error) {
+	return m.runUSBBackupWithReservation(ctx, req, false)
+}
+
+func (m *dataBackupManager) runUSBBackupWithReservation(ctx context.Context, req USBBackupRequest, fromPending bool) (DataBackupRunRecord, error) {
+	mount, target, engine, sources, excludes, err := m.validateUSBBackupRequest(req)
+	if err != nil {
+		return DataBackupRunRecord{}, err
 	}
 
-	target := path.Join(mount, subDir)
 	usbLockKey := "usb:" + mount
 	m.mu.Lock()
-	if m.running[usbLockKey] {
+	if fromPending {
+		if m.running[usbLockKey] {
+			m.mu.Unlock()
+			return DataBackupRunRecord{}, errBackupBusy
+		}
+		delete(m.pending, usbLockKey)
+	} else if m.isBusyLocked(usbLockKey) {
 		m.mu.Unlock()
 		return DataBackupRunRecord{}, errBackupBusy
 	}
@@ -1594,7 +1772,7 @@ func (s *Server) runDataBackupScheduler(ctx context.Context) {
 			m.mu.Lock()
 			var due []string
 			for _, j := range m.jobs {
-				if !j.Enabled || j.Schedule == "" || j.Schedule == "off" || m.running[j.ID] {
+				if !j.Enabled || j.Schedule == "" || j.Schedule == "off" || m.isBusyLocked(j.ID) {
 					continue
 				}
 				if cron.Due(j.Schedule, j.LastRunAt, now) {
@@ -1644,7 +1822,8 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.mu.Lock()
-		items := append([]DataBackupRunRecord(nil), m.history...)
+		items := make([]DataBackupRunRecord, len(m.history))
+		copy(items, m.history)
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
@@ -1663,70 +1842,45 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数格式无效"})
 			return
 		}
-			if r.URL.Query().Get("async") == "1" && s.fsServer != nil {
-				user, ok := s.workspaceUser(w, r)
-				if !ok {
-					return
-				}
-				mount := path.Clean(strings.TrimSpace(req.TargetMount))
-				if syshelper.MediaRoot(mount) != mount {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 目标必须是已挂载的外接卷根目录（/mnt/hd-* 或 /srv/pools/hd-*）"})
-					return
-				}
-				if m.isMountPoint != nil && !m.isMountPoint(mount) {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("目标外接盘 %s 当前未挂载（拒绝写入根分区）", mount)})
-					return
-				}
-				if _, err := normalizeBackupPaths(req.SourcePaths); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-					return
-				}
-				if _, err := normalizeExcludes(req.Excludes); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-					return
-				}
-				subDir := strings.TrimSpace(req.SubDir)
-				if subDir != "" && (!reUSBSubDir.MatchString(subDir) || subDir == "." || subDir == "..") {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 备份子目录名仅支持字母、数字、点、下划线和连字符"})
-					return
-				}
-				engine := strings.ToLower(strings.TrimSpace(req.Engine))
-				if engine == "" {
-					engine = "rclone"
-				}
-				if engine != "rclone" && engine != "restic" {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "USB 备份引擎仅支持 rclone 或 restic"})
-					return
-				}
-				if engine == "restic" && strings.TrimSpace(req.ResticPassword) == "" {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "使用 Restic 加密备份到 USB 时请填写仓库密码"})
-					return
-				}
-				usbLockKey := "usb:" + mount
-				m.mu.Lock()
-				busy := m.running[usbLockKey] || m.pending[usbLockKey]
-				if !busy {
-					m.pending[usbLockKey] = true
-				}
-				m.mu.Unlock()
-				if busy {
-					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
-					return
-				}
-				m.wg.Add(1)
-				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, func(ctx context.Context, _ func(int64, int64)) error {
-					defer m.wg.Done()
-					defer func() {
-						m.mu.Lock()
-						delete(m.pending, usbLockKey)
-						m.mu.Unlock()
-					}()
-					_, err := m.runUSBBackup(ctx, req)
-					return err
-				})
-				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
+		if r.URL.Query().Get("async") == "1" && s.fsServer != nil {
+			user, ok := s.workspaceUser(w, r)
+			if !ok {
 				return
 			}
+			mount, _, _, _, _, err := m.validateUSBBackupRequest(req)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			usbLockKey := "usb:" + mount
+			m.mu.Lock()
+			busy := m.isBusyLocked(usbLockKey)
+			if !busy {
+				m.pending[usbLockKey] = true
+			}
+			m.mu.Unlock()
+			if busy {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
+				return
+			}
+			var releaseOnce sync.Once
+			release := func() {
+				releaseOnce.Do(func() {
+					m.mu.Lock()
+					delete(m.pending, usbLockKey)
+					m.mu.Unlock()
+					m.wg.Done()
+				})
+			}
+			m.wg.Add(1)
+			task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", "USB 一键备份 ("+path.Base(mount)+")", mount, release, func(ctx context.Context, _ func(int64, int64)) error {
+				defer release()
+				_, err := m.runUSBBackupWithReservation(ctx, req, true)
+				return err
+			})
+			writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
+			return
+		}
 		rec, err := m.runUSBBackup(r.Context(), req)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -1762,15 +1916,24 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			m.mu.Lock()
-			if len(m.jobs) >= maxDataBackupJobs {
-				m.mu.Unlock()
+			full := len(m.jobs) >= maxDataBackupJobs
+			dataDir := m.dataDir
+			nowStr := m.nowFn().UTC().Format(time.RFC3339)
+			m.mu.Unlock()
+			if full {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "备份任务数量已达上限"})
 				return
 			}
-			job, err := applyDataBackupJobInputWithDataDir(DataBackupJobStored{}, in, true, m.nowFn().UTC().Format(time.RFC3339), m.dataDir)
+			// Run path validation / EvalSymlinks outside m.mu to avoid blocking concurrent requests.
+			job, err := applyDataBackupJobInputWithDataDir(DataBackupJobStored{}, in, true, nowStr, dataDir)
 			if err != nil {
-				m.mu.Unlock()
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			m.mu.Lock()
+			if len(m.jobs) >= maxDataBackupJobs {
+				m.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "备份任务数量已达上限"})
 				return
 			}
 			m.jobs = append(m.jobs, job)
@@ -1812,7 +1975,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				m.mu.Lock()
-				if m.running[id] {
+				if m.isBusyLocked(id) {
 					m.mu.Unlock()
 					writeJSON(w, http.StatusConflict, map[string]string{"error": "任务正在执行中，无法修改"})
 					return
@@ -1830,15 +1993,42 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				prev := m.jobs[idx]
-				updated, err := applyDataBackupJobInputWithDataDir(prev, in, false, m.nowFn().UTC().Format(time.RFC3339), m.dataDir)
+				dataDir := m.dataDir
+				nowStr := m.nowFn().UTC().Format(time.RFC3339)
+				m.mu.Unlock()
+				// Validate paths and symlinks outside m.mu.
+				updated, err := applyDataBackupJobInputWithDataDir(prev, in, false, nowStr, dataDir)
 				if err != nil {
-					m.mu.Unlock()
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 					return
 				}
+				m.mu.Lock()
+				if m.isBusyLocked(id) {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "任务正在执行中，无法修改"})
+					return
+				}
+				idx = -1
+				for i := range m.jobs {
+					if m.jobs[i].ID == id {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					m.mu.Unlock()
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				live := m.jobs[idx]
+				updated.LastRunAt = live.LastRunAt
+				updated.LastStatus = live.LastStatus
+				updated.LastSummary = live.LastSummary
+				updated.LastError = live.LastError
+				updated.LastDurationMs = live.LastDurationMs
 				m.jobs[idx] = updated
 				if err := m.saveJobsLocked(); err != nil {
-					m.jobs[idx] = prev
+					m.jobs[idx] = live
 					m.mu.Unlock()
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存备份任务失败：" + err.Error()})
 					return
@@ -1852,7 +2042,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				m.mu.Lock()
-				if m.running[id] {
+				if m.isBusyLocked(id) {
 					m.mu.Unlock()
 					writeJSON(w, http.StatusConflict, map[string]string{"error": "任务正在执行中，无法删除"})
 					return
@@ -1915,7 +2105,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					if j.ID == id {
 						found = true
 						jobName = j.Name
-						busy = m.running[id] || m.pending[id]
+						busy = m.isBusyLocked(id)
 						if !busy {
 							m.pending[id] = true
 						}
@@ -1935,15 +2125,19 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				if req.DryRun {
 					title += "（演练）"
 				}
-				m.wg.Add(1)
-				task := s.fsServer.Tasks.Start(user.ID, "data-backup", title, jobName, func(ctx context.Context, _ func(int64, int64)) error {
-					defer m.wg.Done()
-					defer func() {
+				var releaseOnce sync.Once
+				release := func() {
+					releaseOnce.Do(func() {
 						m.mu.Lock()
 						delete(m.pending, id)
 						m.mu.Unlock()
-					}()
-					_, err := m.runJob(ctx, id, "manual", req.DryRun)
+						m.wg.Done()
+					})
+				}
+				m.wg.Add(1)
+				task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", title, jobName, release, func(ctx context.Context, _ func(int64, int64)) error {
+					defer release()
+					_, err := m.runJobWithReservation(ctx, id, "manual", req.DryRun, true)
 					return err
 				})
 				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
@@ -2088,7 +2282,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					if j.ID == id {
 						found = true
 						isRestic = j.Kind == "restic"
-						busy = m.running[id] || m.pending[id]
+						busy = m.isBusyLocked(id)
 						if !busy && isRestic {
 							m.pending[id] = true
 						}
@@ -2108,15 +2302,19 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
 					return
 				}
-				m.wg.Add(1)
-				task := s.fsServer.Tasks.Start(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, func(ctx context.Context, _ func(int64, int64)) error {
-					defer m.wg.Done()
-					defer func() {
+				var releaseOnce sync.Once
+				release := func() {
+					releaseOnce.Do(func() {
 						m.mu.Lock()
 						delete(m.pending, id)
 						m.mu.Unlock()
-					}()
-					_, err := m.restoreResticSnapshot(ctx, id, snapID, req.TargetDir)
+						m.wg.Done()
+					})
+				}
+				m.wg.Add(1)
+				task := s.fsServer.Tasks.StartWithDrop(user.ID, "data-backup", "恢复 Restic 快照："+snapID, req.TargetDir, release, func(ctx context.Context, _ func(int64, int64)) error {
+					defer release()
+					_, err := m.restoreResticSnapshotWithReservation(ctx, id, snapID, req.TargetDir, true)
 					return err
 				})
 				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
@@ -2266,7 +2464,7 @@ func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (str
 	var job *DataBackupJobStored
 	for i := range m.jobs {
 		if m.jobs[i].ID == id {
-			if m.running[id] {
+			if m.isBusyLocked(id) {
 				m.mu.Unlock()
 				return "", errBackupBusy
 			}
@@ -2398,7 +2596,11 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 		if hitLimit {
 			cancel()
 		}
+		scanErr := sc.Err()
 		waitErr := cmd.Wait()
+		if !hitLimit && scanErr != nil {
+			return nil, fmt.Errorf("浏览快照文件读取失败：%w", scanErr)
+		}
 		if !hitLimit && waitErr != nil {
 			detail := strings.TrimSpace(errBuf.String())
 			if detail == "" {
@@ -2423,6 +2625,11 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	for sc.Scan() && len(items) < maxFiles {
 		if entry, ok := parseNodeLine(sc.Bytes()); ok {
 			items = append(items, entry)
+		}
+	}
+	if len(items) < maxFiles {
+		if scanErr := sc.Err(); scanErr != nil {
+			return nil, fmt.Errorf("浏览快照文件读取失败：%w", scanErr)
 		}
 	}
 	return items, nil

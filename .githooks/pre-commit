@@ -24,8 +24,11 @@ fi
 # Avoid computing a hash from unstaged HarborDesk functional edits that aren't in this commit.
 unstaged="$(git diff --name-only -- "${hd_rel}/" || true)"
 if [ -n "${unstaged}" ]; then
-  echo "[pre-commit] INFO: unstaged changes exist under ${hd_rel}/; checking staged files only is skipped." >&2
-  echo "[pre-commit]       Stage or stash them, or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
+  echo "[pre-commit] WARNING: unstaged changes exist under ${hd_rel}/; HarborDesk version bump check was SKIPPED!" >&2
+  echo "[pre-commit]          Unstaged files (first 5):" >&2
+  printf '%s\n' "${unstaged}" | head -n 5 | sed 's/^/[pre-commit]            - /' >&2
+  echo "[pre-commit]          Stage/stash them or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
+  echo "[pre-commit]          (Skipping this check may cause CI version-consistency failure.)" >&2
   exit 0
 fi
 

@@ -34,14 +34,23 @@ let
   checkRelease = pkgs.writeShellScriptBin "harbordesk-check-release" ''
     export HOST=${lib.escapeShellArg cfg.host} PORT=${toString cfg.port}
     export HARBORDESK_DATA_DIR=${lib.escapeShellArg dataPath}
+    err_file="$(${pkgs.coreutils}/bin/mktemp)"
+    trap '${pkgs.coreutils}/bin/rm -f -- "$err_file"' EXIT
     for attempt in {1..12}; do
       ${lib.optionalString manageFirewall ''
-        HD_FIREWALL_PID="$("${pkgs.systemd}/bin/systemctl" show --property MainPID --value harbordesk.service)" || HD_FIREWALL_PID=0
+        HD_FIREWALL_PID="$("${pkgs.systemd}/bin/systemctl" show --property MainPID --value harbordesk.service 2>/dev/null)" || HD_FIREWALL_PID=0
         export HD_FIREWALL_PID
       ''}
-      if ${harbordeskPkg}/bin/harbordesk -check-release; then exit 0; fi
-      ${pkgs.coreutils}/bin/sleep 2
+      if ${harbordeskPkg}/bin/harbordesk -check-release 2>"$err_file"; then
+        exit 0
+      fi
+      if [ "$attempt" -lt 12 ]; then
+        ${pkgs.coreutils}/bin/sleep 2
+      fi
     done
+    if [ -s "$err_file" ]; then
+      ${pkgs.coreutils}/bin/cat "$err_file" >&2
+    fi
     exit 1
   '';
 
@@ -168,7 +177,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     description = "Verify NAS services on the first boot after recovery";
     wantedBy = [ "multi-user.target" ];
     after = [ "harbordesk.service" "harbordesk-syshelper.service" "homelab-storage-ready.service" "docker.service" ]
-      ++ lib.optional homestead.samba.enable "samba-smbd.service";
+      ++ lib.optional homestead.samba.enable "samba-smbd.service"
+      ++ lib.optional config.networking.firewall.enable "homelab-docker-host-fw.service";
     unitConfig.ConditionPathExists = "/etc/homelab/recovery.pending";
     path = [ pkgs.systemd pkgs.util-linux pkgs.curl config.virtualisation.docker.package ];
     serviceConfig.Type = "oneshot";
@@ -220,6 +230,26 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
         ssd = { inherit (ssd) uuid fsType mountPoint; };
         inherit (homestead.samba) shares trustedInterfaces;
         firewall = { inherit openFirewall; firewallPorts = [ cfg.port ]; };
+        harbordesk = {
+          inherit (cfg) flakeAttr cookieSecure;
+          dataDir = dataPath;
+        };
+        hardware = {
+          inherit (homestead.hardware) lecooEcHwmon;
+        };
+        extensions = {
+          dataBackup = homestead.dataBackup.enable;
+          ups = {
+            inherit (homestead.ups) enable mode;
+          };
+          snapraid = {
+            inherit (homestead.snapraid) enable scrubEnable;
+          };
+          httpsProxy = {
+            inherit (homestead.httpsProxy) enable internalTLS;
+            ddns = homestead.httpsProxy.ddns.enable;
+          };
+        };
       };
       HOST = cfg.host;
       PORT = toString cfg.port;

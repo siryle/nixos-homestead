@@ -186,6 +186,7 @@ type NetRollbackState struct {
 	DeadlineUnix  int64  `json:"deadlineUnix,omitempty"`
 	RemainingSec  int    `json:"remainingSec,omitempty"`
 	PreviousLabel string `json:"previousLabel,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 type NetOverview struct {
@@ -601,4 +602,5 @@ type SystemGCRequest struct {
 type SystemPowerRequest struct {
 	Action  string `json:"action"` // reboot | poweroff | cancel
 	Confirm string `json:"confirm,omitempty"`
+	Force   bool   `json:"force,omitempty"` // honored only for trusted ups-monitor poweroff
 }

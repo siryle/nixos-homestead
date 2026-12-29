@@ -110,6 +110,7 @@ export function MountEditorModal({
       onClose={() => !busy && onClose()}
       footer={
         <button
+          type="button"
           disabled={busy}
           className="rounded-lg px-4 py-2 text-xs bg-[var(--accent)] text-white disabled:opacity-40"
           onClick={() =>
@@ -192,6 +193,7 @@ export function MountEditorModal({
                 ))}
               </select>
               <button
+                type="button"
                 disabled={busy}
                 className="shrink-0"
                 onClick={() => {
@@ -232,6 +234,7 @@ export function MountEditorModal({
               />
             </label>
             <button
+              type="button"
               disabled={busy || !cookie}
               onClick={() =>
                 void run(async () => {
@@ -254,6 +257,7 @@ export function MountEditorModal({
               />
             </label>
             <button
+              type="button"
               disabled={busy || !cookie}
               onClick={() =>
                 void run(async () => {
@@ -272,6 +276,7 @@ export function MountEditorModal({
             <div className="flex flex-wrap gap-2">
               {dirs.map((d) => (
                 <button
+                  type="button"
                   key={d.id}
                   className="border border-[var(--border)] rounded-lg p-2"
                   onClick={() => {
@@ -344,6 +349,7 @@ export function MountEditorModal({
               ))}
             </div>
             <button
+              type="button"
               disabled={busy}
               onClick={() =>
                 void run(async () => {

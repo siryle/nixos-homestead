@@ -58,7 +58,7 @@ function pillClass(tone: 'ok' | 'warn' | 'muted') {
 }
 
 export function InfraStatusCard({
-  onSelectTab,
+  onSelectTab: _onSelectTab,
   onOpenApp,
 }: {
   onSelectTab?: (tab: 'general' | 'system' | 'notifications' | 'updates') => void;
@@ -112,7 +112,20 @@ export function InfraStatusCard({
       </section>
     );
   }
-  if (!data || !data.snapraid || !data.https || !data.backup || !data.ups) return null;
+  if (!data || !data.snapraid || !data.https || !data.backup || !data.ups) {
+    return (
+      <section aria-label="NAS 安全与保护概览" className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2 text-xs text-[var(--fg-2)]">
+        <span>部分安全与保护概览数据暂不可用</span>
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" /> 重试
+        </button>
+      </section>
+    );
+  }
 
   const snapTone: 'ok' | 'warn' | 'muted' = !data.snapraid.installed
     ? 'muted'
@@ -201,7 +214,7 @@ export function InfraStatusCard({
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {wrapClick(
-          onOpenApp ? () => onOpenApp('backup') : onSelectTab ? () => onSelectTab('system') : undefined,
+          onOpenApp ? () => onOpenApp('backup') : undefined,
           backupTone,
           <Archive className="w-3.5 h-3.5 shrink-0" />,
           '数据备份',
@@ -222,7 +235,7 @@ export function InfraStatusCard({
           !data.snapraid.installed ? '未启用校验盘' : data.snapraid.summary || '已安装，待首次同步',
         )}
         {wrapClick(
-          onSelectTab ? () => onSelectTab('general') : undefined,
+          onOpenApp ? () => onOpenApp('network') : undefined,
           httpsTone,
           <Lock className="w-3.5 h-3.5 shrink-0" />,
           'HTTPS / DDNS',

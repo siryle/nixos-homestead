@@ -585,8 +585,8 @@ export function fetchSystemOverview(signal?: AbortSignal): Promise<HostSystemOve
   return request('/api/host/system/overview', { signal });
 }
 
-export function fetchSystemJob(): Promise<HostSystemJobState> {
-  return request('/api/host/system/job');
+export function fetchSystemJob(signal?: AbortSignal): Promise<HostSystemJobState> {
+  return request('/api/host/system/job', { signal });
 }
 
 export function startSystemUpgrade(

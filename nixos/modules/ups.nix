@@ -11,9 +11,13 @@ let
   alertQueuePath = "/var/lib/harbordesk-alerts";
   nutMonUser = config.power.ups.upsmon.user or "nutmon";
 
+  isBareIPv6 = host:
+    !(lib.hasPrefix "[" host)
+    && builtins.length (lib.splitString ":" host) >= 3;
+
   monitorHost =
     if cfg.mode == "netclient" then
-      (if lib.hasInfix ":" cfg.host && !(lib.hasPrefix "[" cfg.host) then "[${cfg.host}]" else cfg.host)
+      (if isBareIPv6 cfg.host then "[${cfg.host}]" else cfg.host)
     else
       "127.0.0.1";
 

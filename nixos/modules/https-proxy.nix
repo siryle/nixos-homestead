@@ -37,6 +37,16 @@ lib.mkIf cfg.enable {
     }
   ];
 
+  # Note: options.nix maps settings.nix values with priority 900, which overrides
+  # lib.mkDefault (1000) below. Emit a warning if plaintext HarborDesk remains
+  # exposed on trusted interfaces while httpsProxy is enabled.
+  warnings =
+    lib.optional
+      (homestead.harbordesk.enable
+        && homestead.harbordesk.openFirewall
+        && !(builtins.elem homestead.harbordesk.host [ "127.0.0.1" "::1" "localhost" ]))
+      "homestead.httpsProxy.enable = true, but homestead.harbordesk.openFirewall is still true and homestead.harbordesk.host is \"${homestead.harbordesk.host}\" (settings.nix values use priority 900 and override httpsProxy's mkDefault false). Plaintext backend port ${hdPortStr} remains exposed on trusted interfaces. Explicitly set homestead.harbordesk.openFirewall = false and homestead.harbordesk.host = \"127.0.0.1\".";
+
   # Enforce Cookie Secure, matching trusted proxy, and disable direct plaintext firewall port by default.
   homestead.harbordesk.cookieSecure = lib.mkDefault true;
   homestead.harbordesk.trustedProxies = lib.mkDefault trustedProxiesDefault;

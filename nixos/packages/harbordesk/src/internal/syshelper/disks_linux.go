@@ -745,8 +745,10 @@ func (s *Service) diskUnmount(ctx context.Context, req DiskUnmountRequest) (map[
 	if req.Remove {
 		st.Mounts = append(st.Mounts[:idx], st.Mounts[idx+1:]...)
 		if err := s.saveStorageState(st); err != nil {
-			// Best-effort remount so state and live mount stay consistent.
-			_ = s.mountFS(ctx, mm.FSType, mm.DeviceUUID, mm.PartPath, mm.MountPoint, false)
+			// Best-effort remount via systemd-mount so state and live host mount stay consistent.
+			if rbErr := s.mountFS(ctx, mm.FSType, mm.DeviceUUID, mm.PartPath, mm.MountPoint, true); rbErr != nil {
+				log.Printf("[syshelper] error: rollback remount %s failed after saveStorageState error: %v", mm.MountPoint, rbErr)
+			}
 			return nil, err
 		}
 	}
@@ -957,13 +959,14 @@ func (s *Service) umountMergerFS(ctx context.Context, pool MergerFSPool) error {
 				}
 			}
 		}
+		if firstErr != nil && s.isTargetMounted(pool.MountPoint) {
+			// Do not kill the mergerfs daemon while the filesystem is still mounted.
+			return firstErr
+		}
 	}
 	if findTool("systemctl") != "" {
 		_, _ = runTool(ctx, 10*time.Second, "systemctl", "stop", unit)
 		_, _ = runTool(ctx, 5*time.Second, "systemctl", "reset-failed", unit)
-	}
-	if firstErr != nil && s.isTargetMounted(pool.MountPoint) {
-		return firstErr
 	}
 	return nil
 }
@@ -1118,6 +1121,18 @@ func (s *Service) mergerfsUnmount(ctx context.Context, req MergerFSUnmountReques
 		return nil, fmt.Errorf("未找到 mergerfs 联合池 %q", req.ID)
 	}
 	pool := st.MergerFSPools[idx]
+	if s.isTargetMounted(pool.MountPoint) {
+		if err := s.checkMediaSessions(ctx, []MediaVolume{{MountPoint: pool.MountPoint, Name: pool.Name}}); err != nil {
+			return nil, err
+		}
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+		out, ferr := exec.CommandContext(probeCtx, findTool("fuser"), "-mM", pool.MountPoint).CombinedOutput()
+		cancelProbe()
+		var exitErr *exec.ExitError
+		if !errors.As(ferr, &exitErr) || exitErr.ExitCode() != 1 || len(out) > 0 {
+			return nil, fmt.Errorf("%s 正在使用或无法检查占用，请关闭文件、共享连接和容器后重试", pool.Name)
+		}
+	}
 	if err := s.umountMergerFS(ctx, pool); err != nil {
 		return nil, err
 	}

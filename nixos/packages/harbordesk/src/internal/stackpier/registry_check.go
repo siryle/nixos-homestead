@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"harbordesk/internal/httpx"
 )
 
 const manifestAcceptHeader = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
@@ -206,23 +208,23 @@ func parseBearerChallenge(header string) (realm, service, scope string, ok bool)
 	return realm, service, scope, realm != ""
 }
 
+func newRegistryHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     httpx.NewSafeTransport(15 * time.Second),
+		CheckRedirect: httpx.SafeRedirectCheck(5, nil),
+	}
+}
+
 func isMetadataOrLinkLocalIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	if v4 := ip.To4(); v4 != nil {
-		if v4[0] == 169 && v4[1] == 254 {
-			return true
-		}
-	}
-	return false
+	return httpx.IsBlockedOutboundIP(ip)
 }
 
 func isPrivateOrLocalIP(ip net.IP) bool {
-	return ip.IsPrivate() || ip.IsLoopback() || isMetadataOrLinkLocalIP(ip)
+	return httpx.IsPrivateOrLocalIP(ip)
 }
 
 func hostResolvesPrivateOrLocal(ctx context.Context, host string) bool {
@@ -309,16 +311,16 @@ func (e *Engine) fetchBearerToken(ctx context.Context, client *http.Client, sche
 	parsed.RawQuery = q.Encode()
 
 	tokenClient := *client
+	if tokenClient.Transport == nil {
+		tokenClient.Transport = httpx.NewSafeTransport(15 * time.Second)
+	}
 	origCheckRedirect := client.CheckRedirect
+	safeRedirect := httpx.SafeRedirectCheck(5, func(req *http.Request) error {
+		return validateTokenRealmURL(req.Context(), req.URL, scheme, allowPrivate)
+	})
 	tokenClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("stopped after 5 redirects")
-		}
-		if err := validateTokenRealmURL(req.Context(), req.URL, scheme, allowPrivate); err != nil {
+		if err := safeRedirect(req, via); err != nil {
 			return err
-		}
-		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-			req.Header.Del("Authorization")
 		}
 		if origCheckRedirect != nil {
 			return origCheckRedirect(req, via)

@@ -30,7 +30,21 @@ import (
 const (
 	webdavAuthCacheTTL     = 60 * time.Second
 	webdavAuthCacheMaxSize = 512
+	webdavFreeCheckStep    = 16 << 20 // re-check free space every 16 MiB on chunked PUT
 )
+
+var minWebDAVFreeReserve uint64 = 256 << 20 // 256 MiB safety margin
+
+func checkWebDAVFreeSpace(dir string, needed uint64) error {
+	ds := fsops.StatDisk(dir)
+	if ds.Total == 0 {
+		return nil
+	}
+	if ds.Free < minWebDAVFreeReserve || ds.Free-minWebDAVFreeReserve < needed {
+		return fsops.ErrInsufficientSpace
+	}
+	return nil
+}
 
 type cachedAuthEntry struct {
 	userID  int64
@@ -407,6 +421,13 @@ func (v *virtualFS) OpenFile(ctx context.Context, name string, flag int, perm os
 			} else if !os.IsNotExist(err) {
 				return nil, err
 			}
+			needed := uint64(0)
+			if v.length > 0 {
+				needed = uint64(v.length)
+			}
+			if err := checkWebDAVFreeSpace(filepath.Dir(full), needed); err != nil {
+				return nil, err
+			}
 			tmp, err := os.CreateTemp(filepath.Dir(full), ".fileshelf-dav-*")
 			if err != nil {
 				return nil, err
@@ -585,13 +606,45 @@ type stagedPut struct {
 }
 
 func (f *stagedPut) ReadFrom(src io.Reader) (int64, error) {
-	n, err := f.File.ReadFrom(src)
-	f.written = n
-	if err == nil && f.length >= 0 && n != f.length {
-		err = io.ErrUnexpectedEOF
+	buf := make([]byte, 32*1024)
+	dir := filepath.Dir(f.dest)
+	var total int64
+	var nextCheck int64 = webdavFreeCheckStep
+	for {
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			if total+int64(nr) >= nextCheck {
+				if serr := checkWebDAVFreeSpace(dir, uint64(nr)); serr != nil {
+					f.written = total
+					return total, serr
+				}
+				nextCheck = total + int64(nr) + webdavFreeCheckStep
+			}
+			nw, werr := f.File.Write(buf[:nr])
+			total += int64(nw)
+			if werr != nil {
+				f.written = total
+				return total, werr
+			}
+			if nw != nr {
+				f.written = total
+				return total, io.ErrShortWrite
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			f.written = total
+			return total, rerr
+		}
 	}
-	f.complete = err == nil
-	return n, err
+	f.written = total
+	if f.length >= 0 && total != f.length {
+		return total, io.ErrUnexpectedEOF
+	}
+	f.complete = true
+	return total, nil
 }
 
 func (f *stagedPut) Close() error {

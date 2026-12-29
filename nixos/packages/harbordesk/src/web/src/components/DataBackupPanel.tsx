@@ -147,6 +147,13 @@ function splitLines(text: string): string[] {
     .filter(Boolean);
 }
 
+function splitSourcePaths(text: string): string[] {
+  return text
+    .split(/[\r\n,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void }) {
   const visible = useWindowVisible();
   const [status, setStatus] = useState<DataBackupStatus | null>(null);
@@ -179,6 +186,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   const [snapsError, setSnapsError] = useState('');
   const [restoreSnapId, setRestoreSnapId] = useState('');
   const [restoreDir, setRestoreDir] = useState('/srv/storage/Restored');
+  const [restoreError, setRestoreError] = useState('');
   const [restoring, setRestoring] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -367,7 +375,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       setJobModal(null);
       await loadAll();
     } catch (e) {
-      onToast(`保存任务失败：${(e as Error).message}`);
+      const msg = `保存任务失败：${(e as Error).message}`;
+      setJobModalError(msg);
+      onToast(msg);
     } finally {
       setSavingJob(false);
     }
@@ -474,6 +484,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     setSnapFiles([]);
     setSnapFilesError('');
     setSnapsError('');
+    setRestoreError('');
     setRestoreSnapId('');
     setSnapsLoading(true);
     try {
@@ -481,7 +492,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/snapshots`,
       );
       if (snapReqSeq.current !== seq) return;
-      const list = res.items ?? [];
+      const list = Array.isArray(res?.items) ? res.items : [];
       setSnapshots(list);
       if (list.length > 0) {
         setRestoreSnapId(list[list.length - 1].short_id || list[list.length - 1].id);
@@ -499,6 +510,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     if (!window.confirm(`确认将快照 ${restoreSnapId} 恢复至 ${restoreDir.trim()}？若目标目录已有同名文件将被覆盖。`)) {
       return;
     }
+    setRestoreError('');
     setRestoring(true);
     try {
       const res = await request<{ task?: { id: string } }>(
@@ -520,7 +532,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       setSnapJob(null);
       await loadAll();
     } catch (e) {
-      onToast(`快照恢复失败：${(e as Error).message}`);
+      const msg = `快照恢复失败：${(e as Error).message}`;
+      setRestoreError(msg);
+      onToast(msg);
     } finally {
       setRestoring(false);
     }
@@ -528,7 +542,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function handleUsbBackup(dryRun = false) {
     if (!usbMount || usbBusy) return;
-    const sources = splitLines(usbSources);
+    const sources = splitSourcePaths(usbSources);
     if (sources.length === 0) {
       onToast('请填写至少一个要备份的源目录');
       return;
@@ -806,14 +820,14 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
               </select>
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">源目录（逗号分隔）</span>
-              <input
-                type="text"
+              <span className="font-medium text-[var(--fg-2)]">源目录（逗号或换行分隔）</span>
+              <textarea
+                rows={1}
                 aria-label="USB 备份源目录"
                 value={usbSources}
                 onChange={(e) => setUsbSources(e.target.value)}
                 placeholder="/srv/storage"
-                className={`${fieldClass} h-9 font-mono-num`}
+                className={`${fieldClass} h-9 py-1.5 font-mono-num resize-y`}
               />
             </label>
             <label className="flex flex-col gap-1.5">
@@ -1223,9 +1237,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }
         >
           <div className="space-y-3 text-xs">
-            {jobModalError && (
+            {restoreError && (
               <div role="alert" className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3 py-2 text-[var(--danger)]">
-                {jobModalError}
+                {restoreError}
               </div>
             )}
             {snapsLoading ? (

@@ -30,8 +30,10 @@ function useJob<T>() {
     } catch (e) {
       if (!c.signal.aborted) warn((e as Error).message);
     } finally {
-      current.current = null;
-      setBusy(false);
+      if (current.current === c) {
+        current.current = null;
+        setBusy(false);
+      }
     }
   }
   return { data, busy, run, error };

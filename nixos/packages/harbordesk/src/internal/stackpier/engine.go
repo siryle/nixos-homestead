@@ -84,7 +84,7 @@ func NewEngine(stacksDir, dockerConfig string, run Runner) *Engine {
 	var api *dockerAPIClient
 	if run == nil {
 		run = runDocker
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = newRegistryHTTPClient()
 		api = newDockerAPIClient(dockerContext)
 	}
 	host := strings.TrimSpace(os.Getenv("DOCKER_HOST"))

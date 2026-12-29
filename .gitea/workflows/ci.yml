@@ -29,6 +29,43 @@ jobs:
           fi
           shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh .githooks/pre-commit
 
+      - name: Syntax-check PowerShell deploy script (if pwsh available)
+        run: |
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/deploy-from-vm.ps1", [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }; Write-Host "deploy-from-vm.ps1 syntax OK"'
+          else
+            echo "INFO: pwsh not installed on runner; skipping deploy-from-vm.ps1 syntax check."
+          fi
+
+      - name: Lightweight secret and private-key scan
+        run: |
+          set -euo pipefail
+          fail=0
+          # Flag tracked .env files (excluding example/sample/template files).
+          env_hits="$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.(example|sample|template)$' || true)"
+          if [ -n "$env_hits" ]; then
+            echo "ERROR: Tracked .env file(s) detected:" >&2
+            printf '%s\n' "$env_hits" >&2
+            fail=1
+          fi
+          # Flag PEM private key headers and common high-confidence token prefixes.
+          # Use -e so patterns starting with '-' are never parsed as git-grep options.
+          key_re='-----''BEGIN (RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----'
+          tok_re='(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{32,})'
+          grep_rc=0
+          git grep -nI -E -e "$key_re|$tok_re" -- . ':(exclude).gitea/workflows/ci.yml' ':(exclude)nixos/packages/harbordesk/src/.version-state.json' || grep_rc=$?
+          if [ "$grep_rc" -eq 0 ]; then
+            echo "ERROR: Potential private key or hardcoded token detected above." >&2
+            fail=1
+          elif [ "$grep_rc" -ne 1 ]; then
+            echo "ERROR: git grep secret scan failed unexpectedly (exit code $grep_rc)." >&2
+            fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Secret scan OK"
+
       - name: Run Docker published firewall unit tests
         run: python3 nixos/tests/docker-published-firewall.py
 
@@ -126,7 +163,7 @@ jobs:
           echo
           nix eval --no-write-lock-file --impure --expr '
             let
-              flake = builtins.getFlake "path:./nixos";
+              flake = builtins.getFlake ("path:" + builtins.toString ./nixos);
               nixpkgs = flake.inputs.nixpkgs;
               baseHost = import ./nixos/hosts/homeserver-prod/settings.nix;
               hw = import ./nixos/hosts/homeserver-prod/hardware-configuration.nix;
@@ -177,17 +214,80 @@ jobs:
                     homestead.ups = {
                       enable = true;
                       mode = "netclient";
-                      host = "10.10.10.2";
+                      host = "10.10.10.2:3493";
                       passwordFile = "/run/secrets/upsmon";
                     };
                   }
                 ];
               };
-            in {
+              upsIpv6 = nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                specialArgs = { host = null; };
+                modules = [
+                  ./nixos/modules
+                  {
+                    networking.hostName = "ups-v6-test";
+                    homestead.storage.enable = false;
+                    homestead.harbordesk.enable = false;
+                    homestead.ups = {
+                      enable = true;
+                      mode = "netclient";
+                      host = "fe80::1";
+                      passwordFile = "/run/secrets/upsmon";
+                    };
+                  }
+                ];
+              };
+              customSnapraidAndProxyWarn = nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                specialArgs = {
+                  host = baseHost // {
+                    samba = baseHost.samba // {
+                      trustedInterfaces = [ "eno1" "eno2" ];
+                    };
+                    harbordesk = baseHost.harbordesk // {
+                      host = "0.0.0.0";
+                      port = 8080;
+                      openFirewall = true;
+                      dataDir = "/srv/storage/custom/harbordesk";
+                    };
+                    snapraid = {
+                      enable = true;
+                      parityFiles = [ "/mnt/parity/snapraid.parity" ];
+                      contentFiles = [ "/srv/storage/snapraid.content" "/mnt/parity/snapraid.content" ];
+                      dataDisks = { d1 = "/srv/storage"; };
+                    };
+                    httpsProxy = {
+                      enable = true;
+                      domain = "nas.example.com";
+                      internalTLS = true;
+                    };
+                  };
+                };
+                modules = [ hw ./nixos/modules ];
+              };
+            in
+            let
+              upsPortSystem = upsOnly.config.power.ups.upsmon.monitor.ups.system;
+              upsV6System = upsIpv6.config.power.ups.upsmon.monitor.ups.system;
+              customExcludes = customSnapraidAndProxyWarn.config.services.snapraid.exclude;
+              proxyWarnings = customSnapraidAndProxyWarn.config.warnings;
+              wsddExtra = customSnapraidAndProxyWarn.config.services.samba-wsdd.extraOptions;
+            in
+            assert upsPortSystem == "ups@10.10.10.2:3493";
+            assert upsV6System == "ups@[fe80::1]";
+            assert builtins.elem "/custom/harbordesk/" customExcludes;
+            assert builtins.any (w: nixpkgs.lib.hasInfix "openFirewall = false" w) proxyWarnings;
+            assert builtins.elem "eno2" wsddExtra;
+            {
               upsMode = extended.config.power.ups.mode;
               snapraid = extended.config.services.snapraid.enable;
               caddy = extended.config.services.caddy.enable;
               cookieSecure = extended.config.homestead.harbordesk.cookieSecure;
               upsOnlyGroup = upsOnly.config.users.users.nutmon.extraGroups;
+              inherit upsPortSystem upsV6System;
+              customDataDirExcluded = builtins.elem "/custom/harbordesk/" customExcludes;
+              httpsProxyOpenFirewallWarningCount = builtins.length proxyWarnings;
+              wsddExtraOptions = wsddExtra;
             }
           '

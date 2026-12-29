@@ -34,6 +34,7 @@ RECOVERY_SCRATCH=""
 RECOVERY_DEVICE=""
 RECOVERY_MODE=""
 RECOVERY_DISK_ID=""
+RECOVERY_EXT_SUMMARY=""
 
 usage() {
   cat <<'EOF'
@@ -254,7 +255,21 @@ if [[ -n "$RECOVER" ]]; then
       DNS_INPUT="$(profile '(.network.dns // []) | join(",")')"
     fi
   fi
+  RECOVERY_EXT_SUMMARY="$(jq -r '
+    def b(v): if v == null then "unknown" elif v then "enabled" else "disabled" end;
+    [
+      "flakeAttr=" + ((.harbordesk.flakeAttr // "homeserver") | tostring),
+      "cookieSecure=" + b(.harbordesk.cookieSecure),
+      "lecooEcHwmon=" + b(.hardware.lecooEcHwmon),
+      "dataBackup=" + b(.extensions.dataBackup),
+      "ups=" + b(.extensions.ups.enable) + (if .extensions.ups.enable == true then "(" + (.extensions.ups.mode // "unknown") + ")" else "" end),
+      "snapraid=" + b(.extensions.snapraid.enable),
+      "httpsProxy=" + b(.extensions.httpsProxy.enable),
+      "ddns=" + b(.extensions.httpsProxy.ddns)
+    ] | join(", ")
+  ' "$RECOVERY_SCRATCH/profile")"
   log "Recovery profile: $RECOVERY_HOST, primary disk $PROTECTED_DATA_UUID. The old system SSD and its Docker volumes must be kept separately."
+  log "Recovery settings snapshot (non-sensitive): $RECOVERY_EXT_SUMMARY"
   if [[ "$(profile .inventoryComplete)" != true ]]; then log "Warning: Docker inventory missing or incomplete"; fi
   profile '.containers[]? | [.name, .image, ([.mounts[]?.Source]|join(",")), .depends] | @tsv'
 fi
@@ -420,34 +435,52 @@ check_replacement() {
 
 if [[ -n "$RECOVER" ]]; then
   RECOVERY_DEVICE="$(blkid -c /dev/null -t "UUID=$PROTECTED_DATA_UUID" -o device || true)"
-  [[ -b "$RECOVERY_DEVICE" ]] || die "Connect exactly one matching original data disk"
-  [[ "$(blkid -s TYPE -o value "$RECOVERY_DEVICE")" == "$DATA_DISK_FSTYPE" ]] || die "Unexpected data filesystem"
-  RECOVERY_DISK_ID="$(stat -Lc '%t:%T' "$TARGET_DISK")"
-  check_replacement
-  # All backup validation and staging happen before the first destructive command.
-  HARBORDESK_DATA_DIR="$RECOVERY_SCRATCH/data" HARBORDESK_STACKS_DIR="$RECOVERY_SCRATCH/stacks" \
-    harbordesk -restore "$RECOVER" -restore-companion || die "Invalid workspace archive"
-  original="$RECOVERY_SCRATCH/original"
-  mkdir "$original"
-  case "$DATA_DISK_FSTYPE" in
-    ext4) ro_opts="ro,nosuid,nodev,noexec,noload" ;;
-    btrfs) ro_opts="ro,nosuid,nodev,noexec,rescue=nologreplay" ;;
-    *) ro_opts="ro,nosuid,nodev,noexec,norecovery" ;;
-  esac
-  mount -o "$ro_opts" "$RECOVERY_DEVICE" "$original"
-  for item in system system/harbordesk stacks; do
-    [[ ! -L "$original/$item" ]] || die "Refusing a symlink in a recovery path"
-  done
-  if [[ -f "$original/system/harbordesk/harbordesk.db" && -s "$original/system/harbordesk/secret.key" ]]; then
-    RECOVERY_MODE=reuse
-    log "Keeping the original workspace and stacks. Existing HarborDesk login remains unchanged."
-  elif [[ ! -e "$original/system/harbordesk" && ! -e "$original/stacks" ]]; then
-    RECOVERY_MODE=restore
-    log "Workspace and stacks absent. Restore both to NEW directories from the validated ZIP."
+  if ((DRY_RUN)); then
+    if [[ -b "$RECOVERY_DEVICE" ]]; then
+      actual_fs="$(blkid -s TYPE -o value "$RECOVERY_DEVICE" || true)"
+      if [[ "$actual_fs" == "$DATA_DISK_FSTYPE" ]]; then
+        log "[dry-run] Matched original data disk $RECOVERY_DEVICE ($actual_fs, UUID $PROTECTED_DATA_UUID)."
+      else
+        log "[dry-run] WARNING: Matching UUID device $RECOVERY_DEVICE has filesystem '${actual_fs:-unknown}' (expected '$DATA_DISK_FSTYPE')."
+      fi
+      if [[ "$(resolve_parent_disk "$RECOVERY_DEVICE" || true)" == "$TARGET_DISK" ]]; then
+        die "Never overwrite original storage"
+      fi
+    else
+      log "[dry-run] Original data disk (UUID $PROTECTED_DATA_UUID) is not currently visible; skipping device match check."
+    fi
+    RECOVERY_MODE=dry-run
+    log "[dry-run] Skipping backup archive extraction and read-only mount inspection."
   else
-    die "Partial workspace found. Resolve it manually. No existing directories will be replaced."
+    [[ -b "$RECOVERY_DEVICE" ]] || die "Connect exactly one matching original data disk"
+    [[ "$(blkid -s TYPE -o value "$RECOVERY_DEVICE")" == "$DATA_DISK_FSTYPE" ]] || die "Unexpected data filesystem"
+    RECOVERY_DISK_ID="$(stat -Lc '%t:%T' "$TARGET_DISK")"
+    check_replacement
+    # All backup validation and staging happen before the first destructive command.
+    HARBORDESK_DATA_DIR="$RECOVERY_SCRATCH/data" HARBORDESK_STACKS_DIR="$RECOVERY_SCRATCH/stacks" \
+      harbordesk -restore "$RECOVER" -restore-companion || die "Invalid workspace archive"
+    original="$RECOVERY_SCRATCH/original"
+    mkdir "$original"
+    case "$DATA_DISK_FSTYPE" in
+      ext4) ro_opts="ro,nosuid,nodev,noexec,noload" ;;
+      btrfs) ro_opts="ro,nosuid,nodev,noexec,rescue=nologreplay" ;;
+      *) ro_opts="ro,nosuid,nodev,noexec,norecovery" ;;
+    esac
+    mount -o "$ro_opts" "$RECOVERY_DEVICE" "$original"
+    for item in system system/harbordesk stacks; do
+      [[ ! -L "$original/$item" ]] || die "Refusing a symlink in a recovery path"
+    done
+    if [[ -f "$original/system/harbordesk/harbordesk.db" && -s "$original/system/harbordesk/secret.key" ]]; then
+      RECOVERY_MODE=reuse
+      log "Keeping the original workspace and stacks. Existing HarborDesk login remains unchanged."
+    elif [[ ! -e "$original/system/harbordesk" && ! -e "$original/stacks" ]]; then
+      RECOVERY_MODE=restore
+      log "Workspace and stacks absent. Restore both to NEW directories from the validated ZIP."
+    else
+      die "Partial workspace found. Resolve it manually. No existing directories will be replaced."
+    fi
+    umount "$original"
   fi
-  umount "$original"
 fi
 
 check_target
@@ -762,6 +795,9 @@ echo "  Samba shares:                $RECOVERY_SHARES (valid user: ${ADMIN_USER}
 echo "  HarborDesk LAN access:       0.0.0.0:${WEB_PORT} (firewall open on $LAN_IFACE)"
 echo "  HarborDesk Web UI firewall:  TCP ${WEB_PORT} (open on $LAN_IFACE)"
 echo "  HarborDesk FFmpeg & mount:   enabled, default mount storage:/srv/storage:rw"
+if [[ -n "$RECOVER" ]]; then
+  echo "  Recovery module snapshot:    $RECOVERY_EXT_SUMMARY"
+fi
 echo
 
 if ((DRY_RUN)); then
@@ -951,6 +987,17 @@ else
   log "   Access Samba shares at: \\\\${display_ip}\\data, \\\\${display_ip}\\media, \\\\${display_ip}\\public"
 fi
 log "5. Reminder: on existing Unraid data, adjust 99:100 ownership to ${ADMIN_UID}:${ADMIN_GID} when ready."
+if [[ -n "$RECOVER" ]]; then
+  log "=== Recovery Extension Modules to Manually Verify ==="
+  log "   Snapshot from backup: ${RECOVERY_EXT_SUMMARY:-unavailable}"
+  log "   - harbordesk.flakeAttr / harbordesk.cookieSecure / harbordesk.dataDir"
+  log "   - hardware.lecooEcHwmon (kernel module compatibility)"
+  log "   - dataBackup (Restic / Rclone repositories & runtime credentials)"
+  log "   - ups (mode, device/host, and runtime passwordFile)"
+  log "   - snapraid (parityFiles, contentFiles, dataDisks, exclude)"
+  log "   - httpsProxy & ddns (domain, TLS mode, openFirewall, and passwordFile)"
+  log "   - Docker volumes / old system SSD data and Compose stacks (/srv/storage/stacks)"
+fi
 if ((! is_interactive)); then
   log "6. Note: /mnt and $part2 swap were left active for inspection; run 'sync && umount -R /mnt && swapoff $part2' if not rebooting immediately."
 fi

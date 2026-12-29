@@ -8,6 +8,11 @@
 
 | 功能入口 | 要点与注意事项 |
 | --- | --- |
+| **文件空间 → 存储挂载** | 集中管理 HarborDesk 本地存储挂载与路径配置（已从控制面板资源页迁出）。 |
+| **数据备份** | 独立桌面应用，包含「用户数据备份」（Restic 加密版本快照、Rclone 云端同步、USB 一键备份），任务异步执行并接入操作中心。 |
+| **UPS 保护** | 独立桌面应用，管理 NUT UPS 状态监控、低电量告警与自动安全关机。 |
+| **容器与栈** | 统一管理 Compose 栈、容器生命周期、镜像仓库、镜像维护与栈备份。 |
+| **控制面板 → 更新与备份 → 工作台备份与灾难恢复** | 常驻卡片，提供工作台 ZIP 备份/恢复、NixOS 系统更新、世代对比、回滚与旧世代清理。 |
 | **文件空间 → 回收站** | 汇总工作台记录与当前 SMB 共享中的普通文件，可还原至原处或同共享/卷指定目录（保留同名文件）。清空仅处理确认时列出的项。SMB 使用 inode `ctime` 估算删除时间（权限变更可能延长保留）；定时清理仅覆盖 NixOS 声明的共享。 |
 | **资源监控** | 可从桌面或状态挂件打开。结束进程仅向同服务账号进程发送 `SIGTERM`（排除 PID 1 与工作台自身）。网卡计数自接口建立起累计；历史曲线按分钟（24 小时）、15 分钟（7 天）和 1 小时（30 天）采样。 |
 | **磁盘管理 → 健康与休眠** | 每 15 分钟采集一次 SMART。休眠通过 `hdparm` 下发并按序列号重放，仅适用于兼容机械盘。定时索引跳过休眠盘（配置休眠的盘约每 4 小时尝试一次）；工作台数据库每分钟写入，其所在盘可能无法休眠。 |
@@ -53,17 +58,17 @@
 
 ### 3.1 事前准备
 
-1. 在 **系统更新 → 灾难恢复** 创建并下载工作台 ZIP，另存到独立介质（含账户、密钥与栈环境变量，按敏感文件保管）。
-2. 检查 ZIP 内 `manifest.json` 的 `recovery`、`storage.uuid`、`network`、`shares` 与 `containers` 字段（若 `inventoryComplete` 为 `false` 需后续手工补齐）。
+1. 在 **控制面板 → 更新与备份 → 工作台备份与灾难恢复** 创建并下载工作台 ZIP，另存到独立介质（含账户、密钥与栈环境变量，按敏感文件保管）。
+2. 检查 ZIP 内 `manifest.json` 的 `recovery`、`storage.uuid`、`network`、`shares`、`harbordesk`、`hardware`、`extensions` 与 `containers` 字段（若 `inventoryComplete` 为 `false` 需后续手工补齐）。
 3. **另行备份业务数据**：工作台 ZIP 不包含业务文件、数据库、宿主机绑定目录、Docker 镜像与命名卷；原系统 SSD 上的 `/srv/data-ssd/docker` 和 `/srv/data-ssd/files` 请单独保留或备份。
-4. 准备含恢复入口的新版离线 ISO（支持默认 `/srv/storage` 布局、XFS/ext4/Btrfs 主盘及 `/srv/storage/system/harbordesk` + `/srv/storage/stacks`；Btrfs 恢复只读挂载自动使用 `rescue=nologreplay`）。
+4. 准备含恢复入口的离线 ISO（当前导出 ISO 仍为 `v1.3.6` / `da7b4a7`，待本批修复部署稳定后按需重打；支持默认 `/srv/storage` 布局、XFS/ext4/Btrfs 主盘及 `/srv/storage/system/harbordesk` + `/srv/storage/stacks`；Btrfs 恢复只读挂载自动使用 `rescue=nologreplay`）。
 
-> **用户数据备份与冗余提示**：工作台 ZIP 仅保护配置与数据库。业务文件请在「控制面板 → 账户与备份」中配置 **Restic 加密版本快照**、**Rclone 云端同步**或 **USB 一键备份**（异步执行，可在操作中心查看进度与取消；若后续新增校验盘，可在 `settings.nix` 启用 `homestead.snapraid`）。
+> **用户数据备份与冗余提示**：工作台 ZIP 仅保护配置与数据库。业务文件请在独立桌面应用 **数据备份 → 用户数据备份** 中配置 **Restic 加密版本快照**、**Rclone 云端同步**或 **USB 一键备份**（异步执行，可在操作中心查看进度与取消；若后续新增校验盘，可在 `settings.nix` 启用 `homestead.snapraid`）。
 
 ### 3.2 恢复步骤
 
 1. 断开旧系统盘，接入**空白替换盘**与**原主数据盘**，使用离线 ISO 启动。可在另一终端将备份介质只读挂载至 `/run/backup`（切勿挂在 `/mnt` 下）。
-2. 选择 **Recover existing NAS** 并输入 ZIP 绝对路径；也可先执行只读预演：
+2. 选择 **Recover existing NAS** 并输入 ZIP 绝对路径；也可先执行只读预演（`--dry-run` 会跳过备份解包与数据盘挂载检查，仅做清单与参数校验）：
    ```bash
    sudo homelab-install --recover /run/backup/nas.zip --disk /dev/REPLACEMENT --iface eno1 --dry-run
    ```

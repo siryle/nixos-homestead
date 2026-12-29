@@ -353,6 +353,8 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [globalShare, setGlobalShare] = useState<DemoFile | null>(null);
   const [fileFolder, setFileFolder] = useState('');
+  const [fileSection, setFileSection] = useState<'files' | 'storage' | 'mounts' | null>(null);
+  const [fileNavSeq, setFileNavSeq] = useState(0);
   const [mount, setMount] = useState<MountId>('media');
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -371,6 +373,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [pendingCompose, setPendingCompose] = useState<string | null>(null);
   const [pendingStackEditor, setPendingStackEditor] = useState<string | null>(null);
+  const [pendingStacksTab, setPendingStacksTab] = useState<'containers' | 'stacks' | null>(null);
+  const [pendingStacksTabSeq, setPendingStacksTabSeq] = useState(0);
   const [pendingSettingsTab, setPendingSettingsTab] = useState<string | null>(null);
   const [avatarVer, setAvatarVer] = useState(() => Date.now());
   const [avatarMissing, setAvatarMissing] = useState(false);
@@ -398,6 +402,15 @@ export default function App() {
     if (!dirtyPagesRef.current.has(page)) return true;
     const ok = window.confirm(`「${getAppDef(page).name}」有未保存修改，确定离开并放弃？`);
     if (ok) dirtyPagesRef.current.delete(page);
+    return ok;
+  }, []);
+  const confirmLeaveAllDirtyPages = useCallback((): boolean => {
+    if (dirtyPagesRef.current.size === 0) return true;
+    const names = Array.from(dirtyPagesRef.current)
+      .map((id) => getAppDef(id).name)
+      .join('、');
+    const ok = window.confirm(`「${names}」有未保存修改，切换布局将放弃这些更改，确定继续？`);
+    if (ok) dirtyPagesRef.current.clear();
     return ok;
   }, []);
   const [dragOverPinId, setDragOverPinId] = useState<PageId | null>(null);
@@ -573,6 +586,7 @@ export default function App() {
   const handleLayoutModeChange = useCallback(
     (next: LayoutMode) => {
       if (next === layoutMode) return;
+      if (!confirmLeaveAllDirtyPages()) return;
       setMenuOpen(false);
       setCtxMenu(null);
       setSnapPreview(null);
@@ -593,7 +607,7 @@ export default function App() {
         showToast('已切换为桌面多窗口模式');
       }
     },
-    [classicPage, focusedWinId, layoutMode, normalizeClassicPage, openWindows, showToast],
+    [classicPage, confirmLeaveAllDirtyPages, focusedWinId, layoutMode, normalizeClassicPage, openWindows, showToast],
   );
 
   const focusWindow = useCallback((id: PageId) => {
@@ -760,8 +774,9 @@ export default function App() {
     layoutMode === 'sidebar'
       ? classicPage === 'stacks'
       : openWindows.some((w) => w.id === 'stacks' && !w.minimized);
+  const hasMaximizedWindow = openWindows.some((w) => !w.minimized && w.maximized);
   const showDesktopWidget =
-    layoutMode === 'desktop' && isDesktopViewport;
+    layoutMode === 'desktop' && isDesktopViewport && !hasMaximizedWindow;
 
   // Fetch hardware info whenever admin opens Settings OR while the visible desktop System Widget is expanded
   useEffect(() => {
@@ -781,7 +796,9 @@ export default function App() {
     stream.addEventListener('tasks', (event) => {
       let items: WorkspaceTask[];
       try {
-        items = JSON.parse((event as MessageEvent).data) as WorkspaceTask[];
+        const parsed: unknown = JSON.parse((event as MessageEvent).data);
+        if (!Array.isArray(parsed)) return;
+        items = parsed as WorkspaceTask[];
       } catch {
         return;
       }
@@ -850,7 +867,7 @@ export default function App() {
   useEffect(() => {
     if (!authUser) return;
     const open = () => {
-      if (!isDemo) setSearchOpen(true);
+      setSearchOpen(true);
     };
     const openShortcuts = () => {
       setShortcutsOpen(true);
@@ -892,10 +909,11 @@ export default function App() {
         !e.metaKey &&
         e.key.toLowerCase() === 'w' &&
         focusedWinId &&
-        !isEditableElement(e.target)
+        !isEditableElement(e.target) &&
+        !document.querySelector('[role="dialog"]')
       ) {
         e.preventDefault();
-        dispatchWin({ type: 'close', id: focusedWinId });
+        closeWindow(focusedWinId);
       }
     };
     window.addEventListener('harbordesk:search', open);
@@ -906,7 +924,7 @@ export default function App() {
       window.removeEventListener('harbordesk:shortcuts', openShortcuts);
       window.removeEventListener('keydown', key);
     };
-  }, [authUser, isDemo, layoutMode, openWindows.length, focusedWinId]);
+  }, [authUser, layoutMode, openWindows.length, focusedWinId, closeWindow]);
 
   const handleAction = useCallback(
     async (type: string, payload: Record<string, unknown> = {}) => {
@@ -960,8 +978,13 @@ export default function App() {
     setGlobalShare(null);
     setPendingCompose(null);
     setPendingStackEditor(null);
+    setPendingStacksTab(null);
+    setPendingStacksTabSeq(0);
     setPendingSettingsTab(null);
     setFileFolder('');
+    setFileSection(null);
+    setFileNavSeq(0);
+    dirtyPagesRef.current.clear();
     setClassicPage('files');
     setClassicTermMounted(false);
     dispatchWin({ type: 'reset' });
@@ -1195,6 +1218,8 @@ export default function App() {
           automation={snapshot.automation}
           initialCompose={pendingCompose}
           initialEditorStack={pendingStackEditor}
+          initialTab={pendingStacksTab}
+          initialTabSeq={pendingStacksTabSeq}
           onClearInitialEditor={() => {
             setPendingStackEditor(null);
             setPendingCompose(null);
@@ -1236,9 +1261,6 @@ export default function App() {
           live={!isDemo}
           status={status}
           stacks={snapshot.stacks}
-          mounts={snapshot.mounts}
-          registries={snapshot.registries}
-          automation={snapshot.automation}
           theme={theme}
           wallpaper={wallpaper}
           layoutMode={layoutMode}
@@ -1254,7 +1276,6 @@ export default function App() {
             if (isAdmin) void refreshHardware();
           }}
           onPasswordChanged={() => void handleLogout()}
-          onAction={handleAction}
           onToast={showToast}
           onOpenApp={(id) => openApp(id)}
           onDirtyChange={(d) => setPageDirty('settings', d)}
@@ -1266,9 +1287,13 @@ export default function App() {
         live={!isDemo}
         isAdmin={isAdmin}
         initialFolder={fileFolder}
+        initialSection={fileSection}
+        navigateSeq={fileNavSeq}
         onNavigateToFolder={(m, path) => {
           setMount(m);
           setFileFolder(path);
+          setFileSection('files');
+          setFileNavSeq((n) => n + 1);
           openApp('files', m);
         }}
         page={page}
@@ -1310,9 +1335,21 @@ export default function App() {
           onNavigate={(m, path) => {
             setMount(m);
             setFileFolder(path);
+            setFileSection('files');
+            setFileNavSeq((n) => n + 1);
             openApp('files', m);
           }}
           onOpenApp={(id) => openApp(id)}
+          onOpenFilesSection={(sec) => {
+            setFileSection(sec);
+            setFileNavSeq((n) => n + 1);
+            openApp('files');
+          }}
+          onOpenStacksTab={(tab) => {
+            setPendingStacksTab(tab);
+            setPendingStacksTabSeq((n) => n + 1);
+            openApp('stacks');
+          }}
           onOpenSettingsTab={(tab) => {
             setPendingSettingsTab(tab);
             openApp('settings');
@@ -1567,7 +1604,7 @@ export default function App() {
       {/* Right-Side Unified Frosted System Status Widget (desktop viewport only) */}
       {isDesktopViewport && (
         <SystemWidget
-          visible
+          visible={showDesktopWidget}
           live={!isDemo}
           isAdmin={isAdmin}
           status={status}

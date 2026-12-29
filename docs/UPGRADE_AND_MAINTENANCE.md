@@ -17,7 +17,7 @@
 
 ### 方式一：HarborDesk Web UI（推荐）
 
-1. 登录 `http://10.10.10.10`，进入 **控制面板 → 系统更新**。
+1. 登录 `http://10.10.10.10`，进入 **控制面板 → 更新与备份 → 工作台备份与灾难恢复**。
 2. 确认顶部显示 **Git 工作区干净**、**nvd 已就绪**、根分区可用空间充足（建议 ≥ 10 GB）。
 3. 选择操作：
    - **稳妥模式**：先点 **「拉取并预构建」**（执行 `git pull --ff-only` + `nix build` + 测试 + `nvd diff`，不切换系统），确认无误后再点 **「拉取更新并切换」**。
@@ -32,9 +32,9 @@
 # 预览执行计划（不修改任何机器）
 .\scripts\deploy-from-vm.ps1 -DryRun
 
-# 构建并差量部署至 10.10.10.10
-.\scripts\deploy-from-vm.ps1
-.\scripts\deploy-from-vm.ps1 -SudoPasswordFile D:\secrets\prod-sudo.txt
+# 构建并差量部署至 10.10.10.10（推荐配合 -AutoRollback，切换或健康检查失败时自动回滚系统世代与 Git HEAD）
+.\scripts\deploy-from-vm.ps1 -AutoRollback
+.\scripts\deploy-from-vm.ps1 -AutoRollback -SudoPasswordFile D:\secrets\prod-sudo.txt
 
 # 仅构建离线 ISO、校验 SHA-256 并导出（不部署生产机）
 .\scripts\deploy-from-vm.ps1 -BuildIso -SkipProd
@@ -42,9 +42,11 @@
 
 ```bash
 ./scripts/deploy-from-vm.sh --dry-run
-./scripts/deploy-from-vm.sh
+./scripts/deploy-from-vm.sh --auto-rollback
 ./scripts/deploy-from-vm.sh --build-iso --skip-prod --export-iso-dir "$PWD"
 ```
+
+> **共享部署锁**：`deploy-from-vm.*` 与 Web UI 发起的 `harbordesk-nixos-action` 共享 `/run/lock/homestead-deploy.lock`，防止并发修改 `flake.{nix,lock}`、系统 profile 或执行 GC。
 
 > **旧数据库迁移保护**：若检测到 `/srv/storage/appdata/harbordesk/harbordesk.db` 存在而 `/srv/storage/system/harbordesk/harbordesk.db` 不存在，脚本会自动中止切换并打印迁移命令，防止以空库启动。迁移步骤：
 > ```bash
@@ -95,7 +97,7 @@ sudo iptables -S homelab-docker-trusted | head -n 10
 2. 仅在改动依赖时同步更新 `default.nix` 的 `vendorHash` 或 `npmDepsHash`（`.gitattributes` 已固定 `package-lock.json`、`go.mod`、`go.sum` 为 `eol=lf`）。
 3. 启用 `.githooks/pre-commit` 后，提交时会自动递增版本号；推送后按第 2 节升级。
 
-> 单独升级 Docker 应用容器不走 `nixos-rebuild`，直接在 HarborDesk「容器与栈」中拉取新镜像即可。
+> 单独升级 Docker 应用容器不走 `nixos-rebuild`，直接在 HarborDesk **容器与栈**（含镜像仓库、镜像维护、栈备份）中拉取新镜像即可。
 
 ---
 
@@ -153,6 +155,11 @@ sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 
 | 日期 | 提交 / 世代 | 关键变化 |
 | --- | --- | --- |
+| 2026-12-29 | `46cfece` / `system-81-link` | UI 架构收敛：存储挂载迁入「文件空间 → 存储挂载」、工作台备份与灾难恢复常驻「控制面板 → 更新与备份」，HarborDesk `v1.4.3`（离线 ISO 仍为 `v1.3.6` / `da7b4a7`） |
+| 2026-12-29 | `6d7a540` / HarborDesk `v1.4.2` | 拆分独立桌面应用「数据备份」（含用户数据备份）与「UPS 保护」，镜像仓库/维护/栈备份整合至「容器与栈」，修复 v1.4.1 审计项 |
+| 2026-12-29 | `6e1ed87` / `system-79-link` | `/var/lib/harbordesk-alerts` 共享告警队列、管理员 TOTP 重置 UI、Restic 快照浏览/校验、`options.nix` 优先级修复，HarborDesk `v1.4.1` |
+| 2026-12-29 | `64dea9d` / `system-78-link` | 第二轮审计修复（备份锁/回滚、WebDAV 应用密码、TOTP 恢复与速率限制），HarborDesk `v1.4.0` |
+| 2026-12-29 | `89dee1a` / `system-77-link` | SnapRAID / Caddy HTTPS+DDNS 按需模块、任务中心异步备份、TOTP 2FA，HarborDesk `v1.3.9` |
 | 2026-12-29 | `6af63f5` / `system-76-link` | 上线 Restic/Rclone/USB 用户数据备份、NUT UPS 断电保护（`ups.nix`），落地全量审计修复，HarborDesk `v1.3.8` |
 | 2026-12-29 | `53eee49` / `system-75-link` | 适配企业微信自建应用通知、合并 SMART 自检至健康与休眠页、精简硬件卡片排版，HarborDesk `v1.3.7` |
 | 2026-12-29 | `cd4929c` / `system-74-link` | 新增 `docker.allowBridgeHostAccess = true`（`homelab-docker-trusted`），放行所有 Docker 桥接容器访问 HarborDesk、Samba（`445`）与宿主机网络端口 |

@@ -538,6 +538,17 @@ let
       }
 
       case "$MODE" in
+        status|list|info)
+          # Read-only actions do not contend for the deployment mutex.
+          ;;
+        pull|update|build|pull_build|pull_switch|update_switch|switch|set_channel_build|set_channel|rollback|switch-gen|gc)
+          mkdir -p /run/lock
+          exec 9>/run/lock/homestead-deploy.lock
+          flock -n 9 || fail 1 "另一项系统部署/升级任务正在进行"
+          ;;
+      esac
+
+      case "$MODE" in
         pull)
           run_git_pull
           ;;
@@ -680,7 +691,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     ];
 
     environment = {
-      HD_STORAGE_UUID = homestead.storage.uuid;
+      HD_STORAGE_UUID = if homestead.storage.uuid != null then lib.toLower homestead.storage.uuid else "";
       HD_RECYCLE_DIR = if homestead.samba.recycle.enable then homestead.samba.recycle.dirName else "";
       HD_DOCKER_ROOT = if ssd.enable then "${ssd.mountPoint}/docker" else "/var/lib/docker";
       HD_SAMBA_ENABLE = if (homestead.storage.enable && homestead.samba.enable) then "1" else "0";
@@ -740,7 +751,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   # Restore initialized disks and trusted fixed partitions before their consumers.
   systemd.services.harbordesk-storage-mount = {
     description = "Mount HarborDesk managed UUID data disks";
-    environment.HD_STORAGE_UUID = homestead.storage.uuid;
+    environment.HD_STORAGE_UUID = if homestead.storage.uuid != null then lib.toLower homestead.storage.uuid else "";
     wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
     requires = [ "homelab-storage-ready.service" ];
     after = [ "local-fs.target" "systemd-udev-settle.service" "homelab-storage-ready.service" ];
@@ -762,6 +773,8 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      StateDirectory = "harbordesk-media";
+      StateDirectoryMode = "0700";
       ExecStart = lib.escapeShellArgs [
         "${harbordeskPkg}/bin/harbordesk-syshelper"
         "-state-dir" stateDir

@@ -59,6 +59,14 @@ function Write-WarnMsg {
     Write-Warning $Message
 }
 
+function ConvertTo-BashSingleQuoted {
+    param([string]$Value)
+    if ($null -eq $Value) {
+        return "''"
+    }
+    return "'" + ($Value -replace "'", "'\''") + "'"
+}
+
 function Normalize-LF {
     param([string]$Text)
     if ($null -eq $Text) {
@@ -296,6 +304,12 @@ else {
 
 $VmTarget = "$VmUser@$VmHost"
 $ProdTarget = "$ProdUser@$ProdHost"
+if ($VmKey -and -not (Test-Path -LiteralPath $VmKey)) {
+    Write-WarnMsg "VM SSH key file not found: $VmKey (proceeding without -i)"
+}
+if ($ProdKey -and -not (Test-Path -LiteralPath $ProdKey)) {
+    Write-WarnMsg "Production SSH key file not found: $ProdKey (proceeding without -i)"
+}
 $VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
 $VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
 $ProdSshArgs = Get-SshCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 10
@@ -376,7 +390,8 @@ try {
     $ArchiveForBuilder = ""
     if ($BuilderMode -eq "vmware") {
         $BuilderDirCreated = $true
-        Invoke-Checked -FilePath "ssh" -Arguments ($VmSshArgs + @($VmTarget, "mkdir -p '$BuilderWorkDir'")) -ErrorMessage "Failed to create builder temp dir"
+        $qBuilderWork = ConvertTo-BashSingleQuoted $BuilderWorkDir
+        Invoke-Checked -FilePath "ssh" -Arguments ($VmSshArgs + @($VmTarget, "mkdir -p $qBuilderWork")) -ErrorMessage "Failed to create builder temp dir"
         $ArchiveForBuilder = "$BuilderWorkDir/nixos.tar.gz"
         Invoke-Checked -FilePath "scp" -Arguments ($VmScpArgs + @($LocalArchive, "${VmTarget}:$ArchiveForBuilder")) -ErrorMessage "Failed to upload archive to VMware builder"
     }
@@ -393,14 +408,21 @@ try {
     $PreserveFlag = if ($PreserveVmHomeserver) { "1" } else { "0" }
     $BuildIsoFlag = if ($BuildIso) { "1" } else { "0" }
 
+    $qBuilderWork = ConvertTo-BashSingleQuoted $BuilderWorkDir
+    $qArchiveForBuilder = ConvertTo-BashSingleQuoted $ArchiveForBuilder
+    $qFlakeAttr = ConvertTo-BashSingleQuoted $FlakeAttr
+    $qPreserveFlag = ConvertTo-BashSingleQuoted $PreserveFlag
+    $qBuildIsoFlag = ConvertTo-BashSingleQuoted $BuildIsoFlag
+    $qVmRepoPath = ConvertTo-BashSingleQuoted $VmRepoPath
+
     $BuildScript = @"
 set -euo pipefail
-WORK='$BuilderWorkDir'
-ARCHIVE='$ArchiveForBuilder'
-FLAKE_ATTR='$FlakeAttr'
-PRESERVE_VM_HOMESERVER='$PreserveFlag'
-BUILD_ISO='$BuildIsoFlag'
-VM_REPO='$VmRepoPath'
+WORK=$qBuilderWork
+ARCHIVE=$qArchiveForBuilder
+FLAKE_ATTR=$qFlakeAttr
+PRESERVE_VM_HOMESERVER=$qPreserveFlag
+BUILD_ISO=$qBuildIsoFlag
+VM_REPO=$qVmRepoPath
 
 mkdir -p "`$WORK/src"
 tar -xzf "`$ARCHIVE" -C "`$WORK/src"
@@ -416,6 +438,10 @@ fi
 
 TOPLEVEL=`$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:`$WORK/src/nixos#nixosConfigurations.`${FLAKE_ATTR}.config.system.build.toplevel")
 TOPLEVEL=`$(printf '%s\n' "`$TOPLEVEL" | tail -n1)
+if [[ ! "`$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
+  echo "ERROR: Unexpected toplevel store path from nix build: `$TOPLEVEL" >&2
+  exit 1
+fi
 printf '%s\n' "`$TOPLEVEL" > "`$WORK/toplevel.path"
 echo "TOPLEVEL=`$TOPLEVEL"
 
@@ -442,17 +468,17 @@ fi
 "@
     Invoke-BuilderScript -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -ScriptContent $BuildScript
 
-    $ToplevelPath = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat '$BuilderWorkDir/toplevel.path'").Trim()
-    if (-not $ToplevelPath.StartsWith("/nix/store/")) {
+    $ToplevelPath = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat $(ConvertTo-BashSingleQuoted "$BuilderWorkDir/toplevel.path")").Trim()
+    if ($ToplevelPath -notmatch '^/nix/store/[A-Za-z0-9._+-]+$') {
         throw "Unexpected toplevel store path returned by builder: $ToplevelPath"
     }
     Write-Info "Built toplevel: $ToplevelPath"
 
     if ($BuildIso) {
         Write-Step "5. Exporting and verifying installer ISO"
-        $IsoRemotePath = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat '$BuilderWorkDir/iso.path'").Trim()
-        $IsoName = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat '$BuilderWorkDir/iso.name'").Trim()
-        $IsoExpectedSha = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat '$BuilderWorkDir/iso.sha256'").Trim().ToLowerInvariant()
+        $IsoRemotePath = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat $(ConvertTo-BashSingleQuoted "$BuilderWorkDir/iso.path")").Trim()
+        $IsoName = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat $(ConvertTo-BashSingleQuoted "$BuilderWorkDir/iso.name")").Trim()
+        $IsoExpectedSha = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat $(ConvertTo-BashSingleQuoted "$BuilderWorkDir/iso.sha256")").Trim().ToLowerInvariant()
 
         $LocalIsoPartial = Join-Path $LocalTmpDir "$IsoName.partial"
         $LocalIso = Join-Path $LocalTmpDir $IsoName
@@ -526,11 +552,13 @@ fi
             $ProdClosureForBuilder = $LocalProdClosure
         }
 
+        $qToplevelPath = ConvertTo-BashSingleQuoted $ToplevelPath
+        $qProdClosureForBuilder = ConvertTo-BashSingleQuoted $ProdClosureForBuilder
         $DiffScript = @"
 set -euo pipefail
-WORK='$BuilderWorkDir'
-TOPLEVEL='$ToplevelPath'
-PROD_LIST='$ProdClosureForBuilder'
+WORK=$qBuilderWork
+TOPLEVEL=$qToplevelPath
+PROD_LIST=$qProdClosureForBuilder
 
 tr -d '\r' < "`$PROD_LIST" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "`$WORK/prod.sorted"
 nix-store -qR "`$TOPLEVEL" | tr -d '\r' | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "`$WORK/target.sorted"
@@ -546,7 +574,7 @@ fi
 "@
         Invoke-BuilderScript -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -ScriptContent $DiffScript
 
-        $MissingCount = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat '$BuilderWorkDir/diff.count'").Trim()
+        $MissingCount = (Invoke-BuilderCapture -Mode $BuilderMode -VmTarget $VmTarget -VmSshArgs $VmSshArgs -Command "cat $(ConvertTo-BashSingleQuoted "$BuilderWorkDir/diff.count")").Trim()
         Write-Info "Missing store paths: $MissingCount"
 
         if ([int]$MissingCount -gt 0) {
@@ -567,26 +595,67 @@ fi
         }
 
         $ProdDirCreated = $true
-        Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "mkdir -p '$ProdTmpDir' && chmod 0700 '$ProdTmpDir'")) -ErrorMessage "Failed to create prod staging dir"
+        $qProdTmpDir = ConvertTo-BashSingleQuoted $ProdTmpDir
+        $qProdRepoPath = ConvertTo-BashSingleQuoted $ProdRepoPath
+        $qMissingCount = ConvertTo-BashSingleQuoted $MissingCount
+        $qPrevSystem = ConvertTo-BashSingleQuoted $PrevSystem
+        $AutoRollbackFlag = if ($AutoRollback) { "1" } else { "0" }
+        $qAutoRollbackFlag = ConvertTo-BashSingleQuoted $AutoRollbackFlag
+        $qSkipLegacyFlag = ConvertTo-BashSingleQuoted $(if ($SkipLegacyDbCheck) { "1" } else { "0" })
+
+        Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "mkdir -p $qProdTmpDir && chmod 0700 $qProdTmpDir")) -ErrorMessage "Failed to create prod staging dir"
         Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalBundle, "${ProdTarget}:$ProdTmpDir/repo.bundle")) -ErrorMessage "Failed to upload git bundle to prod"
         if ([int]$MissingCount -gt 0) {
             Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalClosureGz, "${ProdTarget}:$ProdTmpDir/closure-diff.nar.gz")) -ErrorMessage "Failed to upload closure diff to prod"
         }
 
-        $SkipLegacyFlag = if ($SkipLegacyDbCheck) { "1" } else { "0" }
         $ApplyScript = @"
 set -euo pipefail
-PROD_TMP='$ProdTmpDir'
-PROD_REPO='$ProdRepoPath'
-TOPLEVEL='$ToplevelPath'
-MISSING_COUNT='$MissingCount'
-SKIP_LEGACY_DB_CHECK='$SkipLegacyFlag'
+PROD_TMP=$qProdTmpDir
+PROD_REPO=$qProdRepoPath
+TOPLEVEL=$qToplevelPath
+MISSING_COUNT=$qMissingCount
+SKIP_LEGACY_DB_CHECK=$qSkipLegacyFlag
+AUTO_ROLLBACK=$qAutoRollbackFlag
+PREV_SYSTEM=$qPrevSystem
+SWITCH_ATTEMPTED=0
 
+if [[ ! "`$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
+  echo "ERROR: Invalid TOPLEVEL path: `$TOPLEVEL" >&2
+  exit 1
+fi
+
+mkdir -p /run/lock
 exec 9>/run/lock/homestead-deploy.lock
 if ! flock -n 9; then
   echo "ERROR: Another deployment is currently running on this host." >&2
   exit 1
 fi
+
+rollback_prod() {
+  local rc="`${1:-1}"
+  if [ "`$AUTO_ROLLBACK" != "1" ]; then
+    exit "`$rc"
+  fi
+  echo "WARNING: Switch failed (exit `$rc); executing auto-rollback while holding deploy lock..." >&2
+  if [ "`$SWITCH_ATTEMPTED" -eq 1 ] && [[ "`$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
+    echo "Rolling back system profile to `$PREV_SYSTEM..." >&2
+    nix-env -p /nix/var/nix/profiles/system --set "`$PREV_SYSTEM" || true
+    "`$PREV_SYSTEM/bin/switch-to-configuration" switch || true
+  fi
+  if [ -r "`$PROD_TMP/prev_git_head" ] && [ -d "`$PROD_REPO/.git" ]; then
+    local prev_head cur_head
+    prev_head=`$(tr -d '[:space:]' < "`$PROD_TMP/prev_git_head" || true)
+    if [[ "`$prev_head" =~ ^[0-9a-fA-F]{40}`$ ]]; then
+      cur_head=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
+      if [ -n "`$cur_head" ] && [ "`$cur_head" != "`$prev_head" ]; then
+        echo "Resetting `$PROD_REPO HEAD back to `$prev_head (reset --keep)..." >&2
+        git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" reset --keep "`$prev_head" || true
+      fi
+    fi
+  fi
+  exit "`$rc"
+}
 
 if [ "`$MISSING_COUNT" -gt 0 ]; then
   echo "Importing `$MISSING_COUNT Nix store path(s)..."
@@ -625,32 +694,72 @@ if [ -d "`$PROD_REPO/.git" ]; then
 fi
 
 echo "Activating `$TOPLEVEL..."
-nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL"
-"`$TOPLEVEL/bin/switch-to-configuration" switch
+SWITCH_ATTEMPTED=1
+nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL" || rollback_prod `$?
+"`$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod `$?
 "@
         [System.IO.File]::WriteAllText($LocalApplySh, (Normalize-LF $ApplyScript), $Utf8NoBom)
         Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalApplySh, "${ProdTarget}:$ProdTmpDir/apply.sh")) -ErrorMessage "Failed to upload apply script to prod"
 
+        $qApplySh = ConvertTo-BashSingleQuoted "$ProdTmpDir/apply.sh"
         if ($null -ne $SudoPassword) {
-            Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash '$ProdTmpDir/apply.sh'")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Production apply failed"
+            Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash $qApplySh")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Production apply failed"
         }
         else {
-            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash '$ProdTmpDir/apply.sh'")) -ErrorMessage "Production apply failed"
+            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash $qApplySh")) -ErrorMessage "Production apply failed"
         }
 
         Write-Step "7. Running HarborDesk healthchecks on production"
+        $qCheckBin = ConvertTo-BashSingleQuoted "$ToplevelPath/sw/bin/harbordesk-check-release"
+        $qMissingWarn = ConvertTo-BashSingleQuoted "WARNING: harbordesk-check-release not found at $ToplevelPath/sw/bin/harbordesk-check-release; release healthcheck was NOT executed!"
         try {
-            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x '$ToplevelPath/sw/bin/harbordesk-check-release' ]; then '$ToplevelPath/sw/bin/harbordesk-check-release'; else echo 'harbordesk-check-release not present; skipping'; fi")) -ErrorMessage "Production healthchecks failed"
+            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x $qCheckBin ]; then $qCheckBin; else echo $qMissingWarn >&2; fi")) -ErrorMessage "Production healthchecks failed"
         }
         catch {
             if ($AutoRollback -and $PrevSystem -match '^/nix/store/[A-Za-z0-9._+-]+$') {
-                Write-WarnMsg "Healthchecks failed; rolling back production to $PrevSystem..."
-                $rbScript = "set -euo pipefail`nnix-env -p /nix/var/nix/profiles/system --set '$PrevSystem'`n'$PrevSystem/bin/switch-to-configuration' switch`n"
+                Write-WarnMsg "Healthchecks failed; rolling back production to $PrevSystem (and restoring Git HEAD if changed)..."
+                $LocalRollbackSh = Join-Path $LocalTmpDir "rollback.sh"
+                $RollbackScript = @"
+set -euo pipefail
+PROD_TMP=$qProdTmpDir
+PROD_REPO=$qProdRepoPath
+PREV_SYSTEM=$qPrevSystem
+
+if [[ ! "`$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
+  echo "ERROR: Invalid PREV_SYSTEM path: `$PREV_SYSTEM" >&2
+  exit 1
+fi
+
+mkdir -p /run/lock
+exec 9>/run/lock/homestead-deploy.lock
+if ! flock -w 30 9; then
+  echo "ERROR: Could not acquire deploy lock for rollback." >&2
+  exit 1
+fi
+
+echo "Rolling back system profile to `$PREV_SYSTEM..."
+nix-env -p /nix/var/nix/profiles/system --set "`$PREV_SYSTEM"
+"`$PREV_SYSTEM/bin/switch-to-configuration" switch
+
+if [ -r "`$PROD_TMP/prev_git_head" ] && [ -d "`$PROD_REPO/.git" ]; then
+  PREV_HEAD=`$(tr -d '[:space:]' < "`$PROD_TMP/prev_git_head" || true)
+  if [[ "`$PREV_HEAD" =~ ^[0-9a-fA-F]{40}`$ ]]; then
+    CUR_HEAD=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
+    if [ -n "`$CUR_HEAD" ] && [ "`$CUR_HEAD" != "`$PREV_HEAD" ]; then
+      echo "Resetting `$PROD_REPO HEAD back to `$PREV_HEAD (reset --keep)..."
+      git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" reset --keep "`$PREV_HEAD"
+    fi
+  fi
+fi
+"@
+                [System.IO.File]::WriteAllText($LocalRollbackSh, (Normalize-LF $RollbackScript), $Utf8NoBom)
+                Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalRollbackSh, "${ProdTarget}:$ProdTmpDir/rollback.sh")) -ErrorMessage "Failed to upload rollback script to prod"
+                $qRollbackSh = ConvertTo-BashSingleQuoted "$ProdTmpDir/rollback.sh"
                 if ($null -ne $SudoPassword) {
-                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash -s")) -StdinText ($SudoPassword + "`n" + $rbScript) -ErrorMessage "Auto-rollback failed"
+                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash $qRollbackSh")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Auto-rollback failed"
                 }
                 else {
-                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash -s")) -StdinText $rbScript -ErrorMessage "Auto-rollback failed"
+                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash $qRollbackSh")) -ErrorMessage "Auto-rollback failed"
                 }
             }
             throw
@@ -665,7 +774,7 @@ finally {
     if ($BuilderDirCreated) {
         try {
             if ($BuilderMode -eq "vmware") {
-                & ssh @VmSshArgs $VmTarget "rm -rf '$BuilderWorkDir'" 2>$null | Out-Null
+                & ssh @VmSshArgs $VmTarget "rm -rf $(ConvertTo-BashSingleQuoted $BuilderWorkDir)" 2>$null | Out-Null
             }
             elseif ($BuilderMode -eq "wsl-nix") {
                 & wsl -e rm -rf $BuilderWorkDir 2>$null | Out-Null
@@ -686,7 +795,7 @@ finally {
     }
     if ($ProdDirCreated) {
         try {
-            & ssh @ProdSshArgs $ProdTarget "rm -rf '$ProdTmpDir'" 2>$null | Out-Null
+            & ssh @ProdSshArgs $ProdTarget "rm -rf $(ConvertTo-BashSingleQuoted $ProdTmpDir)" 2>$null | Out-Null
         }
         catch {
             Write-WarnMsg "Best-effort production cleanup failed for $ProdTmpDir"

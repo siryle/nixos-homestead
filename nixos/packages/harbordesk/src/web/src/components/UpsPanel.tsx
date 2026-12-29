@@ -224,7 +224,7 @@ export function UpsPanel({
   }
 
   async function handleSave() {
-    if (saving) return;
+    if (saving || !view || loading) return;
     if (!draft.upsName.trim() || !draft.host.trim()) {
       setSaveError('UPS 名称与主机地址不能为空');
       return;
@@ -315,8 +315,16 @@ export function UpsPanel({
   return (
     <div className="space-y-5 text-xs">
       {error && (
-        <div role="alert" className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[var(--danger)]">
-          读取 UPS 状态失败：{error}
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[var(--danger)] flex flex-wrap items-center justify-between gap-2">
+          <span>读取 UPS 状态失败：{error}</span>
+          <button
+            type="button"
+            disabled={loading || refreshing}
+            onClick={() => void load(true, true)}
+            className="inline-flex items-center gap-1 text-xs font-medium underline cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading || refreshing ? 'animate-spin' : ''}`} /> 重试
+          </button>
         </div>
       )}
 
@@ -469,7 +477,7 @@ export function UpsPanel({
             </button>
             <button
               type="button"
-              disabled={saving || testing}
+              disabled={saving || testing || !view || loading}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
             >

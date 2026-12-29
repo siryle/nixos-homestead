@@ -3,6 +3,7 @@ import { HardDrive, Usb, LogOut } from 'lucide-react';
 import { request } from '../api';
 import { fetchSMBStatus, saveSMBShare } from '../hostApi';
 import { formatBytes } from '../lib/format';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 
@@ -48,7 +49,10 @@ export function EjectMedia({ path, onToast }: { path: string; onToast: (msg:stri
   const [pending, setPending] = useState<Volume>();
   async function select() {
     try {
-      const v = (await request<Volume[]>(endpoint)).find(item => item.mountPoint === path && item.external && item.mounted);
+      const list = await request<Volume[]>(endpoint);
+      const v = Array.isArray(list)
+        ? list.find(item => item.mountPoint === path && item.external && item.mounted)
+        : undefined;
       if (!v) throw new Error('设备已离线，请刷新');
       setPending(v);
     } catch (err) { onToast((err as Error).message); }
@@ -72,33 +76,41 @@ export function MediaVolumes({ external, onToast }: { external: boolean; onToast
   const [users, setUsers] = useState<string[]>([]);
   const [user, setUser] = useState('');
   const abortRef = useRef<AbortController | null>(null);
-  const load = useCallback(async () => {
-    abortRef.current?.abort();
+  const inFlightRef = useRef(false);
+  const load = useCallback(async (force = false) => {
+    if (inFlightRef.current && !force) return;
+    if (force) abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
+    inFlightRef.current = true;
     try {
       const list = await request<Volume[]>(endpoint, { signal: ac.signal });
       if (!ac.signal.aborted) {
-        setVolumes(list);
+        setVolumes(Array.isArray(list) ? list : []);
         setError('');
       }
     } catch (e) {
       if (!ac.signal.aborted && (e as Error)?.name !== 'AbortError') {
         setError((e as Error).message);
       }
+    } finally {
+      if (abortRef.current === ac) {
+        inFlightRef.current = false;
+      }
     }
   }, []);
   useEffect(() => {
     if (!visible) return;
-    void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
-    window.addEventListener('harbordesk:media-refresh', load);
+    void load(true);
+    const onRefresh = () => { void load(true); };
+    window.addEventListener('harbordesk:media-refresh', onRefresh);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('harbordesk:media-refresh', load);
+      window.removeEventListener('harbordesk:media-refresh', onRefresh);
       abortRef.current?.abort();
+      inFlightRef.current = false;
     };
   }, [load, visible]);
+  useVisibilityPoll(() => { void load(false); }, 5000, visible);
 
   async function open(volume:Volume, action:Action) {
     setName(volume.name);
@@ -127,7 +139,8 @@ export function MediaVolumes({ external, onToast }: { external: boolean; onToast
       onToast('已添加 SMB 共享');
       return;
     }
-    setVolumes(await perform(v,action,action === 'mount' ? { name:name.trim(), auto, writable } : {}));
+    const next = await perform(v,action,action === 'mount' ? { name:name.trim(), auto, writable } : {});
+    setVolumes(Array.isArray(next) ? next : []);
     onToast(action === 'eject' ? '已安全卸载，可以拔出设备' : actions[action] + '成功');
   }
 

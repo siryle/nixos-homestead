@@ -16,7 +16,7 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
   {
     id: 'settings',
     name: '控制面板',
-    keywords: 'settings 挂载 用户 权限 定时 备份 端口 主题',
+    keywords: 'settings 用户 权限 备份 主题',
     group: 'sys',
     desktop: true,
   },
@@ -30,7 +30,7 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
   {
     id: 'stacks',
     name: '容器与栈',
-    keywords: 'docker compose stackpier containers images volumes',
+    keywords: 'docker compose stackpier containers images volumes 镜像仓库 维护 栈备份 定时',
     group: 'core',
     desktop: true,
     adminOnly: true,
@@ -73,7 +73,7 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
   {
     id: 'network',
     name: '网络管理',
-    keywords: 'network nic ipv4 ipv6 端口 openwrt',
+    keywords: 'network nic ipv4 ipv6 端口 openwrt 反代 管理端口 caddy ddns',
     group: 'sys',
     desktop: true,
     adminOnly: true,

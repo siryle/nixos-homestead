@@ -38,6 +38,7 @@ type Task struct {
 
 	mountPaths []string
 	cancel     context.CancelFunc
+	onDrop     func()
 }
 
 const maxRunning = 4
@@ -72,7 +73,13 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) Start(userID int64, typ, title, detail string, fn func(ctx context.Context, update func(done, total int64)) error) *Task {
-	return m.StartOnMounts(userID, typ, title, detail, nil, fn)
+	return m.StartOnMountsWithDrop(userID, typ, title, detail, nil, nil, fn)
+}
+
+// StartWithDrop behaves like Start and calls onDrop if the task is canceled
+// while queued or dropped during Close (or submitted after Close) before fn runs.
+func (m *Manager) StartWithDrop(userID int64, typ, title, detail string, onDrop func(), fn func(ctx context.Context, update func(done, total int64)) error) *Task {
+	return m.StartOnMountsWithDrop(userID, typ, title, detail, nil, onDrop, fn)
 }
 
 // UsesMount includes queued work and gaps between files, when the kernel
@@ -89,6 +96,10 @@ func (m *Manager) UsesMount(path string) bool {
 }
 
 func (m *Manager) StartOnMounts(userID int64, typ, title, detail string, paths []string, fn func(ctx context.Context, update func(done, total int64)) error) *Task {
+	return m.StartOnMountsWithDrop(userID, typ, title, detail, paths, nil, fn)
+}
+
+func (m *Manager) StartOnMountsWithDrop(userID int64, typ, title, detail string, paths []string, onDrop func(), fn func(ctx context.Context, update func(done, total int64)) error) *Task {
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
 	t := &Task{
@@ -102,14 +113,19 @@ func (m *Manager) StartOnMounts(userID int64, typ, title, detail string, paths [
 		UpdatedAt:  now,
 		mountPaths: paths,
 		cancel:     cancel,
+		onDrop:     onDrop,
 	}
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
+		if onDrop != nil {
+			onDrop()
+		}
 		t.Status = StatusError
 		t.Error = "工作台正在关闭"
+		t.onDrop = nil
 		return t
 	}
 	m.tasks[t.ID] = t
@@ -171,6 +187,7 @@ func (m *Manager) StartOnMounts(userID int64, typ, title, detail string, paths [
 	m.scheduleLocked()
 	snapshot := *t
 	snapshot.cancel = nil
+	snapshot.onDrop = nil
 	m.mu.Unlock()
 	m.broadcast()
 	return &snapshot
@@ -181,7 +198,9 @@ func (m *Manager) scheduleLocked() {
 		j := m.queue[0]
 		m.queue[0] = job{}
 		m.queue = m.queue[1:]
-		m.tasks[j.id].Status = StatusRunning
+		t := m.tasks[j.id]
+		t.Status = StatusRunning
+		t.onDrop = nil
 		m.running++
 		m.wg.Add(1)
 		go j.run()
@@ -209,6 +228,7 @@ func (m *Manager) Cancel(id string, userID int64, isAdmin bool) bool {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
 	if ok && (isAdmin || t.UserID == userID) && t.cancel != nil && (t.Status == StatusRunning || t.Status == StatusQueued) {
+		var onDrop func()
 		t.cancel()
 		if t.Status == StatusQueued {
 			for i, j := range m.queue {
@@ -219,12 +239,17 @@ func (m *Manager) Cancel(id string, userID int64, isAdmin bool) bool {
 					break
 				}
 			}
+			onDrop = t.onDrop
+			t.onDrop = nil
 			t.Status = StatusCanceled
 			t.UpdatedAt = time.Now()
 			t.Error = "已取消"
 			m.trimLocked()
 		}
 		m.mu.Unlock()
+		if onDrop != nil {
+			onDrop()
+		}
 		m.broadcast()
 		return true
 	}
@@ -257,6 +282,7 @@ func (m *Manager) List() []Task {
 		if t, ok := m.tasks[id]; ok {
 			cp := *t
 			cp.cancel = nil
+			cp.onDrop = nil
 			out = append(out, cp)
 		}
 	}
@@ -310,6 +336,7 @@ func (m *Manager) broadcastWithPersist(forcePersist bool) {
 		if t, ok := m.tasks[id]; ok {
 			cp := *t
 			cp.cancel = nil
+			cp.onDrop = nil
 			snapshot = append(snapshot, cp)
 		}
 	}
@@ -338,6 +365,7 @@ func (m *Manager) broadcastWithPersist(forcePersist bool) {
 }
 
 func (m *Manager) Close() {
+	var dropped []func()
 	m.mu.Lock()
 	m.closed = true
 	for _, task := range m.tasks {
@@ -345,12 +373,19 @@ func (m *Manager) Close() {
 			task.cancel()
 		}
 		if task.Status == StatusQueued {
+			if task.onDrop != nil {
+				dropped = append(dropped, task.onDrop)
+				task.onDrop = nil
+			}
 			task.Status = StatusCanceled
 			task.Error = "工作台关闭"
 		}
 	}
 	m.queue = nil
 	m.mu.Unlock()
+	for _, fn := range dropped {
+		fn()
+	}
 	m.wg.Wait()
 	m.broadcast()
 }

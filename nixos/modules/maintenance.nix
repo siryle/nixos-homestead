@@ -3,21 +3,13 @@
 let
   homestead = config.homestead;
   cfg = homestead.maintenance;
-  storageMount = homestead.storage.mountPoint;
   adminName = homestead.admin.name;
-  dataPath =
-    if homestead.harbordesk.dataDir != null
-    then homestead.harbordesk.dataDir
-    else "${storageMount}/system/harbordesk";
   alertQueuePath = "/var/lib/harbordesk-alerts";
 
-  # Always enqueue a SMART alert JSON for HarborDesk when dataPath is available
-  # (guarding with mountpoint only when dataPath resides under storageMount),
+  # Always enqueue a SMART alert JSON for HarborDesk into /var/lib/harbordesk-alerts,
   # and optionally deliver via sendmail if cfg.smartd.email is configured.
   smartdNotify = pkgs.writeShellScript "harbordesk-smartd-notify" ''
     set -eu
-    storage_mp=${lib.escapeShellArg storageMount}
-    data_dir=${lib.escapeShellArg dataPath}
     admin_user=${lib.escapeShellArg adminName}
     email_to=${lib.escapeShellArg cfg.smartd.email}
     queue_dir=${lib.escapeShellArg alertQueuePath}
@@ -27,6 +19,9 @@ let
     message="''${SMARTD_MESSAGE:-SMART alert triggered}"
     full_msg="''${SMARTD_FULLMESSAGE:-$message}"
     at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
+    safe_dev="$(printf '%s' "$device" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
+    safe_fail="$(printf '%s' "$failtype" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
+    dedup_key="smart:$safe_dev:$safe_fail"
 
     severity="warning"
     case "$failtype" in
@@ -59,7 +54,8 @@ let
             --arg title "$title" \
             --arg body "$full_msg" \
             --arg at "$at" \
-            '{event: $event, severity: $severity, title: $title, body: $body, at: $at}' > "$tmp"; then
+            --arg dedupKey "$dedup_key" \
+            '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
             ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
             ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
             ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
@@ -99,8 +95,6 @@ let
   harbordeskUnitAlert = pkgs.writeShellScript "harbordesk-unit-alert" ''
     set -eu
     unit="''${1:-unknown}"
-    storage_mp=${lib.escapeShellArg storageMount}
-    data_dir=${lib.escapeShellArg dataPath}
     admin_user=${lib.escapeShellArg adminName}
     queue_dir=${lib.escapeShellArg alertQueuePath}
 

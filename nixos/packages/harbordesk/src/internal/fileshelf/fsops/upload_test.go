@@ -115,3 +115,39 @@ func TestUploadPreservesExistingModeAndMakesNewFilesReadable(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadSessionLimitsAndFreeSpaceCheck(t *testing.T) {
+	m := NewUploadManager(t.TempDir())
+	m.maxUserSessions = 2
+	m.maxSessions = 3
+	m.minFreeReserve = 0
+	root := t.TempDir()
+
+	s1, _, err := m.Init(1, 1, root, "a.bin", 10, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Init(1, 1, root, "b.bin", 10, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Init(1, 1, root, "c.bin", 10, 10); !errors.Is(err, ErrTooManyUploads) {
+		t.Fatalf("expected per-user limit ErrTooManyUploads, got %v", err)
+	}
+	// Another user can take the 3rd global slot.
+	if _, _, err := m.Init(2, 1, root, "d.bin", 10, 10); err != nil {
+		t.Fatalf("expected user 2 allowed within global limit, got %v", err)
+	}
+	if _, _, err := m.Init(3, 1, root, "e.bin", 10, 10); !errors.Is(err, ErrTooManyUploads) {
+		t.Fatalf("expected global limit ErrTooManyUploads, got %v", err)
+	}
+	m.Abort(s1.ID, 1)
+
+	// Force insufficient free space via absurd reserve.
+	ds := StatDisk(m.tmpDir)
+	if ds.Total > 0 {
+		m.minFreeReserve = ds.Free + 1024
+		if _, _, err := m.Init(1, 1, root, "big.bin", 10, 10); !errors.Is(err, ErrInsufficientSpace) {
+			t.Fatalf("expected ErrInsufficientSpace, got %v", err)
+		}
+	}
+}

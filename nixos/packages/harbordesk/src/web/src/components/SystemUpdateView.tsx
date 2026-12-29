@@ -26,12 +26,15 @@ import {
 } from '../hostApi';
 import { formatBytes } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
+import type { PageId } from '../types';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
+import { WorkspaceBackupsPanel } from './WorkspaceBackupsPanel';
 
 interface SystemUpdateViewProps {
   onToast: (msg: string) => void;
+  onOpenApp?: (page: PageId) => void;
 }
 
 function formatUptime(sec: number): string {
@@ -86,14 +89,25 @@ function stepState(
   return 'idle';
 }
 
-import {WorkspaceBackupsPanel} from './WorkspaceBackupsPanel';
-export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
+function deriveChannelPresets(currentChannel: string): string[] {
+  const m = /^nixos-(\d{2})\.(05|11)$/.exec(currentChannel.trim());
+  if (m) {
+    const yy = Number(m[1]);
+    const next = m[2] === '05' ? `nixos-${String(yy).padStart(2, '0')}.11` : `nixos-${String(yy + 1).padStart(2, '0')}.05`;
+    return Array.from(new Set([currentChannel.trim(), next, 'nixos-unstable']));
+  }
+  return ['nixos-26.05', 'nixos-26.11', 'nixos-unstable'];
+}
+
+export function SystemUpdateView({ onToast, onOpenApp }: SystemUpdateViewProps) {
   const [overview, setOverview] = useState<HostSystemOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [modalError, setModalError] = useState('');
   const [busy, setBusy] = useState(false);
   const pollingRef = useRef(false);
+  const jobAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const diffSeqRef = useRef(0);
@@ -120,6 +134,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
 
   const validChannel = /^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$/.test(targetChannel.trim());
   const currentChannel = overview?.flake?.channel?.trim() || '';
+  const channelPresets = deriveChannelPresets(currentChannel);
   const isChannelChange =
     validChannel &&
     Boolean(currentChannel) &&
@@ -155,10 +170,13 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
     return () => {
+      mountedRef.current = false;
       loadAbortRef.current?.abort();
       diffAbortRef.current?.abort();
+      jobAbortRef.current?.abort();
     };
   }, [load]);
 
@@ -169,8 +187,12 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
     () => {
       if (pollingRef.current) return;
       pollingRef.current = true;
-      void fetchSystemJob()
+      jobAbortRef.current?.abort();
+      const ac = new AbortController();
+      jobAbortRef.current = ac;
+      void fetchSystemJob(ac.signal)
         .then((job) => {
+          if (ac.signal.aborted || !mountedRef.current) return;
           setOverview((prev) => (prev ? { ...prev, job } : prev));
           if (job.status !== 'running') {
             void load();
@@ -180,6 +202,9 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
           // Helper may briefly restart during nixos-rebuild switch; keep polling.
         })
         .finally(() => {
+          if (jobAbortRef.current === ac) {
+            jobAbortRef.current = null;
+          }
           pollingRef.current = false;
         });
     },
@@ -335,9 +360,23 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
       <section className="rounded-[14px] hd-card p-5 space-y-4">
         <div className="space-y-1">
           <h2 className="text-sm font-semibold m-0">工作台备份与灾难恢复</h2>
-          <p className="text-xs text-[var(--fg-2)] leading-6 m-0">升级前建议备份工作台并下载到独立介质（含密钥与应用配置）；业务文件和 Docker 数据卷请在「数据备份」应用中另行备份。更换系统盘后，可在新版离线 ISO 中选择恢复已有 NAS。</p>
+          <p className="text-xs text-[var(--fg-2)] leading-6 m-0">
+            升级前建议备份工作台并下载到独立介质（含密钥与应用配置）；业务文件和 Docker 数据卷请在
+            {onOpenApp ? (
+              <button
+                type="button"
+                onClick={() => onOpenApp('backup')}
+                className="mx-0.5 text-[var(--accent)] hover:underline font-medium cursor-pointer"
+              >
+                「数据备份」
+              </button>
+            ) : (
+              '「数据备份」'
+            )}
+            应用中另行备份。更换系统盘后，可在新版离线 ISO 中选择恢复已有 NAS。
+          </p>
         </div>
-        <WorkspaceBackupsPanel />
+        <WorkspaceBackupsPanel embedded />
       </section>
       {/* Card 1: NixOS & Package Upgrade */}
       <section className="rounded-[14px] hd-card p-5 space-y-4">
@@ -441,7 +480,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
               className={`h-7 px-2.5 text-[11px] ${buttonClass}`}
               disabled={actionsDisabled}
               onClick={() => {
-                setTargetChannel(overview?.flake?.channel || 'nixos-26.11');
+                setTargetChannel(currentChannel || channelPresets[0]);
                 setChannelSwitchNow(false);
                 setConfirmText('');
                 setModalError('');
@@ -647,7 +686,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
               </tr>
             </thead>
             <tbody>
-              {(overview?.generations ?? []).slice(0, 12).map((gen) => (
+              {(Array.isArray(overview?.generations) ? overview.generations : []).slice(0, 12).map((gen) => (
                 <tr key={gen.number} className="border-b border-[var(--border)] last:border-b-0">
                   <td className="py-2.5 pr-3 font-mono-num font-semibold">#{gen.number}</td>
                   <td className="py-2.5 pr-3">
@@ -697,7 +736,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                   </td>
                 </tr>
               ))}
-              {!loading && (!overview?.generations || overview.generations.length === 0) && (
+              {!loading && (!Array.isArray(overview?.generations) || overview.generations.length === 0) && (
                 <tr>
                   <td colSpan={5} className="py-6 text-center text-[var(--fg-3)]">
                     未读取到系统世代记录
@@ -867,7 +906,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
               通过修改 <code className="font-mono">nixos/flake.nix</code> 的 <code className="font-mono">nixpkgs</code> 分支实现小版本跟踪或大版本升级。数据盘与 <code className="font-mono">system.stateVersion</code> 保持不变；若预构建或切换失败，会自动恢复原 <code className="font-mono">flake.nix</code> 与 <code className="font-mono">flake.lock</code>。
             </p>
             <div className="flex flex-wrap gap-1.5">
-              {['nixos-26.11', 'nixos-27.05', 'nixos-unstable'].map((preset) => (
+              {channelPresets.map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -888,7 +927,7 @@ export function SystemUpdateView({ onToast }: SystemUpdateViewProps) {
                 className={`${fieldClass} h-9 font-mono`}
                 value={targetChannel}
                 onChange={(e) => setTargetChannel(e.target.value)}
-                placeholder="nixos-26.11"
+                placeholder={currentChannel || channelPresets[0]}
               />
             </label>
             {!validChannel && targetChannel.trim() !== '' && (

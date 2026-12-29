@@ -22,13 +22,11 @@ import {
 import { formatBytes } from '../lib/format';
 import type {
   AuthUser,
-  DemoAutomation,
-  DemoMount,
-  DemoRegistryAccount,
   DemoStack,
   HardwareInfo,
   LiveContainer,
   LiveWorkspace,
+  PageId,
   SystemStatus,
   ThemeMode,
 } from '../types';
@@ -39,7 +37,6 @@ import { UsersPanel } from './UsersPanel';
 import { InfraStatusCard } from './InfraStatusCard';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { TabErrorBoundary } from './TabErrorBoundary';
-import type { PageId } from '../types';
 
 const NotificationsPanel = lazy(() =>
   import('./NotificationsPanel').then((m) => ({ default: m.NotificationsPanel })),
@@ -59,9 +56,6 @@ interface SettingsViewProps {
   isAdmin?: boolean;
   status: SystemStatus | null;
   stacks?: DemoStack[];
-  mounts?: DemoMount[];
-  registries?: DemoRegistryAccount[];
-  automation?: DemoAutomation;
   theme?: ThemeMode;
   wallpaper?: WallpaperId;
   layoutMode?: LayoutMode;
@@ -73,7 +67,6 @@ interface SettingsViewProps {
   onResetDesktopLayout?: () => void;
   onRefreshStatus: () => void;
   onPasswordChanged?: () => void | Promise<void>;
-  onAction: (type: string, payload?: Record<string, unknown>) => Promise<void>;
   onToast: (msg: string) => void;
   onOpenApp?: (page: PageId) => void;
   onDirtyChange?: (dirty: boolean) => void;
@@ -127,7 +120,6 @@ export function SettingsView({
   onResetDesktopLayout,
   onRefreshStatus,
   onPasswordChanged,
-  onAction: _onAction,
   onToast,
   onOpenApp,
   onDirtyChange,
@@ -155,20 +147,35 @@ export function SettingsView({
     }
     setTab(next);
   };
+  const selectTabRef = useRef(handleSelectTab);
+  selectTabRef.current = handleSelectTab;
 
   useEffect(() => {
     if (!initialTab) return;
-    if (
+    if (initialTab === 'backups') {
+      if (isAdmin) {
+        selectTabRef.current('updates');
+      } else {
+        onToast('仅管理员可访问「更新与备份」');
+      }
+    } else if (initialTab === 'resources') {
+      if (onOpenApp) {
+        onOpenApp('files');
+        onToast('存储挂载与空间分析已迁移至「文件空间」');
+      } else {
+        onToast('存储挂载与空间分析已迁移至「文件空间」应用');
+      }
+    } else if (
       initialTab === 'general' ||
       initialTab === 'appearance' ||
       (initialTab === 'system' && live) ||
       (initialTab === 'notifications' && isAdmin) ||
       (initialTab === 'updates' && isAdmin)
     ) {
-      setTab(initialTab);
+      selectTabRef.current(initialTab);
     }
     onClearInitialTab?.();
-  }, [initialTab, isAdmin, live, onClearInitialTab]);
+  }, [initialTab, isAdmin, live, onClearInitialTab, onOpenApp, onToast]);
 
   const tabs: readonly (readonly [SettingsTab, string, typeof Settings2])[] = [
     ['general', '常规与状态', Settings2],
@@ -565,7 +572,7 @@ export function SettingsView({
           {tab === 'updates' && isAdmin && (
             <TabErrorBoundary label="更新与备份">
               <Suspense fallback={<div className="rounded-[14px] hd-card p-5 text-xs text-[var(--fg-3)]">正在加载更新与备份…</div>}>
-                <SystemUpdateView onToast={onToast} />
+                <SystemUpdateView onToast={onToast} onOpenApp={onOpenApp} />
               </Suspense>
             </TabErrorBoundary>
           )}

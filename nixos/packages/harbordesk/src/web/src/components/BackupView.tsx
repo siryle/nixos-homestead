@@ -1,20 +1,9 @@
-import { Archive } from 'lucide-react';
 import { DataBackupPanel } from './DataBackupPanel';
 import { TabErrorBoundary } from './TabErrorBoundary';
-import { WindowSidebarLayout } from './WindowSidebarLayout';
 
 export function BackupView({ onToast }: { onToast: (msg: string) => void }) {
-  const sidebarItems = [
-    { id: 'data' as const, label: '用户数据备份', icon: Archive },
-  ];
-
   return (
-    <WindowSidebarLayout
-      items={sidebarItems}
-      activeId="data"
-      onSelect={() => {}}
-      ariaLabel="数据备份导航"
-    >
+    <div className="flex flex-col flex-1 min-w-0 min-h-0 h-full overflow-hidden">
       <header className="hd-topbar hd-page-header">
         <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="hd-page-title">用户数据备份</h1>
@@ -26,6 +15,6 @@ export function BackupView({ onToast }: { onToast: (msg: string) => void }) {
           <DataBackupPanel onToast={onToast} />
         </TabErrorBoundary>
       </div>
-    </WindowSidebarLayout>
+    </div>
   );
 }

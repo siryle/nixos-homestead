@@ -155,7 +155,8 @@ func (s *Server) handleTOTPQR(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, qrencodeBin, "-t", "SVG", "-m", "2", "-o", "-", uri)
+	cmd := exec.CommandContext(ctx, qrencodeBin, "-t", "SVG", "-m", "2", "-o", "-")
+	cmd.Stdin = strings.NewReader(uri)
 	svg, err := cmd.Output()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "生成二维码失败")

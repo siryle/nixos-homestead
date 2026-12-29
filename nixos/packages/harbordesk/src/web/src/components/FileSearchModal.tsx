@@ -25,6 +25,8 @@ export interface CommandItem {
   subtitle: string;
   keywords?: string;
   pageId?: PageId;
+  filesSection?: 'storage' | 'mounts';
+  stacksTab?: 'containers' | 'stacks';
   file?: DemoFile;
   stackName?: string;
   settingsTab?: string;
@@ -71,6 +73,8 @@ export function FileSearchModal({
   onClose,
   onNavigate,
   onOpenApp,
+  onOpenFilesSection,
+  onOpenStacksTab,
   onOpenSettingsTab,
   onFocusWindow,
   onRunCommand,
@@ -91,6 +95,8 @@ export function FileSearchModal({
   onClose: () => void;
   onNavigate: (mount: string, path: string) => void;
   onOpenApp?: (page: PageId) => void;
+  onOpenFilesSection?: (section: 'storage' | 'mounts') => void;
+  onOpenStacksTab?: (tab: 'containers' | 'stacks') => void;
   onOpenSettingsTab?: (tab: string) => void;
   onFocusWindow?: (page: PageId) => void;
   onRunCommand?: (cmd: CommandItem) => void;
@@ -152,7 +158,7 @@ export function FileSearchModal({
         .then((d) => {
           if (!controller.signal.aborted) {
             setFiles(
-              (d.items ?? []).flatMap((item) => {
+              (Array.isArray(d?.items) ? d.items : []).flatMap((item) => {
                 const m = mounts.find((m) => m.id === String(item.mountId));
                 return m ? [mapLiveFile(item, m)] : [];
               }),
@@ -210,6 +216,26 @@ export function FileSearchModal({
         pageId: app.id,
       });
     }
+    push({
+      id: 'files:storage',
+      group: 'app',
+      title: '空间分析',
+      subtitle: '文件空间 → 空间分析',
+      keywords: 'storage analyzer space disk usage 空间分析 容量 占用',
+      pageId: 'files',
+      filesSection: 'storage',
+    });
+    if (isAdmin) {
+      push({
+        id: 'files:mounts',
+        group: 'app',
+        title: '存储挂载',
+        subtitle: '文件空间 → 存储挂载',
+        keywords: 'mounts storage smb 115 webdav 存储挂载 挂载卷 索引',
+        pageId: 'files',
+        filesSection: 'mounts',
+      });
+    }
     for (const sec of SETTINGS_SECTIONS) {
       push({
         id: `settings:${sec.tab}`,
@@ -255,6 +281,7 @@ export function FileSearchModal({
           subtitle: `容器 · ${c.image}`,
           keywords: `${c.stack} ${c.state}`,
           pageId: 'stacks',
+          stacksTab: 'containers',
         });
       }
       for (const sc of scripts) {
@@ -346,6 +373,18 @@ export function FileSearchModal({
     }
     if (item.group === 'stack' && item.stackName) {
       onOpenStackEditor(item.stackName);
+      onClose();
+      return;
+    }
+    if (item.filesSection) {
+      if (onOpenFilesSection) onOpenFilesSection(item.filesSection);
+      else onOpenApp?.('files');
+      onClose();
+      return;
+    }
+    if (item.stacksTab) {
+      if (onOpenStacksTab) onOpenStacksTab(item.stacksTab);
+      else onOpenApp?.('stacks');
       onClose();
       return;
     }

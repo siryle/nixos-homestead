@@ -682,11 +682,11 @@ test('relocated settings keep accounts/workbench-backup in SettingsView, mounts 
   assert.match(document.body.textContent,/镜像仓库账号/);
   await click('镜像维护');
   assert.match(document.body.textContent,/容器镜像维护/);
-  const select=document.querySelector('select[aria-label="执行计划"]');
+  const select=document.querySelector('select[aria-label="定时镜像检查计划"]');
   await act(async()=>{select.value='daily';select.dispatchEvent(new Event('change',{bubbles:true}));});
   await click('栈备份');
   assert.match(document.body.textContent,/应用栈配置定时备份/);
-  const backup=document.querySelector('select[aria-label="执行计划"]');
+  const backup=document.querySelector('select[aria-label="应用栈配置备份计划"]');
   await act(async()=>{backup.value='weekly';backup.dispatchEvent(new Event('change',{bubbles:true}));});
   await click('镜像维护');
   await click('保存策略');

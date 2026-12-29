@@ -334,6 +334,17 @@ func (s *Service) wifiConnect(ctx context.Context, req WifiConnectRequest) (NetO
 		existingType = kv["connection.type"]
 		existingSSID = kv["802-11-wireless.ssid"]
 	}
+	createdProfile := false
+	cleanupProfile := func() {
+		if !createdProfile {
+			return
+		}
+		cCtx, cCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cCancel()
+		if _, delErr := runTool(cCtx, 10*time.Second, "nmcli", "con", "delete", "id", connName); delErr != nil {
+			log.Printf("[syshelper] warning: cleanup newly created wifi profile %q failed: %v", connName, delErr)
+		}
+	}
 	if profileExists {
 		if existingType != "802-11-wireless" || (existingSSID != "" && existingSSID != req.SSID) {
 			return NetOverview{}, fmt.Errorf("已存在同名非匹配网络连接 %q（type=%s），拒绝覆盖", connName, existingType)
@@ -344,25 +355,31 @@ func (s *Service) wifiConnect(ctx context.Context, req WifiConnectRequest) (NetO
 			"wifi-sec.key-mgmt", "wpa-psk"); err != nil {
 			return NetOverview{}, err
 		}
+		createdProfile = true
 	}
 	pwFile, err := os.CreateTemp(filepath.Join(s.cfg.StateDir, NetworkBackupRel), ".wifi-psk-*")
 	if err != nil {
+		cleanupProfile()
 		return NetOverview{}, fmt.Errorf("创建临时密钥文件失败: %w", err)
 	}
 	pwPath := pwFile.Name()
 	defer os.Remove(pwPath)
 	if err := pwFile.Chmod(0o600); err != nil {
 		_ = pwFile.Close()
+		cleanupProfile()
 		return NetOverview{}, err
 	}
 	if _, err := pwFile.WriteString("802-11-wireless-security.psk:" + req.Password + "\n"); err != nil {
 		_ = pwFile.Close()
+		cleanupProfile()
 		return NetOverview{}, err
 	}
 	if err := pwFile.Close(); err != nil {
+		cleanupProfile()
 		return NetOverview{}, err
 	}
 	if _, err := runTool(ctx, 30*time.Second, "nmcli", "con", "up", "id", connName, "ifname", dev, "passwd-file", pwPath); err != nil {
+		cleanupProfile()
 		return NetOverview{}, err
 	}
 	return s.netOverview(ctx)
@@ -409,7 +426,7 @@ func (s *Service) currentRollback() NetRollbackState {
 	defer s.rbMu.Unlock()
 	st := s.rollbackState
 	if !st.Pending {
-		return NetRollbackState{Pending: false}
+		return NetRollbackState{Pending: false, Error: st.Error}
 	}
 	rem := int(time.Until(time.Unix(st.DeadlineUnix, 0)).Seconds())
 	if rem < 0 {
@@ -424,7 +441,7 @@ func (s *Service) pendingRollbackPath() string {
 }
 
 func (s *Service) savePendingRollback(st NetRollbackState) error {
-	if !st.Pending {
+	if !st.Pending && st.Error == "" {
 		if err := os.Remove(s.pendingRollbackPath()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -435,6 +452,62 @@ func (s *Service) savePendingRollback(st NetRollbackState) error {
 		return err
 	}
 	return atomicWriteFile(s.pendingRollbackPath(), b, 0o600)
+}
+
+func (s *Service) autoRollbackWithRetry(connName, iface string, prevCopy map[string]string, maxRetries int, retryDelay time.Duration) {
+	if maxRetries <= 0 {
+		maxRetries = 1
+	}
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		// Lock order: netMu -> rbMu
+		s.netMu.Lock()
+		s.rbMu.Lock()
+		pending := s.rollbackState.Pending && s.rollbackState.Connection == connName
+		s.rbMu.Unlock()
+		if !pending {
+			s.netMu.Unlock()
+			cancel()
+			return
+		}
+		err := s.restoreNMFromSnap(bgCtx, connName, prevCopy)
+		if err == nil {
+			s.resyncMacvlanForParent(bgCtx, iface)
+			s.rbMu.Lock()
+			if s.rollbackState.Pending && s.rollbackState.Connection == connName {
+				s.rollbackState = NetRollbackState{Pending: false}
+				if serr := s.savePendingRollback(s.rollbackState); serr != nil {
+					log.Printf("[syshelper] error: clear pending rollback failed for %s: %v", connName, serr)
+				}
+			}
+			s.rbMu.Unlock()
+			s.netMu.Unlock()
+			cancel()
+			return
+		}
+		lastErr = err
+		s.netMu.Unlock()
+		cancel()
+		log.Printf("[syshelper] error: auto rollback attempt %d/%d failed for %s: %v", attempt, maxRetries, connName, err)
+		if attempt < maxRetries && retryDelay > 0 {
+			time.Sleep(retryDelay)
+		}
+	}
+	// Exhausted retries: exit Pending state and surface an explicit error instead of hanging at Pending=true, RemainingSec=0.
+	s.rbMu.Lock()
+	if s.rollbackState.Pending && s.rollbackState.Connection == connName {
+		s.rollbackState = NetRollbackState{
+			Pending:    false,
+			Connection: connName,
+			Interface:  iface,
+			Error:      fmt.Sprintf("自动回滚失败（已重试 %d 次）：%v", maxRetries, lastErr),
+		}
+		if serr := s.savePendingRollback(s.rollbackState); serr != nil {
+			log.Printf("[syshelper] error: persist failed rollback state for %s: %v", connName, serr)
+		}
+	}
+	s.rbMu.Unlock()
 }
 
 func (s *Service) recoverPendingRollback(ctx context.Context) {
@@ -450,33 +523,52 @@ func (s *Service) recoverPendingRollback(ctx context.Context) {
 	rem := time.Until(time.Unix(st.DeadlineUnix, 0))
 	if rem <= 0 {
 		log.Printf("[syshelper] recovering expired network rollback for %s", st.Connection)
-		s.netMu.Lock()
-		defer s.netMu.Unlock()
 		s.rbMu.Lock()
 		s.rollbackState = st
 		s.rbMu.Unlock()
-		if _, err := s.netRollback(ctx); err != nil {
-			log.Printf("[syshelper] expired network rollback failed for %s: %v", st.Connection, err)
+		snapFile := filepath.Join(s.cfg.StateDir, NetworkBackupRel, st.Connection+".snap")
+		rawSnap, readErr := os.ReadFile(snapFile)
+		if readErr != nil {
+			s.rbMu.Lock()
+			s.rollbackState = NetRollbackState{
+				Pending:    false,
+				Connection: st.Connection,
+				Interface:  st.Interface,
+				Error:      fmt.Sprintf("自动回滚失败：未找到回滚快照（%v）", readErr),
+			}
+			_ = s.savePendingRollback(s.rollbackState)
+			s.rbMu.Unlock()
+			log.Printf("[syshelper] expired network rollback missing snapshot for %s: %v", st.Connection, readErr)
+			return
 		}
+		prev := parseNmcliKV(string(rawSnap))
+		s.autoRollbackWithRetry(st.Connection, st.Interface, prev, 3, 2*time.Second)
 		return
 	}
 	s.rbMu.Lock()
 	s.rollbackState = st
 	connName := st.Connection
+	iface := st.Interface
 	s.rollbackTimer = time.AfterFunc(rem, func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		// Lock order: netMu -> rbMu
-		s.netMu.Lock()
-		defer s.netMu.Unlock()
-		s.rbMu.Lock()
-		pending := s.rollbackState.Pending && s.rollbackState.Connection == connName
-		s.rbMu.Unlock()
-		if pending {
-			if _, err := s.netRollback(bgCtx); err != nil {
-				log.Printf("[syshelper] recovered network rollback failed for %s: %v", connName, err)
+		snapFile := filepath.Join(s.cfg.StateDir, NetworkBackupRel, connName+".snap")
+		rawSnap, readErr := os.ReadFile(snapFile)
+		if readErr != nil {
+			s.rbMu.Lock()
+			if s.rollbackState.Pending && s.rollbackState.Connection == connName {
+				s.rollbackState = NetRollbackState{
+					Pending:    false,
+					Connection: connName,
+					Interface:  iface,
+					Error:      fmt.Sprintf("自动回滚失败：未找到回滚快照（%v）", readErr),
+				}
+				_ = s.savePendingRollback(s.rollbackState)
 			}
+			s.rbMu.Unlock()
+			log.Printf("[syshelper] recovered network rollback missing snapshot for %s: %v", connName, readErr)
+			return
 		}
+		prev := parseNmcliKV(string(rawSnap))
+		s.autoRollbackWithRetry(connName, iface, prev, 3, 2*time.Second)
 	})
 	s.rbMu.Unlock()
 	log.Printf("[syshelper] restored pending network rollback timer for %s (%.0fs left)", st.Connection, rem.Seconds())
@@ -600,29 +692,7 @@ func (s *Service) netApply(ctx context.Context, req NetApplyRequest) (NetRollbac
 		return NetRollbackState{}, fmt.Errorf("持久化网络回滚状态失败，已回滚修改: %w", err)
 	}
 	s.rollbackTimer = time.AfterFunc(NetworkRollbackSec*time.Second, func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		// Lock order: netMu -> rbMu
-		s.netMu.Lock()
-		defer s.netMu.Unlock()
-		s.rbMu.Lock()
-		pending := s.rollbackState.Pending && s.rollbackState.Connection == connName
-		s.rbMu.Unlock()
-		if pending {
-			if err := s.restoreNMFromSnap(bgCtx, connName, prevCopy); err != nil {
-				log.Printf("[syshelper] error: auto rollback failed for %s: %v", connName, err)
-				return
-			}
-			s.resyncMacvlanForParent(bgCtx, req.Interface)
-			s.rbMu.Lock()
-			if s.rollbackState.Pending && s.rollbackState.Connection == connName {
-				s.rollbackState = NetRollbackState{Pending: false}
-				if err := s.savePendingRollback(s.rollbackState); err != nil {
-					log.Printf("[syshelper] error: clear pending rollback failed for %s: %v", connName, err)
-				}
-			}
-			s.rbMu.Unlock()
-		}
+		s.autoRollbackWithRetry(connName, req.Interface, prevCopy, 3, 2*time.Second)
 	})
 	st := s.rollbackState
 	s.rbMu.Unlock()

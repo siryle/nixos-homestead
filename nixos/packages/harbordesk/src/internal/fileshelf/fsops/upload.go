@@ -13,7 +13,17 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxUploadChunks int64 = 1 << 20
+const (
+	maxUploadChunks          int64  = 1 << 20
+	defaultMaxUploadSessions        = 32
+	defaultMaxUserSessions          = 8
+	defaultMinFreeReserve    uint64 = 256 << 20 // 256 MiB safety margin
+)
+
+var (
+	ErrTooManyUploads    = errors.New("活跃上传会话数已达上限，请等待现有上传完成后重试")
+	ErrInsufficientSpace = errors.New("磁盘可用空间不足，已拒绝上传")
+)
 
 type UploadSession struct {
 	ID      string `json:"uploadId"`
@@ -28,9 +38,12 @@ type UploadSession struct {
 }
 
 type UploadManager struct {
-	tmpDir string
-	lockMu sync.Mutex
-	locks  map[string]*uploadLock
+	tmpDir          string
+	maxSessions     int
+	maxUserSessions int
+	minFreeReserve  uint64
+	lockMu          sync.Mutex
+	locks           map[string]*uploadLock
 }
 
 type uploadLock struct {
@@ -40,7 +53,54 @@ type uploadLock struct {
 
 func NewUploadManager(tmpDir string) *UploadManager {
 	_ = os.MkdirAll(tmpDir, 0o755)
-	return &UploadManager{tmpDir: tmpDir, locks: make(map[string]*uploadLock)}
+	return &UploadManager{
+		tmpDir:          tmpDir,
+		maxSessions:     defaultMaxUploadSessions,
+		maxUserSessions: defaultMaxUserSessions,
+		minFreeReserve:  defaultMinFreeReserve,
+		locks:           make(map[string]*uploadLock),
+	}
+}
+
+func (m *UploadManager) checkFreeSpace(dir string, needed uint64) error {
+	if dir == "" {
+		return nil
+	}
+	ds := StatDisk(dir)
+	if ds.Total == 0 {
+		return nil
+	}
+	reserve := m.minFreeReserve
+	// Guard against uint64 overflow.
+	if ds.Free < reserve || ds.Free-reserve < needed {
+		return ErrInsufficientSpace
+	}
+	return nil
+}
+
+func (m *UploadManager) countActiveSessions(userID int64) (total, forUser int) {
+	entries, err := os.ReadDir(m.tmpDir)
+	if err != nil {
+		return 0, 0
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed.String() != id {
+			continue
+		}
+		total++
+		if raw, err := os.ReadFile(filepath.Join(m.tmpDir, id, "meta.json")); err == nil {
+			var s UploadSession
+			if json.Unmarshal(raw, &s) == nil && s.UserID == userID {
+				forUser++
+			}
+		}
+	}
+	return total, forUser
 }
 
 func (m *UploadManager) acquire(uploadID string) func() {
@@ -90,9 +150,35 @@ func (m *UploadManager) Init(userID, mountID int64, mountRoot, relPath string, t
 	}
 	totalChunks := int(chunkCount)
 
+	m.lockMu.Lock()
+	totalActive, userActive := m.countActiveSessions(userID)
+	maxAll := m.maxSessions
+	if maxAll <= 0 {
+		maxAll = defaultMaxUploadSessions
+	}
+	maxUser := m.maxUserSessions
+	if maxUser <= 0 {
+		maxUser = defaultMaxUserSessions
+	}
+	if totalActive >= maxAll || userActive >= maxUser {
+		m.lockMu.Unlock()
+		return nil, nil, ErrTooManyUploads
+	}
+	if err := m.checkFreeSpace(m.tmpDir, uint64(totalSize)); err != nil {
+		m.lockMu.Unlock()
+		return nil, nil, err
+	}
+	if mountRoot != "" && filepath.Clean(mountRoot) != filepath.Clean(m.tmpDir) {
+		if err := m.checkFreeSpace(mountRoot, uint64(totalSize)); err != nil {
+			m.lockMu.Unlock()
+			return nil, nil, err
+		}
+	}
+
 	id := uuid.NewString()
 	sessDir := filepath.Join(m.tmpDir, id)
 	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		m.lockMu.Unlock()
 		return nil, nil, err
 	}
 
@@ -109,8 +195,11 @@ func (m *UploadManager) Init(userID, mountID int64, mountRoot, relPath string, t
 	}
 	raw, _ := json.Marshal(sess)
 	if err := os.WriteFile(filepath.Join(sessDir, "meta.json"), raw, 0o600); err != nil {
+		_ = os.RemoveAll(sessDir)
+		m.lockMu.Unlock()
 		return nil, nil, err
 	}
+	m.lockMu.Unlock()
 	return sess, []int{}, nil
 }
 
@@ -151,6 +240,9 @@ func (m *UploadManager) WriteChunk(uploadID string, userID int64, index int, r i
 		if expected < 0 {
 			return errors.New("invalid upload metadata")
 		}
+	}
+	if err := m.checkFreeSpace(m.tmpDir, uint64(expected)); err != nil {
+		return err
 	}
 	chunkPath := filepath.Join(m.tmpDir, filepath.Base(uploadID), fmt.Sprintf("chunk_%06d", index))
 	tmpPath := chunkPath + ".tmp"
@@ -231,6 +323,9 @@ func (m *UploadManager) CompleteUpload(uploadID string, userID int64, mountRoot,
 			return "", "", err
 		}
 	}
+	if err := m.checkFreeSpace(filepath.Dir(dst), uint64(s.TotalSize)); err != nil {
+		return "", "", err
+	}
 	sessDir := filepath.Join(m.tmpDir, filepath.Base(uploadID))
 	out, err := os.CreateTemp(filepath.Dir(dst), ".fileshelf-upload-*")
 	if err != nil {
@@ -260,7 +355,7 @@ func (m *UploadManager) CompleteUpload(uploadID string, userID int64, mountRoot,
 	mode := os.FileMode(0644)
 	if publish != nil {
 		mode = 0600 // remote staging remains private
-	} else if existing, err := os.Stat(dst); err == nil {
+	} else if existing, err := os.Lstat(dst); err == nil {
 		if !existing.Mode().IsRegular() {
 			out.Close()
 			return "", "", errors.New("upload target is not a regular file")

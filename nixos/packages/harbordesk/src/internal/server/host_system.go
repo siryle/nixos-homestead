@@ -242,6 +242,8 @@ func (s *Server) handleHostSystem(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求参数无效"})
 			return
 		}
+		// Force poweroff bypassing maintenance jobs is reserved exclusively for ups-monitor.
+		req.Force = false
 		if s.cfg.Demo {
 			if req.Action == "cancel" {
 				writeJSON(w, http.StatusOK, syshelper.SystemPowerState{Pending: false})

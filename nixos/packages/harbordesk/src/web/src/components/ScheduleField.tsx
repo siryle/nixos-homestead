@@ -13,9 +13,11 @@ import { buttonClass, fieldClass } from './ManagementUI';
 export function ScheduleField({
   value,
   onChange,
+  ariaLabel = '执行计划',
 }: {
   value: string;
   onChange: (value: string) => void;
+  ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false),
     [draft, setDraft] = useState(isPresetSchedule(value) ? '0 3 * * *' : value);
@@ -57,7 +59,7 @@ export function ScheduleField({
     <>
       <div className="flex flex-wrap gap-2 items-center">
         <select
-          aria-label="执行计划"
+          aria-label={ariaLabel}
           value={isPresetSchedule(value) ? value : 'cron'}
           onChange={(e) => {
             if (e.target.value === 'cron') edit();

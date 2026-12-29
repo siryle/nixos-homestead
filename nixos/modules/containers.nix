@@ -15,7 +15,9 @@ let
   hostFwEnabled = cfg.storage.enable && autoAllowHostNetwork && config.networking.firewall.enable;
   trustedFwEnabled = cfg.storage.enable && config.networking.firewall.enable && allowBridgeHostAccess;
   fwServiceEnabled = hostFwEnabled || macvlanFwEnabled || trustedFwEnabled;
-  manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall;
+  manageHarborDesk = cfg.harbordesk.enable && cfg.harbordesk.openFirewall
+    && config.networking.firewall.enable
+    && !(builtins.elem cfg.harbordesk.host [ "127.0.0.1" "::1" "localhost" ]);
   sambaFwEnabled = if (cfg.storage.enable && cfg.samba.enable) then "1" else "0";
   httpsProxyEnabled = if cfg.httpsProxy.enable then "1" else "0";
 
@@ -309,11 +311,15 @@ let
             hd_ports=""
           fi
         fi
-        lan_ports="$ports_text"
-        while read -r port; do
-          [ -n "$port" ] || continue
-          lan_ports+=$'\n'"both:tcp:$port"
-        done <<< "$hd_ports"
+        lan_ports="$( {
+          if [ -n "$ports_text" ]; then
+            printf '%s\n' "$ports_text"
+          fi
+          while read -r port; do
+            [ -n "$port" ] || continue
+            printf 'both:tcp:%s\n' "$port"
+          done <<< "$hd_ports"
+        } | sed '/^$/d' | sort -u )"
         mv_routes="$(read_macvlan_routes)"
         tr_sources="$(read_docker_bridges)"
         mv_tcp_ports="$( { printf '%s\n' "$hd_ports"; if [ "$SAMBA_FW_ENABLED" = 1 ]; then echo 445; fi; if [ "$HTTPS_PROXY_ENABLED" = 1 ]; then echo 80; echo 443; fi; } | sed '/^$/d' | sort -un)"
@@ -393,10 +399,13 @@ let
             last_sig="$sig"
           fi
         fi
-        if [ "$last_sig" = "$sig" ] && [ "$v4_ok$v6_ok$mv_apply_ok$tr_apply_ok" = 1111 ] &&
+        if [ "$v4_ok" -eq 1 ] && [ "$MANAGE_HD" = "1" ] &&
            [ -n "$hd_ports" ] && [ -n "$ifaces_text" ] &&
            iptables -w -C nixos-fw -j "$CHAIN" 2>/dev/null &&
            chain_rules_match iptables 4 "$ifaces_text" "$lan_ports"; then
+          if [ "$v6_ok" -ne 1 ] || [ "$mv_apply_ok" -ne 1 ] || [ "$tr_apply_ok" -ne 1 ]; then
+            printf '[homelab-docker-host-fw] WARNING: IPv4 homelab-docker-host OK; updating %s despite secondary chain failure (v6=%s mv=%s tr=%s); will retry.\n' "$MV_PORTS_FILE" "$v6_ok" "$mv_apply_ok" "$tr_apply_ok" >&2
+          fi
           install -d -m 0755 /run/harbordesk-macvlan
           printf '%s\n' "$hd_ports" | awk -v pid="$hd_pid" '{print $1, pid}' > "$MV_PORTS_FILE.tmp" &&
             mv -f "$MV_PORTS_FILE.tmp" "$MV_PORTS_FILE"

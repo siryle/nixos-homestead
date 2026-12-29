@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.4.3"
+const Version = "1.4.4"
 
 type Config struct {
 	Host             string
@@ -489,6 +489,9 @@ func (s *Server) close() {
 	if s.dataBackups != nil {
 		s.dataBackups.Close()
 	}
+	if s.ups != nil {
+		s.ups.Close()
+	}
 	if s.scripts != nil {
 		s.scripts.Close()
 	}
@@ -864,6 +867,10 @@ func (s *Server) handleDemoAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "接口不存在"})
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
 		return

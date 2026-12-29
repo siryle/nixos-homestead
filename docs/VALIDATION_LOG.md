@@ -9,6 +9,8 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-29 | `46cfece` / `system-81-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.3` 上线（存储挂载迁入「文件空间 → 存储挂载」、工作台备份常驻「控制面板 → 更新与备份」、标签页精简；离线 ISO 仍为 `v1.3.6` / `da7b4a7`，待本批修复部署稳定后按需重打） |
+| 2026-12-29 | `6d7a540` / HarborDesk `v1.4.2` | 生产 `10.10.10.10` + VMware | 拆分独立「数据备份」与「UPS 保护」桌面应用、「容器与栈」整合镜像仓库/维护/栈备份、v1.4.1 审计修复 |
 | 2026-12-29 | `6e1ed87` / `system-79-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.1` 上线（`/var/lib/harbordesk-alerts`、管理员 TOTP 重置 UI、Restic 快照浏览/校验、`options.nix` 优先级修复） |
 | 2026-12-29 | `64dea9d` / `system-78-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.4.0` 上线（全量审计修复：备份锁/回滚、WebDAV 应用密码、TOTP 恢复与速率限制） |
 | 2026-12-29 | `89dee1a` / `system-77-link` | 生产 `10.10.10.10` + VMware | HarborDesk `v1.3.9` 上线（SnapRAID / Caddy HTTPS+DDNS 按需模块、任务中心异步备份、TOTP 2FA、22/22 Go 包 + 140/140 前端测试通过） |

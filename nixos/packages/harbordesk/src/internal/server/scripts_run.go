@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 
 	"harbordesk/internal/cron"
@@ -48,46 +49,142 @@ func (s *Server) startUserScript(id string, userID int64) (string, error) {
 	if timeout <= 0 {
 		timeout = defaultScriptTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	baseCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	started := time.Now()
-	item.LastRun = started.UTC().Format(time.RFC3339)
-	item.LastStatus = "running"
-	item.LastExitCode = nil
-	item.LastDurationMs = 0
 	run := &activeScriptRun{cancel: cancel, done: done}
 	m.active[id] = run
 	m.wg.Add(1)
-	if err := m.saveScriptLocked(item); err != nil {
-		log.Printf("[scripts] saveScriptLocked failed starting script %s: %v", id, err)
-	}
 	m.mu.Unlock()
 
-	taskID := ""
-	if s.fsServer != nil && s.fsServer.Tasks != nil {
-		t := s.fsServer.Tasks.Start(userID, "script", "运行脚本 · "+scriptName, "后台执行用户脚本", func(tctx context.Context, _ func(int64, int64)) error {
-			select {
-			case <-done:
-			case <-tctx.Done():
-				cancel()
-				<-done
-				return tctx.Err()
-			}
+	var finalizeOnce sync.Once
+	markQueuedCanceled := func() {
+		finalizeOnce.Do(func() {
+			defer m.wg.Done()
+			defer close(done)
+			defer cancel()
+			m.finishRun(id, "canceled", nil, 0)
+			s.recordScriptRunLog(scriptName, "后台运行", "canceled", nil, 0)
+		})
+	}
+
+	executeScript := func(parentCtx context.Context) error {
+		var runErr error
+		var exitCode *int
+		var status string
+		finalizeOnce.Do(func() {
+			defer m.wg.Done()
+			defer close(done)
+			defer cancel()
+
+			ctx, tcancel := context.WithTimeout(parentCtx, timeout)
+			defer tcancel()
+
+			started := time.Now()
 			m.mu.Lock()
-			st := ""
 			if cur, exists := m.scripts[id]; exists {
-				st = cur.LastStatus
+				cur.LastRun = started.UTC().Format(time.RFC3339)
+				cur.LastStatus = "running"
+				cur.LastExitCode = nil
+				cur.LastDurationMs = 0
+				if err := m.saveScriptLocked(cur); err != nil {
+					log.Printf("[scripts] saveScriptLocked failed starting script %s: %v", id, err)
+				}
 			}
 			m.mu.Unlock()
-			if st == "canceled" {
-				return context.Canceled
+
+			lf, openErr := os.OpenFile(logFile, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			if openErr != nil {
+				status = "error"
+				runErr = openErr
+				m.finishRun(id, status, nil, time.Since(started))
+				return
 			}
-			if st != "success" {
+			defer lf.Close()
+			outWriter := newLimitedLogWriter(lf, maxScriptLogBytes)
+
+			_, _ = fmt.Fprintf(outWriter, "===== [%s] 开始执行：%s =====\n", started.Format("2006-01-02 15:04:05"), scriptName)
+
+			if m.demo {
+				_, _ = fmt.Fprintln(outWriter, "[演示模式] 正在模拟后台执行脚本…")
+				timer := time.NewTimer(900 * time.Millisecond)
+				select {
+				case <-timer.C:
+					_, _ = fmt.Fprintf(outWriter, "[演示模式] 已完成脚本 %s 的模拟运行。\n", scriptName)
+					zero := 0
+					exitCode = &zero
+				case <-ctx.Done():
+					timer.Stop()
+					runErr = ctx.Err()
+				}
+			} else {
+				bin, preArgs, err := m.resolveShell(scriptContent)
+				if err != nil {
+					runErr = err
+					_, _ = fmt.Fprintf(outWriter, "[ERROR] %v\n", err)
+				} else {
+					args := append(preArgs, scriptFile)
+					cmd := exec.CommandContext(ctx, bin, args...)
+					cmd.Stdout = outWriter
+					cmd.Stderr = outWriter
+					cmd.Dir = m.scriptDir()
+					cmd.Env = currentSanitizedEnv()
+					configureScriptProcess(cmd)
+					runErr = cmd.Run()
+					if cmd.ProcessState != nil {
+						code := cmd.ProcessState.ExitCode()
+						exitCode = &code
+					}
+				}
+			}
+
+			dur := time.Since(started)
+			status = "success"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				status = "error"
+				_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行超时（超过 %s，耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), timeout, dur.Round(time.Millisecond))
+			} else if errors.Is(ctx.Err(), context.Canceled) {
+				status = "canceled"
+				_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 已中止（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), dur.Round(time.Millisecond))
+			} else if runErr != nil {
+				status = "error"
+				codeStr := "未知"
+				if exitCode != nil {
+					codeStr = fmt.Sprintf("%d", *exitCode)
+				}
+				_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行失败，退出码 %s（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), codeStr, dur.Round(time.Millisecond))
+			} else {
+				_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行成功，退出码 0（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), dur.Round(time.Millisecond))
+			}
+			m.finishRun(id, status, exitCode, dur)
+			s.recordScriptRunLog(scriptName, "后台运行", status, exitCode, dur)
+		})
+		if status == "canceled" {
+			return context.Canceled
+		}
+		if status != "success" {
+			if runErr != nil {
 				return errors.New("脚本执行失败，请前往用户脚本查看日志")
 			}
-			return nil
+			return errors.New("脚本执行失败，请前往用户脚本查看日志")
+		}
+		return nil
+	}
+
+	if s.fsServer != nil && s.fsServer.Tasks != nil {
+		// Only spawn the subprocess once the task scheduler actually starts the task,
+		// so canceling while queued never executes the script.
+		t := s.fsServer.Tasks.StartWithDrop(userID, "script", "运行脚本 · "+scriptName, "后台执行用户脚本", markQueuedCanceled, func(tctx context.Context, _ func(int64, int64)) error {
+			execCtx, execCancel := context.WithCancel(baseCtx)
+			stopBridge := context.AfterFunc(tctx, execCancel)
+			defer stopBridge()
+			defer execCancel()
+			if baseCtx.Err() != nil || tctx.Err() != nil {
+				markQueuedCanceled()
+				return context.Canceled
+			}
+			return executeScript(execCtx)
 		})
-		taskID = "task:" + t.ID
+		taskID := "task:" + t.ID
 		m.mu.Lock()
 		run.taskID = taskID
 		if cur, exists := m.scripts[id]; exists {
@@ -97,82 +194,13 @@ func (s *Server) startUserScript(id string, userID int64) (string, error) {
 			}
 		}
 		m.mu.Unlock()
+		return taskID, nil
 	}
 
 	go func() {
-		defer m.wg.Done()
-		defer close(done)
-		defer cancel()
-
-		lf, openErr := os.OpenFile(logFile, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if openErr != nil {
-			m.finishRun(id, "error", nil, time.Since(started))
-			return
-		}
-		defer lf.Close()
-		outWriter := newLimitedLogWriter(lf, maxScriptLogBytes)
-
-		_, _ = fmt.Fprintf(outWriter, "===== [%s] 开始执行：%s =====\n", started.Format("2006-01-02 15:04:05"), scriptName)
-
-		var runErr error
-		var exitCode *int
-
-		if m.demo {
-			_, _ = fmt.Fprintln(outWriter, "[演示模式] 正在模拟后台执行脚本…")
-			timer := time.NewTimer(900 * time.Millisecond)
-			select {
-			case <-timer.C:
-				_, _ = fmt.Fprintf(outWriter, "[演示模式] 已完成脚本 %s 的模拟运行。\n", scriptName)
-				zero := 0
-				exitCode = &zero
-			case <-ctx.Done():
-				timer.Stop()
-				runErr = ctx.Err()
-			}
-		} else {
-			bin, preArgs, err := m.resolveShell(scriptContent)
-			if err != nil {
-				runErr = err
-				_, _ = fmt.Fprintf(outWriter, "[ERROR] %v\n", err)
-			} else {
-				args := append(preArgs, scriptFile)
-				cmd := exec.CommandContext(ctx, bin, args...)
-				cmd.Stdout = outWriter
-				cmd.Stderr = outWriter
-				cmd.Dir = m.scriptDir()
-				cmd.Env = currentSanitizedEnv()
-				configureScriptProcess(cmd)
-				runErr = cmd.Run()
-				if cmd.ProcessState != nil {
-					code := cmd.ProcessState.ExitCode()
-					exitCode = &code
-				}
-			}
-		}
-
-		dur := time.Since(started)
-		status := "success"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			status = "error"
-			_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行超时（超过 %s，耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), timeout, dur.Round(time.Millisecond))
-		} else if errors.Is(ctx.Err(), context.Canceled) {
-			status = "canceled"
-			_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 已中止（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), dur.Round(time.Millisecond))
-		} else if runErr != nil {
-			status = "error"
-			codeStr := "未知"
-			if exitCode != nil {
-				codeStr = fmt.Sprintf("%d", *exitCode)
-			}
-			_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行失败，退出码 %s（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), codeStr, dur.Round(time.Millisecond))
-		} else {
-			_, _ = fmt.Fprintf(outWriter, "\n===== [%s] 执行成功，退出码 0（耗时 %s） =====\n", time.Now().Format("2006-01-02 15:04:05"), dur.Round(time.Millisecond))
-		}
-		m.finishRun(id, status, exitCode, dur)
-		s.recordScriptRunLog(scriptName, "后台运行", status, exitCode, dur)
+		_ = executeScript(baseCtx)
 	}()
-
-	return taskID, nil
+	return "", nil
 }
 
 func (m *scriptManager) finishRun(id, status string, exitCode *int, dur time.Duration) {

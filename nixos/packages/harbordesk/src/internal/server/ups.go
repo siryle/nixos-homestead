@@ -62,6 +62,7 @@ type UPSStatusView struct {
 	UpscReady            bool        `json:"upscReady"`
 	AutoShutdownArmed    bool        `json:"autoShutdownArmed"`
 	ShutdownCountdownSec int         `json:"shutdownCountdownSec,omitempty"`
+	LastShutdownError    string      `json:"lastShutdownError,omitempty"`
 }
 
 type upsExecFunc func(ctx context.Context, target string) (string, error)
@@ -74,8 +75,13 @@ type upsManager struct {
 	lastReading       UPSReading
 	failStreak        int
 	probing           bool
+	probeWG           sync.WaitGroup
+	monitorRunning    bool
+	wakeCh            chan struct{}
+	closed            bool
 	shutdownSince     time.Time
 	shutdownTriggered bool
+	lastShutdownError string
 	poweroffRetryAt   time.Time
 	nowFn             func() time.Time
 	execUpsc          upsExecFunc
@@ -272,6 +278,7 @@ func newUPSManager(settingsDoc *workspace.Document, notifyFn func(event, severit
 		settingsDoc: settingsDoc,
 		settings:    defaultUPSSettings(),
 		lastReading: UPSReading{State: "disabled"},
+		wakeCh:      make(chan struct{}, 1),
 		nowFn:       time.Now,
 		execUpsc:    defaultExecUpsc,
 		lookPath:    exec.LookPath,
@@ -293,6 +300,26 @@ func newUPSManager(settingsDoc *workspace.Document, notifyFn func(event, severit
 		}
 	}
 	return um, nil
+}
+
+func (um *upsManager) Close() {
+	if um == nil {
+		return
+	}
+	um.mu.Lock()
+	um.closed = true
+	um.mu.Unlock()
+	um.probeWG.Wait()
+}
+
+func (um *upsManager) wakeMonitor() {
+	if um.wakeCh == nil {
+		return
+	}
+	select {
+	case um.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Server) initUPS() error {
@@ -319,6 +346,7 @@ func (s *Server) initUPS() error {
 		return hm.helper.Call(ctx, "system.power", "ups-monitor", syshelper.SystemPowerRequest{
 			Action:  "poweroff",
 			Confirm: "POWEROFF",
+			Force:   true,
 		}, &st)
 	}
 	um, err := newUPSManager(doc, notifyFn, resolveFn, poweroffFn)
@@ -372,6 +400,7 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 			um.failStreak = 0
 			um.shutdownSince = time.Time{}
 			um.shutdownTriggered = false
+			um.lastShutdownError = ""
 			um.poweroffRetryAt = time.Time{}
 		}
 		um.mu.Unlock()
@@ -443,6 +472,7 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 		um.shutdownSince = time.Time{}
 		if !onBattery {
 			um.shutdownTriggered = false
+			um.lastShutdownError = ""
 			um.poweroffRetryAt = time.Time{}
 		}
 	}
@@ -495,7 +525,14 @@ func (um *upsManager) pollOnce(ctx context.Context) UPSReading {
 				um.mu.Lock()
 				if um.settingsGen == gen {
 					um.shutdownTriggered = false
+					um.lastShutdownError = err.Error()
 					um.poweroffRetryAt = um.nowFn().Add(30 * time.Second)
+				}
+				um.mu.Unlock()
+			} else {
+				um.mu.Lock()
+				if um.settingsGen == gen {
+					um.lastShutdownError = ""
 				}
 				um.mu.Unlock()
 			}
@@ -514,27 +551,37 @@ func (um *upsManager) statusView(ctx context.Context) UPSStatusView {
 	st := um.settings
 	reading := um.lastReading
 	since := um.shutdownSince
+	lastErr := um.lastShutdownError
+	monitorRunning := um.monitorRunning
+	closed := um.closed
 	um.mu.Unlock()
 
-	if st.Enabled && (reading.CheckedAt == "" || reading.State == "disabled") {
-		// Coalesce background probes so concurrent GETs cannot spawn unbounded upsc processes.
-		um.mu.Lock()
-		shouldProbe := !um.probing
-		if shouldProbe {
-			um.probing = true
-		}
-		um.mu.Unlock()
-		if shouldProbe {
-			go func() {
-				defer func() {
-					um.mu.Lock()
-					um.probing = false
-					um.mu.Unlock()
+	if st.Enabled && !closed && (reading.CheckedAt == "" || reading.State == "disabled") {
+		if monitorRunning {
+			// Wake the supervised monitor loop instead of spawning an ad-hoc goroutine.
+			um.wakeMonitor()
+		} else {
+			// Coalesce standalone probes (e.g. unit tests) and track them via probeWG.
+			um.mu.Lock()
+			shouldProbe := !um.probing && !um.closed
+			if shouldProbe {
+				um.probing = true
+				um.probeWG.Add(1)
+			}
+			um.mu.Unlock()
+			if shouldProbe {
+				go func() {
+					defer um.probeWG.Done()
+					defer func() {
+						um.mu.Lock()
+						um.probing = false
+						um.mu.Unlock()
+					}()
+					pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer pCancel()
+					um.pollOnce(pCtx)
 				}()
-				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer pCancel()
-				um.pollOnce(pCtx)
-			}()
+			}
 		}
 	}
 
@@ -554,6 +601,7 @@ func (um *upsManager) statusView(ctx context.Context) UPSStatusView {
 		UpscReady:            upscReady,
 		AutoShutdownArmed:    armed,
 		ShutdownCountdownSec: countdown,
+		LastShutdownError:    lastErr,
 	}
 }
 
@@ -561,6 +609,14 @@ func (s *Server) runUPSMonitor(ctx context.Context) {
 	if s.ups == nil || s.cfg.Demo {
 		return
 	}
+	s.ups.mu.Lock()
+	s.ups.monitorRunning = true
+	s.ups.mu.Unlock()
+	defer func() {
+		s.ups.mu.Lock()
+		s.ups.monitorRunning = false
+		s.ups.mu.Unlock()
+	}()
 	for {
 		s.ups.mu.Lock()
 		pollSec := s.ups.settings.PollSeconds
@@ -581,6 +637,8 @@ func (s *Server) runUPSMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-s.ups.wakeCh:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -646,6 +704,7 @@ func (s *Server) handleUPS(w http.ResponseWriter, r *http.Request) {
 			um.failStreak = 0
 			um.shutdownSince = time.Time{}
 			um.shutdownTriggered = false
+			um.lastShutdownError = ""
 			um.poweroffRetryAt = time.Time{}
 			um.mu.Unlock()
 

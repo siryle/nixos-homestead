@@ -596,8 +596,13 @@ func (s *Service) systemPower(ctx context.Context, req SystemPowerRequest) (Syst
 	default:
 		return SystemPowerState{}, fmt.Errorf("不支持的电源操作: %s", action)
 	}
+	forcePoweroff := action == "poweroff" && req.Confirm == "POWEROFF" && req.Force
 	if s.isUnitActive(ctx, SystemJobUnit+".service") {
-		return SystemPowerState{}, fmt.Errorf("系统升级/回滚/GC 任务正在执行，已禁止重启或关机")
+		if forcePoweroff {
+			log.Printf("[syshelper] WARN: force poweroff bypassing active %s.service", SystemJobUnit)
+		} else {
+			return SystemPowerState{}, fmt.Errorf("系统升级/回滚/GC 任务正在执行，已禁止重启或关机")
+		}
 	}
 	// Clear any previous timer before scheduling.
 	_, _ = runTool(ctx, 5*time.Second, "systemctl", "stop", SystemPowerUnit+".timer", SystemPowerUnit+".service")

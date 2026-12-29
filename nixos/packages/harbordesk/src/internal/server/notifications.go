@@ -29,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	fsstore "harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/httpx"
 	"harbordesk/internal/syshelper"
 	"harbordesk/internal/workspace"
 )
@@ -300,64 +301,17 @@ type notificationManager struct {
 }
 
 func isBlockedNotificationIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		// Block unspecified / "this host" (0.0.0.0/8) and link-local / cloud metadata (169.254.0.0/16).
-		// RFC1918 and loopback remain allowed for self-hosted homelab webhooks/proxies.
-		return ip4[0] == 0 || (ip4[0] == 169 && ip4[1] == 254)
-	}
-	return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	return httpx.IsBlockedOutboundIP(ip)
 }
 
 func notificationSafeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	var ips []net.IP
-	if parsed := net.ParseIP(strings.Trim(host, "[]")); parsed != nil {
-		ips = []net.IP{parsed}
-	} else {
-		resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range resolved {
-			ips = append(ips, r.IP)
-		}
-	}
-	if len(ips) == 0 {
-		return nil, errors.New("无法解析目标主机地址")
-	}
-	for _, ip := range ips {
-		if isBlockedNotificationIP(ip) {
-			return nil, fmt.Errorf("拒绝连接受限地址 %s", ip.String())
-		}
-	}
-	dialer := &net.Dialer{Timeout: notificationTimeout}
-	var lastErr error
-	for _, ip := range ips {
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
+	return httpx.DefaultSafeDialContext(notificationTimeout)(ctx, network, addr)
 }
 
 func newNotificationHTTPClient() *http.Client {
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           notificationSafeDialContext,
-		TLSHandshakeTimeout:   notificationTimeout,
-		ResponseHeaderTimeout: notificationTimeout,
-	}
 	return &http.Client{
 		Timeout:   notificationTimeout,
-		Transport: transport,
+		Transport: httpx.NewSafeTransport(notificationTimeout),
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

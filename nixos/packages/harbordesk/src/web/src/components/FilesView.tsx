@@ -76,6 +76,8 @@ interface FilesViewProps {
   live?: boolean;
   isAdmin?: boolean;
   initialFolder?: string;
+  initialSection?: 'files' | 'storage' | 'mounts' | null;
+  navigateSeq?: number;
   onNavigateToFolder?: (mount: string, path: string) => void;
   onPageChange?: (page: PageId) => void;
   page: PageId;
@@ -94,6 +96,8 @@ export function FilesView({
   live = false,
   isAdmin = true,
   initialFolder = '',
+  initialSection = null,
+  navigateSeq = 0,
   onNavigateToFolder,
   onPageChange,
   page: pageProp,
@@ -111,6 +115,12 @@ export function FilesView({
   useEffect(() => {
     setLocalPage(pageProp);
   }, [pageProp]);
+  useEffect(() => {
+    if (!isAdmin && localPage === 'mounts') {
+      setLocalPage('files');
+    }
+  }, [isAdmin, localPage]);
+  const lastNavSeqRef = useRef(navigateSeq);
   const page = localPage;
   const switchSection = (next: FilesSection) => {
     setLocalPage(next);
@@ -368,6 +378,24 @@ export function FilesView({
     }
     pushNavHistory(mount, nextFolder);
   }, [mount, page, initialFolder]);
+  useEffect(() => {
+    if (!navigateSeq || navigateSeq === lastNavSeqRef.current) return;
+    lastNavSeqRef.current = navigateSeq;
+    const nextSection: FilesSection =
+      initialSection && (initialSection !== 'mounts' || isAdmin)
+        ? initialSection
+        : 'files';
+    setLocalPage(nextSection);
+    setQuickLookId(null);
+    setSelectedId(null);
+    setChecked([]);
+    setMultiMode(false);
+    setEditingPath(false);
+    if (nextSection === 'files') {
+      setSubFolder(initialFolder);
+      pushNavHistory(mount, initialFolder);
+    }
+  }, [navigateSeq, initialSection, initialFolder, isAdmin, mount]);
   useEffect(() => {
     const refresh = () => setRevision((n) => n + 1);
     window.addEventListener('harbordesk:files-refresh', refresh);

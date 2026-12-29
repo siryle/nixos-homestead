@@ -154,6 +154,11 @@ func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []
 			}
 		}
 		roots := map[string]*os.Root{}
+		defer func() {
+			for _, rt := range roots {
+				_ = rt.Close()
+			}
+		}()
 		for n, it := range req.Items {
 			if r.Context().Err() != nil {
 				return nil, r.Context().Err()
@@ -172,7 +177,6 @@ func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []
 					return nil, e
 				}
 				roots[real] = root
-				defer root.Close()
 			}
 			if e := mutateRecycle(root, bin, it, "purge", ""); e != nil {
 				return map[string]any{"completed": n, "failure": e.Error()}, nil
@@ -180,36 +184,18 @@ func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []
 		}
 		return map[string]int{"completed": len(req.Items)}, nil
 	}
-	seen := map[string]bool{}
-	for _, sh := range shares {
-		base := filepath.Clean(sh.Path)
-		if !filepath.IsAbs(base) || base == "/" || seen[base] {
-			continue
-		}
-		seen[base] = true
-		if mp := syshelper.MediaRoot(base); mp != "" && !store.MediaMounted(mp) {
-			if r.Method == "GET" {
-				log.Printf("共享所在磁盘已离线，跳过回收站 %s", base)
-			}
-			if r.Method == "POST" && req.Item.Root == base {
-				return nil, errors.New("共享所在磁盘已离线")
-			}
-			continue
-		}
-		if r.Method == "POST" && req.Item.Root != base {
-			continue
-		}
+	processShare := func(base string) (handled bool, err error) {
 		real, e := filepath.EvalSymlinks(base)
 		if e != nil || real != base {
-			continue
+			return false, nil
 		}
 		root, e := os.OpenRoot(base)
 		if e != nil {
 			if r.Method == "GET" {
 				log.Printf("无法打开共享回收站 %s: %v", base, e)
-				continue
+				return false, nil
 			}
-			return nil, e
+			return true, e
 		}
 		defer root.Close()
 		if r.Method == "POST" {
@@ -217,14 +203,14 @@ func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []
 		}
 		info, e := root.Lstat(bin)
 		if os.IsNotExist(e) {
-			continue
+			return false, nil
 		}
 		if e != nil {
 			log.Printf("无法读取共享回收站 %s: %v", base, e)
-			continue
+			return false, nil
 		}
 		if !info.IsDir() {
-			continue
+			return false, nil
 		}
 		auto := false
 		for _, p := range fixed {
@@ -256,9 +242,36 @@ func recycleShares(w http.ResponseWriter, r *http.Request, bin string, shares []
 		})
 		if e != nil {
 			if r.Context().Err() != nil {
-				return nil, r.Context().Err()
+				return true, r.Context().Err()
 			}
 			log.Printf("共享回收站扫描中断 %s: %v", base, e)
+		}
+		return false, nil
+	}
+	seen := map[string]bool{}
+	for _, sh := range shares {
+		base := filepath.Clean(sh.Path)
+		if !filepath.IsAbs(base) || base == "/" || seen[base] {
+			continue
+		}
+		seen[base] = true
+		if mp := syshelper.MediaRoot(base); mp != "" && !store.MediaMounted(mp) {
+			if r.Method == "GET" {
+				log.Printf("共享所在磁盘已离线，跳过回收站 %s", base)
+			}
+			if r.Method == "POST" && req.Item.Root == base {
+				return nil, errors.New("共享所在磁盘已离线")
+			}
+			continue
+		}
+		if r.Method == "POST" && req.Item.Root != base {
+			continue
+		}
+		if handled, e := processShare(base); handled {
+			if e != nil {
+				return nil, e
+			}
+			return true, nil
 		}
 	}
 	if r.Method == "POST" {

@@ -483,6 +483,9 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		if err := decodePayload(req.Payload, &p); err != nil {
 			return nil, err
 		}
+		// Always acquire smbMu before diskMu to match disks.media and backup.export.
+		s.smbMu.Lock()
+		defer s.smbMu.Unlock()
 		s.diskMu.Lock()
 		defer s.diskMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s disks.unmount id=%s remove=%v", req.Actor, peer, p.ID, p.Remove)
@@ -523,6 +526,9 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		if err := decodePayload(req.Payload, &p); err != nil {
 			return nil, err
 		}
+		// Always acquire smbMu before diskMu since mergerfsUnmount checks SMB sessions.
+		s.smbMu.Lock()
+		defer s.smbMu.Unlock()
 		s.diskMu.Lock()
 		defer s.diskMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s disks.mergerfs.unmount id=%s remove=%v", req.Actor, peer, p.ID, p.Remove)
@@ -570,9 +576,12 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		if err := decodePayload(req.Payload, &p); err != nil {
 			return nil, err
 		}
+		if p.Force && (req.Actor != "ups-monitor" || strings.TrimSpace(p.Action) != "poweroff" || p.Confirm != "POWEROFF") {
+			return nil, errors.New("仅受信任的 UPS 监控链路允许强制关机")
+		}
 		s.sysMu.Lock()
 		defer s.sysMu.Unlock()
-		log.Printf("[syshelper] audit actor=%s%s system.power action=%s", req.Actor, peer, p.Action)
+		log.Printf("[syshelper] audit actor=%s%s system.power action=%s force=%v", req.Actor, peer, p.Action, p.Force)
 		return s.systemPower(ctx, p)
 	// Companion backup export (restore is offline-only via CLI, never over live RPC)
 	case "backup.export":

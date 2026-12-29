@@ -14,8 +14,24 @@ let
   lockFile = "/run/harbordesk-snapraid.lock";
   dataMountDirs = lib.attrValues cfg.dataDisks;
   parityDirs = lib.unique (map builtins.dirOf cfg.parityFiles);
-  allCheckDirs = lib.unique (dataMountDirs ++ parityDirs);
   contentDirs = lib.unique (map builtins.dirOf cfg.contentFiles);
+  allCheckDirs = lib.unique (dataMountDirs ++ parityDirs ++ contentDirs);
+
+  stripTrailingSlash = p:
+    let stripped = lib.removeSuffix "/" p;
+    in if stripped == "" then "/" else stripped;
+  normalizedDataPath = stripTrailingSlash dataPath;
+  dataDirExcludes = lib.concatMap (diskDirRaw:
+    let
+      diskDir = stripTrailingSlash diskDirRaw;
+      prefix = if diskDir == "/" then "/" else "${diskDir}/";
+    in
+    if lib.hasPrefix prefix normalizedDataPath then
+      [ "/${lib.removePrefix prefix normalizedDataPath}/" ]
+    else
+      [ ]
+  ) dataMountDirs;
+  effectiveExclude = lib.unique (cfg.exclude ++ dataDirExcludes);
 
   emitSnapraidAlert = ''
     write_status() {
@@ -219,7 +235,7 @@ lib.mkIf cfg.enable {
     parityFiles = cfg.parityFiles;
     contentFiles = cfg.contentFiles;
     dataDisks = cfg.dataDisks;
-    exclude = cfg.exclude;
+    exclude = effectiveExclude;
   };
 
   # Disable nixpkgs' default snapraid timers in favor of alert-queue-aware units below.
@@ -234,6 +250,19 @@ lib.mkIf cfg.enable {
       ExecStart = "${snapraidSyncScript}/bin/harbordesk-snapraid-sync";
       Nice = 19;
       IOSchedulingClass = "idle";
+      PrivateTmp = true;
+      ProtectHome = true;
+      NoNewPrivileges = true;
+      ProtectHostname = true;
+      ProtectClock = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      SystemCallArchitectures = "native";
     };
   };
 
@@ -254,6 +283,19 @@ lib.mkIf cfg.enable {
       ExecStart = "${snapraidScrubScript}/bin/harbordesk-snapraid-scrub";
       Nice = 19;
       IOSchedulingClass = "idle";
+      PrivateTmp = true;
+      ProtectHome = true;
+      NoNewPrivileges = true;
+      ProtectHostname = true;
+      ProtectClock = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      LockPersonality = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      SystemCallArchitectures = "native";
     };
   };
 

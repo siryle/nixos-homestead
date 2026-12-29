@@ -11,14 +11,22 @@ VM_KEY=""
 VM_KNOWN_HOSTS=""
 PROD_HOST="10.10.10.10"
 PROD_USER="sean"
+PROD_KEY=""
+PROD_KNOWN_HOSTS=""
 FLAKE_ATTR="homeserver-prod"
 PROD_REPO="/etc/nixos/nixos-homestead"
 VM_REPO="/etc/nixos/nixos-homestead"
 BUILD_ISO=0
 SKIP_PROD=0
+SKIP_LEGACY_DB_CHECK=0
+AUTO_ROLLBACK=0
 DRY_RUN=0
 SUDO_PASSWORD_FILE=""
 EXPORT_ISO_DIRS=()
+
+sq() {
+  printf "'%s'" "${1//\'/\'\\\'\'}"
+}
 
 usage() {
   cat <<'EOF'
@@ -31,10 +39,14 @@ Options:
   --vm-known-hosts PATH     Optional known_hosts file for VMware builder
   --prod-host HOST          Production host (default: 10.10.10.10)
   --prod-user USER          Production SSH user (default: sean)
+  --prod-key PATH           Optional SSH private key for production host
+  --prod-known-hosts PATH   Optional known_hosts file for production host
   --flake-attr ATTR         Flake nixosConfigurations attribute (default: homeserver-prod)
   --build-iso               Also build packages.x86_64-linux.installerIso and verify SHA-256
   --export-iso-dir DIR      Directory to export ISO and .sha256 into (repeatable)
   --skip-prod               Build (and optionally export ISO) without deploying to production
+  --skip-legacy-db-check    Skip the legacy HarborDesk DB path safety check
+  --auto-rollback           Automatically roll back system profile and Git HEAD on switch/healthcheck failure
   --dry-run                 Show selected builder and plan without making changes
   --sudo-password-file PATH Optional file with prod sudo password (passed via stdin, never logged)
   -h, --help                Show this help message
@@ -67,6 +79,14 @@ while [ "$#" -gt 0 ]; do
       PROD_USER="${2:?missing value for --prod-user}"
       shift 2
       ;;
+    --prod-key)
+      PROD_KEY="${2:?missing value for --prod-key}"
+      shift 2
+      ;;
+    --prod-known-hosts)
+      PROD_KNOWN_HOSTS="${2:?missing value for --prod-known-hosts}"
+      shift 2
+      ;;
     --flake-attr)
       FLAKE_ATTR="${2:?missing value for --flake-attr}"
       shift 2
@@ -81,6 +101,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --skip-prod)
       SKIP_PROD=1
+      shift
+      ;;
+    --skip-legacy-db-check)
+      SKIP_LEGACY_DB_CHECK=1
+      shift
+      ;;
+    --auto-rollback)
+      AUTO_ROLLBACK=1
       shift
       ;;
     --dry-run)
@@ -153,9 +181,16 @@ build_ssh_opts() {
 VM_TARGET="${VM_USER}@${VM_HOST}"
 PROD_TARGET="${PROD_USER}@${PROD_HOST}"
 
+if [ -n "$VM_KEY" ] && [ ! -f "$VM_KEY" ]; then
+  echo "WARNING: VM SSH key file not found: ${VM_KEY} (proceeding without -i)" >&2
+fi
+if [ -n "$PROD_KEY" ] && [ ! -f "$PROD_KEY" ]; then
+  echo "WARNING: Production SSH key file not found: ${PROD_KEY} (proceeding without -i)" >&2
+fi
+
 build_ssh_opts "$VM_KEY" "$VM_KNOWN_HOSTS" 5
 VM_SSH_OPTS=("${SSH_OPTS[@]}")
-build_ssh_opts "" "" 10
+build_ssh_opts "$PROD_KEY" "$PROD_KNOWN_HOSTS" 10
 PROD_SSH_OPTS=("${SSH_OPTS[@]}")
 
 log_step "1. Checking Git working tree (${SHORT_COMMIT})"
@@ -197,6 +232,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "    BuildIso:      ${BUILD_ISO}"
   echo "    ExportIsoDirs: ${EXPORT_ISO_DIRS[*]}"
   echo "    SkipProd:      ${SKIP_PROD}"
+  echo "    AutoRollback:  ${AUTO_ROLLBACK}"
+  echo "    SkipLegacyDb:  ${SKIP_LEGACY_DB_CHECK}"
   if [ "$SKIP_PROD" -eq 0 ]; then
     echo "    ProdTarget:    ${PROD_TARGET} (${PROD_REPO})"
   fi
@@ -215,7 +252,7 @@ cleanup() {
   if [ "$BUILDER_DIR_CREATED" -eq 1 ]; then
     case "$BUILDER_MODE" in
       vmware)
-        ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "rm -rf '$BUILDER_WORK'" >/dev/null 2>&1 || true
+        ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "rm -rf $(sq "$BUILDER_WORK")" >/dev/null 2>&1 || true
         ;;
       wsl-nix)
         wsl -e rm -rf "$BUILDER_WORK" >/dev/null 2>&1 || true
@@ -226,7 +263,7 @@ cleanup() {
     esac
   fi
   if [ "$PROD_DIR_CREATED" -eq 1 ]; then
-    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "rm -rf '$PROD_TMP'" >/dev/null 2>&1 || true
+    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "rm -rf $(sq "$PROD_TMP")" >/dev/null 2>&1 || true
   fi
   if [ -d "$LOCAL_TMP" ]; then
     rm -rf "$LOCAL_TMP"
@@ -280,7 +317,7 @@ ARCHIVE_FOR_BUILDER=""
 case "$BUILDER_MODE" in
   vmware)
     BUILDER_DIR_CREATED=1
-    ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "mkdir -p '$BUILDER_WORK'"
+    ssh "${VM_SSH_OPTS[@]}" "$VM_TARGET" "mkdir -p $(sq "$BUILDER_WORK")"
     ARCHIVE_FOR_BUILDER="${BUILDER_WORK}/nixos.tar.gz"
     scp "${VM_SSH_OPTS[@]}" "$LOCAL_ARCHIVE" "${VM_TARGET}:${ARCHIVE_FOR_BUILDER}"
     ;;
@@ -301,12 +338,12 @@ fi
 
 run_builder_stdin <<EOF
 set -euo pipefail
-WORK='${BUILDER_WORK}'
-ARCHIVE='${ARCHIVE_FOR_BUILDER}'
-FLAKE_ATTR='${FLAKE_ATTR}'
-PRESERVE_VM_HOMESERVER='${PRESERVE_VM_HOMESERVER}'
-BUILD_ISO='${BUILD_ISO}'
-VM_REPO='${VM_REPO}'
+WORK=$(sq "$BUILDER_WORK")
+ARCHIVE=$(sq "$ARCHIVE_FOR_BUILDER")
+FLAKE_ATTR=$(sq "$FLAKE_ATTR")
+PRESERVE_VM_HOMESERVER=$(sq "$PRESERVE_VM_HOMESERVER")
+BUILD_ISO=$(sq "$BUILD_ISO")
+VM_REPO=$(sq "$VM_REPO")
 
 mkdir -p "\$WORK/src"
 tar -xzf "\$ARCHIVE" -C "\$WORK/src"
@@ -321,6 +358,10 @@ if [ "\$PRESERVE_VM_HOMESERVER" = "1" ]; then
 fi
 
 TOPLEVEL=\$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths --no-write-lock-file "path:\$WORK/src/nixos#nixosConfigurations.\${FLAKE_ATTR}.config.system.build.toplevel" | tail -n1)
+if [[ ! "\$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
+  echo "ERROR: Unexpected toplevel store path from nix build: \$TOPLEVEL" >&2
+  exit 1
+fi
 printf '%s\n' "\$TOPLEVEL" > "\$WORK/toplevel.path"
 echo "TOPLEVEL=\$TOPLEVEL"
 
@@ -345,8 +386,8 @@ if [ "\$BUILD_ISO" = "1" ]; then
 fi
 EOF
 
-TOPLEVEL_PATH="$(run_builder_cmd "cat '${BUILDER_WORK}/toplevel.path'" | tr -d '\r')"
-if [[ "$TOPLEVEL_PATH" != /nix/store/* ]]; then
+TOPLEVEL_PATH="$(run_builder_cmd "cat $(sq "${BUILDER_WORK}/toplevel.path")" | tr -d '\r')"
+if [[ ! "$TOPLEVEL_PATH" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
   echo "ERROR: Unexpected toplevel store path: ${TOPLEVEL_PATH}" >&2
   exit 1
 fi
@@ -354,9 +395,9 @@ echo "    Built toplevel: ${TOPLEVEL_PATH}"
 
 if [ "$BUILD_ISO" -eq 1 ]; then
   log_step "5. Exporting and verifying installer ISO"
-  ISO_REMOTE_PATH="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.path'" | tr -d '\r')"
-  ISO_NAME="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.name'" | tr -d '\r')"
-  ISO_EXPECTED_SHA="$(run_builder_cmd "cat '${BUILDER_WORK}/iso.sha256'" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+  ISO_REMOTE_PATH="$(run_builder_cmd "cat $(sq "${BUILDER_WORK}/iso.path")" | tr -d '\r')"
+  ISO_NAME="$(run_builder_cmd "cat $(sq "${BUILDER_WORK}/iso.name")" | tr -d '\r')"
+  ISO_EXPECTED_SHA="$(run_builder_cmd "cat $(sq "${BUILDER_WORK}/iso.sha256")" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
   LOCAL_ISO_PARTIAL="${LOCAL_TMP}/${ISO_NAME}.partial"
   LOCAL_ISO="${LOCAL_TMP}/${ISO_NAME}"
 
@@ -396,6 +437,16 @@ if [ "$SKIP_PROD" -eq 0 ]; then
     exit 1
   fi
 
+  PREV_SYSTEM=""
+  if [ "$AUTO_ROLLBACK" -eq 1 ]; then
+    PREV_SYSTEM="$(ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "readlink -f /run/current-system" | tr -d '\r')"
+    if [[ ! "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
+      echo "ERROR: Unexpected current system path for rollback: ${PREV_SYSTEM}" >&2
+      exit 1
+    fi
+    echo "    Captured rollback baseline: ${PREV_SYSTEM}"
+  fi
+
   ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "nix-store -qR /run/current-system" | tr -d '\r' > "$LOCAL_PROD_CLOSURE"
 
   PROD_CLOSURE_FOR_BUILDER=""
@@ -414,9 +465,9 @@ if [ "$SKIP_PROD" -eq 0 ]; then
 
   run_builder_stdin <<EOF
 set -euo pipefail
-WORK='${BUILDER_WORK}'
-TOPLEVEL='${TOPLEVEL_PATH}'
-PROD_LIST='${PROD_CLOSURE_FOR_BUILDER}'
+WORK=$(sq "$BUILDER_WORK")
+TOPLEVEL=$(sq "$TOPLEVEL_PATH")
+PROD_LIST=$(sq "$PROD_CLOSURE_FOR_BUILDER")
 
 tr -d '\r' < "\$PROD_LIST" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "\$WORK/prod.sorted"
 nix-store -qR "\$TOPLEVEL" | tr -d '\r' | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "\$WORK/target.sorted"
@@ -431,7 +482,7 @@ else
 fi
 EOF
 
-  MISSING_COUNT="$(run_builder_cmd "cat '${BUILDER_WORK}/diff.count'" | tr -d '\r')"
+  MISSING_COUNT="$(run_builder_cmd "cat $(sq "${BUILDER_WORK}/diff.count")" | tr -d '\r')"
   echo "    Missing store paths: ${MISSING_COUNT}"
 
   if [ "$MISSING_COUNT" -gt 0 ]; then
@@ -452,7 +503,7 @@ EOF
   fi
 
   PROD_DIR_CREATED=1
-  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "mkdir -p '$PROD_TMP' && chmod 0700 '$PROD_TMP'"
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "mkdir -p $(sq "$PROD_TMP") && chmod 0700 $(sq "$PROD_TMP")"
   scp "${PROD_SSH_OPTS[@]}" "$LOCAL_BUNDLE" "${PROD_TARGET}:${PROD_TMP}/repo.bundle"
   if [ "$MISSING_COUNT" -gt 0 ]; then
     scp "${PROD_SSH_OPTS[@]}" "$LOCAL_CLOSURE_GZ" "${PROD_TARGET}:${PROD_TMP}/closure-diff.nar.gz"
@@ -460,35 +511,72 @@ EOF
 
   cat > "$LOCAL_APPLY_SH" <<EOF
 set -euo pipefail
-PROD_TMP='${PROD_TMP}'
-PROD_REPO='${PROD_REPO}'
-TOPLEVEL='${TOPLEVEL_PATH}'
-MISSING_COUNT='${MISSING_COUNT}'
+PROD_TMP=$(sq "$PROD_TMP")
+PROD_REPO=$(sq "$PROD_REPO")
+TOPLEVEL=$(sq "$TOPLEVEL_PATH")
+MISSING_COUNT=$(sq "$MISSING_COUNT")
+SKIP_LEGACY_DB_CHECK=$(sq "$SKIP_LEGACY_DB_CHECK")
+AUTO_ROLLBACK=$(sq "$AUTO_ROLLBACK")
+PREV_SYSTEM=$(sq "$PREV_SYSTEM")
+SWITCH_ATTEMPTED=0
 
+if [[ ! "\$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
+  echo "ERROR: Invalid TOPLEVEL path: \$TOPLEVEL" >&2
+  exit 1
+fi
+
+mkdir -p /run/lock
 exec 9>/run/lock/homestead-deploy.lock
 if ! flock -n 9; then
   echo "ERROR: Another deployment is currently running on this host." >&2
   exit 1
 fi
 
+rollback_prod() {
+  local rc="\${1:-1}"
+  if [ "\$AUTO_ROLLBACK" != "1" ]; then
+    exit "\$rc"
+  fi
+  echo "WARNING: Switch failed (exit \$rc); executing auto-rollback while holding deploy lock..." >&2
+  if [ "\$SWITCH_ATTEMPTED" -eq 1 ] && [[ "\$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
+    echo "Rolling back system profile to \$PREV_SYSTEM..." >&2
+    nix-env -p /nix/var/nix/profiles/system --set "\$PREV_SYSTEM" || true
+    "\$PREV_SYSTEM/bin/switch-to-configuration" switch || true
+  fi
+  if [ -r "\$PROD_TMP/prev_git_head" ] && [ -d "\$PROD_REPO/.git" ]; then
+    local prev_head cur_head
+    prev_head=\$(tr -d '[:space:]' < "\$PROD_TMP/prev_git_head" || true)
+    if [[ "\$prev_head" =~ ^[0-9a-fA-F]{40}\$ ]]; then
+      cur_head=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
+      if [ -n "\$cur_head" ] && [ "\$cur_head" != "\$prev_head" ]; then
+        echo "Resetting \$PROD_REPO HEAD back to \$prev_head (reset --keep)..." >&2
+        git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" reset --keep "\$prev_head" || true
+      fi
+    fi
+  fi
+  exit "\$rc"
+}
+
 if [ "\$MISSING_COUNT" -gt 0 ]; then
   echo "Importing \$MISSING_COUNT Nix store path(s)..."
   gzip -dc "\$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
 fi
 
-CFG_DATA_DIR=""
-if [ -r "\$TOPLEVEL/etc/systemd/system/harbordesk.service" ]; then
-  CFG_DATA_DIR=\$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "\$TOPLEVEL/etc/systemd/system/harbordesk.service" | head -n1 || true)
-fi
-LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
-NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
-if [ -z "\$CFG_DATA_DIR" ] || [ "\$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
-  if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
-    echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
-    echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
-    echo "ERROR: One-time migration command:" >&2
-    echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
-    exit 2
+if [ "\$SKIP_LEGACY_DB_CHECK" != "1" ]; then
+  CFG_DATA_DIR=""
+  if [ -r "\$TOPLEVEL/etc/systemd/system/harbordesk.service" ]; then
+    CFG_DATA_DIR=\$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "\$TOPLEVEL/etc/systemd/system/harbordesk.service" | head -n1 || true)
+  fi
+  LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
+  NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
+  if [ -z "\$CFG_DATA_DIR" ] || [ "\$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
+    if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
+      echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
+      echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
+      echo "ERROR: One-time migration command:" >&2
+      echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
+      exit 2
+    fi
   fi
 fi
 
@@ -499,25 +587,73 @@ if [ -d "\$PROD_REPO/.git" ]; then
     echo "\$DIRTY" >&2
     exit 1
   fi
+  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD > "\$PROD_TMP/prev_git_head" || true
   echo "Fast-forwarding \$PROD_REPO from bundle..."
   git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" fetch "\$PROD_TMP/repo.bundle" HEAD
   git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" merge --ff-only FETCH_HEAD
 fi
 
 echo "Activating \$TOPLEVEL..."
-nix-env -p /nix/var/nix/profiles/system --set "\$TOPLEVEL"
-"\$TOPLEVEL/bin/switch-to-configuration" switch
+SWITCH_ATTEMPTED=1
+nix-env -p /nix/var/nix/profiles/system --set "\$TOPLEVEL" || rollback_prod \$?
+"\$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod \$?
 EOF
   scp "${PROD_SSH_OPTS[@]}" "$LOCAL_APPLY_SH" "${PROD_TARGET}:${PROD_TMP}/apply.sh"
 
   if [ -n "$SUDO_PASSWORD_FILE" ]; then
-    head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash '${PROD_TMP}/apply.sh'"
+    head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash $(sq "${PROD_TMP}/apply.sh")"
   else
-    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash '${PROD_TMP}/apply.sh'"
+    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/apply.sh")"
   fi
 
   log_step "7. Running HarborDesk healthchecks on production"
-  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x '${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release' ]; then '${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release'; else echo 'harbordesk-check-release not present; skipping'; fi"
+  CHECK_BIN="${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release"
+  if ! ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x $(sq "$CHECK_BIN") ]; then $(sq "$CHECK_BIN"); else echo $(sq "WARNING: harbordesk-check-release not found at ${CHECK_BIN}; release healthcheck was NOT executed!") >&2; fi"; then
+    if [ "$AUTO_ROLLBACK" -eq 1 ] && [[ "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
+      echo "WARNING: Healthchecks failed; rolling back production to ${PREV_SYSTEM} (and restoring Git HEAD if changed)..." >&2
+      LOCAL_ROLLBACK_SH="${LOCAL_TMP}/rollback.sh"
+      cat > "$LOCAL_ROLLBACK_SH" <<EOF
+set -euo pipefail
+PROD_TMP=$(sq "$PROD_TMP")
+PROD_REPO=$(sq "$PROD_REPO")
+PREV_SYSTEM=$(sq "$PREV_SYSTEM")
+
+if [[ ! "\$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
+  echo "ERROR: Invalid PREV_SYSTEM path: \$PREV_SYSTEM" >&2
+  exit 1
+fi
+
+mkdir -p /run/lock
+exec 9>/run/lock/homestead-deploy.lock
+if ! flock -w 30 9; then
+  echo "ERROR: Could not acquire deploy lock for rollback." >&2
+  exit 1
+fi
+
+echo "Rolling back system profile to \$PREV_SYSTEM..."
+nix-env -p /nix/var/nix/profiles/system --set "\$PREV_SYSTEM"
+"\$PREV_SYSTEM/bin/switch-to-configuration" switch
+
+if [ -r "\$PROD_TMP/prev_git_head" ] && [ -d "\$PROD_REPO/.git" ]; then
+  PREV_HEAD=\$(tr -d '[:space:]' < "\$PROD_TMP/prev_git_head" || true)
+  if [[ "\$PREV_HEAD" =~ ^[0-9a-fA-F]{40}\$ ]]; then
+    CUR_HEAD=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
+    if [ -n "\$CUR_HEAD" ] && [ "\$CUR_HEAD" != "\$PREV_HEAD" ]; then
+      echo "Resetting \$PROD_REPO HEAD back to \$PREV_HEAD (reset --keep)..."
+      git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" reset --keep "\$PREV_HEAD"
+    fi
+  fi
+fi
+EOF
+      scp "${PROD_SSH_OPTS[@]}" "$LOCAL_ROLLBACK_SH" "${PROD_TARGET}:${PROD_TMP}/rollback.sh"
+      if [ -n "$SUDO_PASSWORD_FILE" ]; then
+        head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash $(sq "${PROD_TMP}/rollback.sh")"
+      else
+        ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/rollback.sh")"
+      fi
+    fi
+    exit 1
+  fi
 fi
 
 printf '\nDeployment completed successfully (%s, builder=%s).\n' "$SHORT_COMMIT" "$BUILDER_MODE"

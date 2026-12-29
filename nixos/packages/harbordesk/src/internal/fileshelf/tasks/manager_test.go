@@ -76,3 +76,77 @@ func TestManagerStartCancelAndClear(t *testing.T) {
 		t.Fatalf("expected finished tasks cleared, got %+v", m.ListForUser(1, false))
 	}
 }
+
+func TestManagerQueuedCancelAndCloseInvokeOnDrop(t *testing.T) {
+	m := NewManager()
+	release := make(chan struct{})
+	started := make(chan struct{}, maxRunning)
+	for range maxRunning {
+		m.Start(1, "copy", "blocker", "", func(ctx context.Context, _ func(int64, int64)) error {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}
+	for range maxRunning {
+		<-started
+	}
+
+	// 5th task is queued and canceled before ever running.
+	dropped5 := make(chan struct{}, 1)
+	ran5 := false
+	t5 := m.StartWithDrop(1, "data-backup", "queued-cancel", "", func() {
+		dropped5 <- struct{}{}
+	}, func(_ context.Context, _ func(int64, int64)) error {
+		ran5 = true
+		return nil
+	})
+	if t5.Status != StatusQueued {
+		t.Fatalf("expected 5th task queued, got %s", t5.Status)
+	}
+	if !m.Cancel(t5.ID, 1, false) {
+		t.Fatal("expected Cancel of queued task to return true")
+	}
+	select {
+	case <-dropped5:
+	case <-time.After(time.Second):
+		t.Fatal("expected onDrop to fire immediately on queued Cancel")
+	}
+	if ran5 {
+		t.Fatal("canceled queued task must not run")
+	}
+
+	// 6th task is queued when Close() is called.
+	dropped6 := make(chan struct{}, 1)
+	m.StartWithDrop(1, "data-backup", "queued-close", "", func() {
+		dropped6 <- struct{}{}
+	}, func(_ context.Context, _ func(int64, int64)) error {
+		return nil
+	})
+	close(release)
+	m.Close()
+	select {
+	case <-dropped6:
+	default:
+		t.Fatal("expected onDrop to fire on queued task during Close")
+	}
+
+	// Submitting after Close must also fire onDrop.
+	dropped7 := make(chan struct{}, 1)
+	t7 := m.StartWithDrop(1, "data-backup", "after-close", "", func() {
+		dropped7 <- struct{}{}
+	}, func(_ context.Context, _ func(int64, int64)) error {
+		return nil
+	})
+	if t7.Status != StatusError {
+		t.Fatalf("expected StatusError after Close, got %s", t7.Status)
+	}
+	select {
+	case <-dropped7:
+	default:
+		t.Fatal("expected onDrop to fire when submitting after Close")
+	}
+}
