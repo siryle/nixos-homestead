@@ -69,6 +69,9 @@ function fileKind(
   if (lower.endsWith('.pdf')) return { kind: 'pdf', cat: 'pdf' };
   if (lower.endsWith('.dxf')) return { kind: 'dxf', cat: 'code' };
   if (/\.(vsdx|vsdm)$/.test(lower)) return { kind: 'vsdx', cat: 'code' };
+  if (lower.endsWith('.docx')) return { kind: 'docx', cat: 'code' };
+  if (lower.endsWith('.xlsx')) return { kind: 'xlsx', cat: 'code' };
+  if (lower.endsWith('.pptx')) return { kind: 'pptx', cat: 'code' };
   if (/\.(zip|tar|tgz|gz)$/.test(lower))
     return { kind: 'archive', cat: 'archive' };
   if (/\.(ya?ml)$/.test(lower)) return { kind: 'yaml', cat: 'code' };

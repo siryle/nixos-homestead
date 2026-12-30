@@ -75,7 +75,10 @@ export interface DemoFile {
     | 'pdf'
     | 'archive'
     | 'dxf'
-    | 'vsdx';
+    | 'vsdx'
+    | 'docx'
+    | 'xlsx'
+    | 'pptx';
   cat: 'dir' | 'img' | 'vid' | 'code' | 'audio' | 'pdf' | 'archive';
   size: string;
   sizeBytes?: number;

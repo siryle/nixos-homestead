@@ -48,6 +48,15 @@ const DxfPreview = lazy(() =>
 const VsdxPreview = lazy(() =>
   import('./VsdxPreview').then((m) => ({ default: m.VsdxPreview })),
 );
+const DocxPreview = lazy(() =>
+  import('./DocxPreview').then((m) => ({ default: m.DocxPreview })),
+);
+const XlsxPreview = lazy(() =>
+  import('./XlsxPreview').then((m) => ({ default: m.XlsxPreview })),
+);
+const PptxPreview = lazy(() =>
+  import('./PptxPreview').then((m) => ({ default: m.PptxPreview })),
+);
 
 interface ArchiveEntry {
   name: string;
@@ -279,7 +288,7 @@ export function QuickLookModal({
       }
       if (
         e.target instanceof Element &&
-        e.target.closest('.cm-editor,video,audio')
+        e.target.closest('.cm-editor,video,audio,input,textarea,select,[data-pptx-viewer]')
       )
         return;
       if (editing || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -639,6 +648,36 @@ export function QuickLookModal({
               }
             >
               <VsdxPreview query={liveFileQuery(item)} name={item.name} />
+            </Suspense>
+          ) : item.kind === 'docx' && item.rawUrl ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                  正在加载 Word 预览器…
+                </div>
+              }
+            >
+              <DocxPreview url={item.rawUrl} name={item.name} />
+            </Suspense>
+          ) : item.kind === 'xlsx' && item.rawUrl ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                  正在加载 Excel 预览器…
+                </div>
+              }
+            >
+              <XlsxPreview url={item.rawUrl} name={item.name} />
+            </Suspense>
+          ) : item.kind === 'pptx' && item.rawUrl ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                  正在加载 PowerPoint 预览器…
+                </div>
+              }
+            >
+              <PptxPreview url={item.rawUrl} name={item.name} />
             </Suspense>
           ) : item.kind === 'pdf' && item.rawUrl ? (
             <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">

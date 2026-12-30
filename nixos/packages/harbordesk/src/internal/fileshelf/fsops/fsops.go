@@ -144,6 +144,12 @@ func ClassifyFile(name string, isDir bool) (kind string, ext string, mimeType st
 		return "cad", ext, "application/dxf", false
 	case "vsdx", "vsdm":
 		return "diagram", ext, "application/vnd.ms-visio.drawing", false
+	case "docx":
+		return "document", ext, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", false
+	case "xlsx":
+		return "spreadsheet", ext, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", false
+	case "pptx":
+		return "presentation", ext, "application/vnd.openxmlformats-officedocument.presentationml.presentation", false
 	case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst":
 		return "archive", ext, mimeType, false
 	case "md", "markdown", "mdx", "txt", "json", "yml", "yaml", "toml", "ini", "conf", "env", "log",

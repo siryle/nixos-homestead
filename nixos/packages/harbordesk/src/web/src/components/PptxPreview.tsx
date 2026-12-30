@@ -1,0 +1,753 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Maximize2,
+  MessageSquareText,
+  PanelLeft,
+  Presentation,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type {
+  BaseElement,
+  Chart,
+  Diagram,
+  Element as PptxElement,
+  Fill,
+  Group,
+  Image as PptxImage,
+  Math as PptxMath,
+  Shape,
+  Slide,
+  Table,
+  Text as PptxText,
+} from 'pptxtojson';
+import {
+  fetchOfficeArrayBuffer,
+  isSafeDataImageUrl,
+  isSafeHref,
+  sanitizeOfficeHtml,
+} from '../lib/officeFetch';
+
+interface PptxPreviewProps {
+  url: string;
+  name: string;
+}
+
+interface ParsedDeck {
+  slides: Slide[];
+  size: { width: number; height: number };
+}
+
+function fillToCss(fill?: Fill): React.CSSProperties {
+  if (!fill) return {};
+  if (fill.type === 'color' && fill.value) {
+    return { backgroundColor: fill.value };
+  }
+  if (fill.type === 'gradient' && fill.value?.colors?.length) {
+    const stops = fill.value.colors
+      .map((c) => `${c.color} ${c.pos ?? ''}`.trim())
+      .join(', ');
+    if (fill.value.path === 'circle' || fill.value.path === 'rect') {
+      return { backgroundImage: `radial-gradient(${stops})` };
+    }
+    const deg = Number.isFinite(fill.value.rot) ? fill.value.rot : 90;
+    return { backgroundImage: `linear-gradient(${deg}deg, ${stops})` };
+  }
+  if (fill.type === 'image' && fill.value?.base64 && isSafeDataImageUrl(fill.value.base64)) {
+    return {
+      backgroundImage: `url("${fill.value.base64}")`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      opacity: typeof fill.value.opacity === 'number' ? fill.value.opacity : 1,
+    };
+  }
+  return {};
+}
+
+function elementTransform(rotate = 0, flipH = false, flipV = false): string | undefined {
+  const parts: string[] = [];
+  if (rotate) parts.push(`rotate(${rotate}deg)`);
+  if (flipH) parts.push('scaleX(-1)');
+  if (flipV) parts.push('scaleY(-1)');
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+function vAlignToJustify(vAlign?: string): React.CSSProperties['justifyContent'] {
+  if (vAlign === 'mid' || vAlign === 'middle' || vAlign === 'center') return 'center';
+  if (vAlign === 'down' || vAlign === 'bottom') return 'flex-end';
+  return 'flex-start';
+}
+
+function renderBorderCss(
+  width?: number,
+  type?: 'solid' | 'dashed' | 'dotted',
+  color?: string,
+): string | undefined {
+  if (!width || !color || color === 'none') return undefined;
+  return `${width}px ${type || 'solid'} ${color}`;
+}
+
+function renderTextNode(
+  el: PptxText | Shape,
+  key: string,
+  scaleFactor = 1,
+) {
+  const cleanHtml = el.content ? sanitizeOfficeHtml(el.content) : '';
+  const padL = (el.textInset?.l ?? 4) * scaleFactor;
+  const padR = (el.textInset?.r ?? 4) * scaleFactor;
+  const padT = (el.textInset?.t ?? 2) * scaleFactor;
+  const padB = (el.textInset?.b ?? 2) * scaleFactor;
+  const content = cleanHtml ? (
+    <div
+      className="w-full h-full flex flex-col overflow-hidden break-words leading-snug"
+      style={{
+        justifyContent: vAlignToJustify(el.vAlign),
+        padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
+      }}
+      dangerouslySetInnerHTML={{ __html: cleanHtml }}
+    />
+  ) : null;
+
+  const isSvgShape = el.type === 'shape' && Boolean(el.path);
+  const baseStyle: React.CSSProperties = {
+    position: 'absolute',
+    left: el.left,
+    top: el.top,
+    width: el.width,
+    height: el.height,
+    transform: elementTransform(el.rotate, el.isFlipH, el.isFlipV),
+    boxShadow: el.shadow
+      ? `${el.shadow.h}px ${el.shadow.v}px ${el.shadow.blur}px ${el.shadow.color}`
+      : undefined,
+  };
+
+  if (isSvgShape) {
+    const s = el as Shape;
+    const vb = s.pathViewBox ?? { x: 0, y: 0, width: Math.max(1, s.width), height: Math.max(1, s.height) };
+    const fillColor =
+      s.strokeOnly
+        ? 'none'
+        : s.fill?.type === 'color'
+          ? s.fill.value || 'none'
+          : 'none';
+    return (
+      <div key={key} style={baseStyle}>
+        <svg
+          width="100%"
+          height="100%"
+          viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
+          preserveAspectRatio="none"
+          className="absolute inset-0 overflow-visible pointer-events-none"
+        >
+          <path
+            d={s.path}
+            fill={fillColor}
+            stroke={s.borderColor || 'none'}
+            strokeWidth={s.borderWidth || 0}
+            strokeDasharray={s.borderStrokeDasharray || undefined}
+          />
+        </svg>
+        {content && <div className="relative w-full h-full">{content}</div>}
+      </div>
+    );
+  }
+
+  const node = (
+    <div
+      key={key}
+      style={{
+        ...baseStyle,
+        ...fillToCss(el.fill),
+        border: renderBorderCss(el.borderWidth, el.borderType, el.borderColor),
+      }}
+    >
+      {content}
+    </div>
+  );
+
+  if (el.link && isSafeHref(el.link)) {
+    return (
+      <a
+        key={key}
+        href={el.link}
+        target="_blank"
+        rel="noopener noreferrer"
+        style={{ display: 'contents' }}
+      >
+        {node}
+      </a>
+    );
+  }
+  return node;
+}
+
+function renderImageNode(el: PptxImage, key: string) {
+  if (!el.base64 || !isSafeDataImageUrl(el.base64)) return null;
+  return (
+    <div
+      key={key}
+      style={{
+        position: 'absolute',
+        left: el.left,
+        top: el.top,
+        width: el.width,
+        height: el.height,
+        opacity: typeof el.opacity === 'number' ? el.opacity : 1,
+        transform: elementTransform(el.rotate, el.isFlipH, el.isFlipV),
+        border: renderBorderCss(el.borderWidth, el.borderType, el.borderColor),
+        overflow: 'hidden',
+      }}
+    >
+      <img
+        src={el.base64}
+        alt=""
+        draggable={false}
+        className="w-full h-full object-fill block"
+      />
+    </div>
+  );
+}
+
+function renderTableNode(el: Table, key: string) {
+  return (
+    <div
+      key={key}
+      style={{
+        position: 'absolute',
+        left: el.left,
+        top: el.top,
+        width: el.width,
+        height: el.height,
+        overflow: 'hidden',
+      }}
+    >
+      <table className="w-full h-full border-collapse table-fixed">
+        <colgroup>
+          {el.colWidths.map((w, ci) => (
+            <col key={ci} style={{ width: `${w}px` }} />
+          ))}
+        </colgroup>
+        <tbody>
+          {el.data.map((row, ri) => (
+            <tr
+              key={ri}
+              style={{
+                height: el.rowHeights[ri] ? `${el.rowHeights[ri]}px` : undefined,
+              }}
+            >
+              {row.map((cell, ci) => {
+                if (cell.hMerge === 0 || cell.vMerge === 0) return null;
+                const clean = cell.text ? sanitizeOfficeHtml(cell.text) : '';
+                return (
+                  <td
+                    key={ci}
+                    rowSpan={cell.rowSpan}
+                    colSpan={cell.colSpan}
+                    style={{
+                      backgroundColor: cell.fillColor || 'transparent',
+                      color: cell.fontColor || '#1e293b',
+                      fontWeight: cell.fontBold ? 700 : 400,
+                      verticalAlign:
+                        cell.vAlign === 'mid' || cell.vAlign === 'middle'
+                          ? 'middle'
+                          : cell.vAlign === 'down' || cell.vAlign === 'bottom'
+                            ? 'bottom'
+                            : 'top',
+                      borderTop: renderBorderCss(
+                        cell.borders?.top?.borderWidth,
+                        cell.borders?.top?.borderType,
+                        cell.borders?.top?.borderColor,
+                      ),
+                      borderBottom: renderBorderCss(
+                        cell.borders?.bottom?.borderWidth,
+                        cell.borders?.bottom?.borderType,
+                        cell.borders?.bottom?.borderColor,
+                      ),
+                      borderLeft: renderBorderCss(
+                        cell.borders?.left?.borderWidth,
+                        cell.borders?.left?.borderType,
+                        cell.borders?.left?.borderColor,
+                      ),
+                      borderRight: renderBorderCss(
+                        cell.borders?.right?.borderWidth,
+                        cell.borders?.right?.borderType,
+                        cell.borders?.right?.borderColor,
+                      ),
+                      padding: `${cell.margins?.t ?? 4}px ${cell.margins?.r ?? 6}px ${cell.margins?.b ?? 4}px ${cell.margins?.l ?? 6}px`,
+                    }}
+                  >
+                    <div
+                      className="break-words overflow-hidden"
+                      dangerouslySetInnerHTML={{ __html: clean }}
+                    />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function renderChartPlaceholder(el: Chart, key: string) {
+  const seriesNames =
+    el.chartType === 'comboChart'
+      ? el.groups.flatMap((g) => g.data.map((s) => ('key' in s ? s.key : '')))
+      : el.data.map((s) => ('key' in s ? s.key : ''));
+  return (
+    <div
+      key={key}
+      style={{
+        position: 'absolute',
+        left: el.left,
+        top: el.top,
+        width: el.width,
+        height: el.height,
+      }}
+      className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/90 text-slate-600 p-3 text-center"
+    >
+      <BarChart3 className="w-6 h-6 text-slate-400" />
+      <div className="text-xs font-medium">内嵌图表（{el.chartType}）</div>
+      {seriesNames.filter(Boolean).length > 0 && (
+        <div className="text-[11px] text-slate-500 max-w-full truncate">
+          系列：{seriesNames.filter(Boolean).slice(0, 5).join('、')}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function renderBaseElement(el: BaseElement, key: string) {
+  switch (el.type) {
+    case 'text':
+    case 'shape':
+      return renderTextNode(el, key);
+    case 'image':
+      return renderImageNode(el, key);
+    case 'table':
+      return renderTableNode(el, key);
+    case 'chart':
+      return renderChartPlaceholder(el, key);
+    case 'math': {
+      const m = el as PptxMath;
+      if (m.picBase64 && isSafeDataImageUrl(m.picBase64)) {
+        return (
+          <img
+            key={key}
+            src={m.picBase64}
+            alt={m.text || m.latex || 'formula'}
+            style={{
+              position: 'absolute',
+              left: m.left,
+              top: m.top,
+              width: m.width,
+              height: m.height,
+              objectFit: 'contain',
+            }}
+          />
+        );
+      }
+      return (
+        <div
+          key={key}
+          style={{
+            position: 'absolute',
+            left: m.left,
+            top: m.top,
+            width: m.width,
+            height: m.height,
+          }}
+          className="flex items-center justify-center font-mono text-xs text-slate-700"
+        >
+          {m.text || m.latex}
+        </div>
+      );
+    }
+    case 'diagram': {
+      const d = el as Diagram;
+      return (
+        <div
+          key={key}
+          style={{
+            position: 'absolute',
+            left: d.left,
+            top: d.top,
+            width: d.width,
+            height: d.height,
+          }}
+        >
+          {d.elements.map((child, idx) => renderTextNode(child, `${key}-d-${idx}`))}
+        </div>
+      );
+    }
+    case 'video':
+    case 'audio':
+      return (
+        <div
+          key={key}
+          style={{
+            position: 'absolute',
+            left: el.left,
+            top: el.top,
+            width: el.width,
+            height: el.height,
+          }}
+          className="grid place-items-center rounded border border-dashed border-slate-300 bg-slate-100/80 text-[11px] text-slate-500"
+        >
+          {el.type === 'video' ? '内嵌视频' : '内嵌音频'}
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
+function renderElement(el: PptxElement, key: string) {
+  if (el.type === 'group') {
+    const g = el as Group;
+    return (
+      <div
+        key={key}
+        style={{
+          position: 'absolute',
+          left: g.left,
+          top: g.top,
+          width: g.width,
+          height: g.height,
+          transform: elementTransform(g.rotate, g.isFlipH, g.isFlipV),
+        }}
+      >
+        {g.elements.map((child, idx) => renderBaseElement(child, `${key}-g-${idx}`))}
+      </div>
+    );
+  }
+  return renderBaseElement(el, key);
+}
+
+function SlideCanvas({
+  slide,
+  width,
+  height,
+  scale,
+}: {
+  slide: Slide;
+  width: number;
+  height: number;
+  scale: number;
+}) {
+  const layoutEls = useMemo(
+    () => [...(slide.layoutElements ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    [slide.layoutElements],
+  );
+  const els = useMemo(
+    () => [...(slide.elements ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    [slide.elements],
+  );
+
+  return (
+    <div
+      style={{
+        width: `${width * scale}px`,
+        height: `${height * scale}px`,
+      }}
+      className="relative shrink-0 bg-white text-slate-900 shadow-lg rounded-md overflow-hidden"
+    >
+      <div
+        style={{
+          width: `${width}px`,
+          height: `${height}px`,
+          transform: `scale(${scale})`,
+          transformOrigin: 'top left',
+          position: 'relative',
+          backgroundColor: '#ffffff',
+          ...fillToCss(slide.fill),
+        }}
+      >
+        {layoutEls.map((el, i) => renderElement(el, `l-${i}`))}
+        {els.map((el, i) => renderElement(el, `e-${i}`))}
+      </div>
+    </div>
+  );
+}
+
+export function PptxPreview({ url, name }: PptxPreviewProps) {
+  const [deck, setDeck] = useState<ParsedDeck | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [slideIdx, setSlideIdx] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true,
+  );
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [manualZoom, setManualZoom] = useState<number | null>(null);
+  const [stageSize, setStageSize] = useState({ width: 960, height: 540 });
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    setDeck(null);
+    setSlideIdx(0);
+    setManualZoom(null);
+    setNotesOpen(false);
+    void fetchOfficeArrayBuffer(url, controller.signal)
+      .then(async (buf) => {
+        if (controller.signal.aborted) return null;
+        const { parse } = await import('pptxtojson');
+        const parsed = await parse(buf, {
+          imageMode: 'base64',
+          videoMode: 'none',
+          audioMode: 'none',
+        });
+        return parsed;
+      })
+      .then((parsed) => {
+        if (controller.signal.aborted || !parsed) return;
+        if (!parsed.slides || parsed.slides.length === 0) {
+          throw new Error('未在演示文稿中找到幻灯片');
+        }
+        setDeck({
+          slides: parsed.slides,
+          size: {
+            width: parsed.size?.width || 960,
+            height: parsed.size?.height || 540,
+          },
+        });
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) {
+          setError(
+            e instanceof Error
+              ? `PowerPoint 解析失败：${e.message}`
+              : 'PowerPoint 解析失败',
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [url]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      setStageSize((cur) =>
+        cur.width === el.clientWidth && cur.height === el.clientHeight
+          ? cur
+          : { width: el.clientWidth, height: el.clientHeight },
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [deck, sidebarOpen, notesOpen]);
+
+  const activeSlide = deck?.slides[slideIdx] ?? deck?.slides[0] ?? null;
+
+  const fitScale = useMemo(() => {
+    if (!deck) return 1;
+    const availW = Math.max(200, stageSize.width - 40);
+    const availH = Math.max(150, stageSize.height - 40);
+    return Math.min(availW / deck.size.width, availH / deck.size.height, 2);
+  }, [deck, stageSize]);
+
+  const effectiveScale = manualZoom ?? fitScale;
+
+  if (loading) {
+    return (
+      <div
+        role="status"
+        className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]"
+      >
+        <span className="inline-flex items-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+          正在解析 PowerPoint 演示文稿…
+        </span>
+      </div>
+    );
+  }
+
+  if (error || !deck || !activeSlide) {
+    return (
+      <div
+        role="alert"
+        className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-6 text-center text-xs text-[var(--danger)]"
+      >
+        {error || `无法预览 ${name}`}
+      </div>
+    );
+  }
+
+  const total = deck.slides.length;
+  const thumbScale = 148 / deck.size.width;
+
+  return (
+    <div
+      tabIndex={0}
+      data-pptx-viewer="true"
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft' && slideIdx > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlideIdx((i) => Math.max(0, i - 1));
+        } else if (e.key === 'ArrowRight' && slideIdx < total - 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlideIdx((i) => Math.min(total - 1, i + 1));
+        }
+      }}
+      className="flex-1 min-h-0 flex flex-col rounded-[14px] border border-[var(--border)] overflow-hidden bg-[var(--surface)] outline-none"
+    >
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            aria-label="切换幻灯片缩略图"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className={`w-7 h-7 rounded-lg grid place-items-center cursor-pointer ${
+              sidebarOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'text-[var(--fg-2)] hover:bg-[var(--hover)]'
+            }`}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+          <Presentation className="w-4 h-4 text-[#EA580C] shrink-0" />
+          <span className="font-medium text-[var(--fg)]">PowerPoint 预览</span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            aria-label="上一页"
+            disabled={slideIdx <= 0}
+            onClick={() => setSlideIdx((i) => Math.max(0, i - 1))}
+            className="w-7 h-7 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] disabled:opacity-35 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="px-1.5 text-xs font-mono-num text-[var(--fg-2)]">
+            {slideIdx + 1} / {total}
+          </span>
+          <button
+            type="button"
+            aria-label="下一页"
+            disabled={slideIdx >= total - 1}
+            onClick={() => setSlideIdx((i) => Math.min(total - 1, i + 1))}
+            className="w-7 h-7 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] disabled:opacity-35 cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="切换演讲者备注"
+            onClick={() => setNotesOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-xs cursor-pointer ${
+              notesOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                : 'text-[var(--fg-2)] hover:bg-[var(--hover)]'
+            }`}
+          >
+            <MessageSquareText className="w-3.5 h-3.5" /> 备注
+          </button>
+          <button
+            type="button"
+            aria-label="缩小幻灯片"
+            onClick={() => setManualZoom(Math.max(0.25, +(effectiveScale / 1.15).toFixed(3)))}
+            className="w-7 h-7 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="放大幻灯片"
+            onClick={() => setManualZoom(Math.min(2.5, +(effectiveScale * 1.15).toFixed(3)))}
+            className="w-7 h-7 rounded-lg grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setManualZoom(null)}
+            title="适应窗口"
+            className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[var(--fg-2)] hover:bg-[var(--hover)] cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" /> 适配
+          </button>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {sidebarOpen && (
+          <aside className="w-44 shrink-0 border-r border-[var(--border)] bg-[var(--surface-2)]/60 overflow-y-auto p-2 space-y-2">
+            {deck.slides.map((s, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setSlideIdx(idx)}
+                className={`w-full flex flex-col gap-1 p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                  idx === slideIdx
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'border-transparent hover:bg-[var(--hover)]'
+                }`}
+              >
+                <div className="w-full overflow-hidden rounded border border-[var(--border)] bg-white pointer-events-none">
+                  <SlideCanvas
+                    slide={s}
+                    width={deck.size.width}
+                    height={deck.size.height}
+                    scale={thumbScale}
+                  />
+                </div>
+                <span className="text-[10.5px] font-mono-num text-[var(--fg-2)] text-left">
+                  第 {idx + 1} 页
+                </span>
+              </button>
+            ))}
+          </aside>
+        )}
+
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <div
+            ref={stageRef}
+            className="flex-1 min-h-0 flex overflow-auto p-5 bg-[#e5e7eb] dark:bg-slate-900"
+          >
+            <div className="m-auto">
+              <SlideCanvas
+                slide={activeSlide}
+                width={deck.size.width}
+                height={deck.size.height}
+                scale={effectiveScale}
+              />
+            </div>
+          </div>
+
+          {notesOpen && (
+            <div className="max-h-36 overflow-y-auto px-4 py-2.5 border-t border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)] shrink-0">
+              <div className="text-[11px] font-semibold text-[var(--fg)] mb-1">
+                演讲者备注（第 {slideIdx + 1} 页）
+              </div>
+              <div className="whitespace-pre-wrap">
+                {activeSlide.note?.trim() || '本页无备注'}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

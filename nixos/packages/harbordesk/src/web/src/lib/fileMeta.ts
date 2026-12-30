@@ -9,6 +9,9 @@ export function fileTypeLabel(f: DemoFile): string {
   if (f.kind === 'archive') return '压缩包';
   if (f.kind === 'dxf') return 'CAD 图纸';
   if (f.kind === 'vsdx') return 'Visio 图表';
+  if (f.kind === 'docx') return 'Word 文档';
+  if (f.kind === 'xlsx') return 'Excel 表格';
+  if (f.kind === 'pptx') return 'PowerPoint 演示文稿';
   if (f.kind === 'md') return 'Markdown 文档';
   if (f.kind === 'yaml') return 'YAML 文件';
   if (f.kind === 'json') return 'JSON 文件';
