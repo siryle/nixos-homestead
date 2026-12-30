@@ -54,6 +54,118 @@ function isSafeCssColor(color?: string | null): boolean {
   );
 }
 
+const METAFILE_DATA_URL_RE =
+  /^data:image\/(?:x-)?(?:wmf|emf|wmz|emz);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function isMetafileDataUrl(url?: string | null): boolean {
+  return Boolean(url && METAFILE_DATA_URL_RE.test(url.trim()));
+}
+
+function collectMetafileRefs(slides: Slide[]): string[] {
+  const urls = new Set<string>();
+  const visitFill = (fill?: Fill) => {
+    if (fill?.type === 'image' && isMetafileDataUrl(fill.value?.base64)) {
+      urls.add(fill.value.base64);
+    }
+  };
+  const visitBase = (el: BaseElement) => {
+    if (el.type === 'image' && isMetafileDataUrl(el.base64)) {
+      urls.add(el.base64);
+    } else if (el.type === 'text' || el.type === 'shape') {
+      visitFill(el.fill);
+    } else if (el.type === 'diagram') {
+      for (const child of el.elements) visitFill(child.fill);
+    }
+  };
+  const visitList = (list?: PptxElement[]) => {
+    for (const el of list ?? []) {
+      if (el.type === 'group') {
+        visitList((el as Group).elements);
+      } else {
+        visitBase(el);
+      }
+    }
+  };
+  for (const slide of slides) {
+    visitFill(slide.fill);
+    visitList(slide.layoutElements);
+    visitList(slide.elements);
+  }
+  return Array.from(urls);
+}
+
+async function convertMetafilesInSlides(
+  slides: Slide[],
+  signal?: AbortSignal,
+): Promise<Slide[]> {
+  const refs = collectMetafileRefs(slides);
+  if (refs.length === 0) return slides;
+
+  const { convertMetafileToDataUrl } = await import('emf-converter/lite');
+  if (signal?.aborted) return slides;
+
+  const converted = new Map<string, string>();
+  await Promise.all(
+    refs.map(async (rawUrl) => {
+      if (signal?.aborted) return;
+      const match = METAFILE_DATA_URL_RE.exec(rawUrl.trim());
+      if (!match) return;
+      try {
+        const ab = decodeBase64ToArrayBuffer(match[1]);
+        const pngUrl = await convertMetafileToDataUrl(ab);
+        if (pngUrl && isSafeDataImageUrl(pngUrl)) {
+          converted.set(rawUrl, pngUrl);
+        }
+      } catch {
+        // Leave unconvertible metafile skipped cleanly.
+      }
+    }),
+  );
+  if (signal?.aborted || converted.size === 0) return slides;
+
+  const replaceFill = (fill?: Fill) => {
+    if (fill?.type === 'image' && fill.value?.base64) {
+      const next = converted.get(fill.value.base64);
+      if (next) fill.value.base64 = next;
+    }
+  };
+  const replaceBase = (el: BaseElement) => {
+    if (el.type === 'image' && el.base64) {
+      const next = converted.get(el.base64);
+      if (next) el.base64 = next;
+    } else if (el.type === 'text' || el.type === 'shape') {
+      replaceFill(el.fill);
+    } else if (el.type === 'diagram') {
+      for (const child of el.elements) replaceFill(child.fill);
+    }
+  };
+  const replaceList = (list?: PptxElement[]) => {
+    for (const el of list ?? []) {
+      if (el.type === 'group') {
+        replaceList((el as Group).elements);
+      } else {
+        replaceBase(el);
+      }
+    }
+  };
+  for (const slide of slides) {
+    replaceFill(slide.fill);
+    replaceList(slide.layoutElements);
+    replaceList(slide.elements);
+  }
+  return slides;
+}
+
 function sanitizeBaseElementHtml(el: BaseElement): void {
   if (el.type === 'text' || el.type === 'shape') {
     if (el.content) el.content = sanitizeOfficeHtml(el.content);
@@ -70,20 +182,21 @@ function sanitizeBaseElementHtml(el: BaseElement): void {
   }
 }
 
+function sanitizeDeckList(list?: PptxElement[]): void {
+  if (!list) return;
+  for (const el of list) {
+    if (el.type === 'group') {
+      sanitizeDeckList((el as Group).elements);
+    } else {
+      sanitizeBaseElementHtml(el);
+    }
+  }
+}
+
 function sanitizeDeckSlides(slides: Slide[]): Slide[] {
   for (const slide of slides) {
-    for (const list of [slide.layoutElements, slide.elements]) {
-      if (!list) continue;
-      for (const el of list) {
-        if (el.type === 'group') {
-          for (const child of (el as Group).elements) {
-            sanitizeBaseElementHtml(child);
-          }
-        } else {
-          sanitizeBaseElementHtml(el);
-        }
-      }
-    }
+    sanitizeDeckList(slide.layoutElements);
+    sanitizeDeckList(slide.elements);
   }
   return slides;
 }
@@ -149,16 +262,21 @@ function renderTextNode(
   scaleFactor = 1,
 ) {
   const cleanHtml = el.content ?? '';
+  const hasVisibleText = Boolean(cleanHtml.replace(/<[^>]+>|&nbsp;|\s+/gi, ''));
   const padL = (el.textInset?.l ?? 4) * scaleFactor;
   const padR = (el.textInset?.r ?? 4) * scaleFactor;
   const padT = (el.textInset?.t ?? 2) * scaleFactor;
   const padB = (el.textInset?.b ?? 2) * scaleFactor;
-  const content = cleanHtml ? (
+  const isNoWrap = el.wrap === false;
+  const content = hasVisibleText ? (
     <div
-      className="w-full h-full flex flex-col overflow-hidden break-words leading-snug"
+      className={`hd-pptx-text w-full h-full flex flex-col overflow-visible ${
+        isNoWrap ? 'whitespace-nowrap' : 'break-words'
+      }`}
       style={{
         justifyContent: vAlignToJustify(el.vAlign),
         padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
+        lineHeight: 1.2,
       }}
       dangerouslySetInnerHTML={{ __html: cleanHtml }}
     />
@@ -180,7 +298,13 @@ function renderTextNode(
 
   if (isSvgShape) {
     const s = el as Shape;
-    const vb = s.pathViewBox ?? { x: 0, y: 0, width: Math.max(1, s.width), height: Math.max(1, s.height) };
+    const vb = s.pathViewBox ?? {
+      x: 0,
+      y: 0,
+      width: s.width,
+      height: s.height,
+    };
+    const strokeW = s.borderWidth || 0;
     const fillColor =
       s.strokeOnly
         ? 'none'
@@ -188,12 +312,46 @@ function renderTextNode(
           ? s.fill.value.trim()
           : 'none';
     const strokeColor = isSafeCssColor(s.borderColor) ? s.borderColor.trim() : 'none';
+    const isDegenerate =
+      vb.width < 0.5 || vb.height < 0.5 || s.width < 0.5 || s.height < 0.5;
+    if (isDegenerate && (strokeW > 0 || s.shapType === 'line')) {
+      const pad = Math.max(strokeW, 2);
+      const lineW = Math.max(s.width, vb.width, 0) + pad * 2;
+      const lineH = Math.max(s.height, vb.height, 0) + pad * 2;
+      return (
+        <div key={key} style={{ ...baseStyle, overflow: 'visible', pointerEvents: 'none' }}>
+          <svg
+            width={lineW}
+            height={lineH}
+            viewBox={`${vb.x - pad} ${vb.y - pad} ${lineW} ${lineH}`}
+            style={{
+              position: 'absolute',
+              left: -pad,
+              top: -pad,
+              overflow: 'visible',
+              pointerEvents: 'none',
+            }}
+          >
+            <path
+              d={s.path}
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth={strokeW || 1}
+              strokeLinecap="round"
+              strokeDasharray={s.borderStrokeDasharray || undefined}
+            />
+          </svg>
+        </div>
+      );
+    }
+    const safeVbW = Math.max(0.001, vb.width);
+    const safeVbH = Math.max(0.001, vb.height);
     return (
       <div key={key} style={baseStyle}>
         <svg
           width="100%"
           height="100%"
-          viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
+          viewBox={`${vb.x} ${vb.y} ${safeVbW} ${safeVbH}`}
           preserveAspectRatio="none"
           className="absolute inset-0 overflow-visible pointer-events-none"
         >
@@ -201,7 +359,8 @@ function renderTextNode(
             d={s.path}
             fill={fillColor}
             stroke={strokeColor}
-            strokeWidth={s.borderWidth || 0}
+            strokeWidth={strokeW}
+            vectorEffect="non-scaling-stroke"
             strokeDasharray={s.borderStrokeDasharray || undefined}
           />
         </svg>
@@ -621,13 +780,16 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
         });
         return parsed;
       })
-      .then((parsed) => {
+      .then(async (parsed) => {
         if (controller.signal.aborted || !parsed) return;
         if (!parsed.slides || parsed.slides.length === 0) {
           throw new Error('未在演示文稿中找到幻灯片');
         }
+        sanitizeDeckSlides(parsed.slides);
+        await convertMetafilesInSlides(parsed.slides, controller.signal);
+        if (controller.signal.aborted) return;
         setDeck({
-          slides: sanitizeDeckSlides(parsed.slides),
+          slides: parsed.slides,
           size: {
             width: parsed.size?.width || 960,
             height: parsed.size?.height || 540,
@@ -736,6 +898,7 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
       }}
       className="flex-1 min-h-0 flex flex-col rounded-[14px] border border-[var(--border)] overflow-hidden bg-[var(--surface)] outline-none"
     >
+      <style>{`.hd-pptx-text p { margin: 0; }`}</style>
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">

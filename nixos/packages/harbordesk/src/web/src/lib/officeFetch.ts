@@ -64,12 +64,29 @@ const SAFE_DATA_IMAGE_RE =
 
 const ALLOWED_INLINE_STYLE_PROPS = new Set([
   'color',
+  'background-color',
   'font-size',
   'font-weight',
   'font-style',
   'text-decoration',
+  'text-decoration-line',
   'text-align',
+  'text-indent',
   'font-family',
+  'line-height',
+  'letter-spacing',
+  'white-space',
+  'tab-size',
+  'vertical-align',
+  'margin',
+  'margin-top',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'padding-left',
+  'padding-right',
+  'padding-top',
+  'padding-bottom',
 ]);
 
 export function isSafeDataImageUrl(url: string | undefined | null): boolean {

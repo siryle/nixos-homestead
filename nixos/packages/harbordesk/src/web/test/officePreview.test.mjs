@@ -427,6 +427,14 @@ test('fileMeta labels, QuickLookModal, and PublicShareView wiring cover docx, xl
   assert.match(quickLook, /\[data-pptx-viewer\]/);
   assert.match(quickLook, /item\.kind === 'pptx'/);
 
+  const pptxView = readFileSync(resolve(webRoot, 'src/components/PptxPreview.tsx'), 'utf8');
+  assert.match(pptxView, /emf-converter/);
+  assert.match(pptxView, /isDegenerate/);
+  assert.match(pptxView, /whitespace-nowrap/);
+  assert.match(pptxView, /overflow-visible/);
+  assert.match(pptxView, /vectorEffect="non-scaling-stroke"/);
+  assert.match(pptxView, /hd-pptx-text p \{ margin: 0; \}/);
+
   const publicShare = readFileSync(resolve(webRoot, 'src/components/PublicShareView.tsx'), 'utf8');
   assert.match(publicShare, /DocxPreview/);
   assert.match(publicShare, /XlsxPreview/);

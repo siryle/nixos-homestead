@@ -1,7 +1,7 @@
 {
   "name": "harbordesk-web",
   "private": true,
-  "version": "1.5.3",
+  "version": "1.5.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -26,6 +26,7 @@
     "composerize": "^1.7.6",
     "docx-preview": "0.4.1",
     "dompurify": "^3.5.2",
+    "emf-converter": "5.1.3",
     "jszip": "3.10.1",
     "lucide-react": "^0.511.0",
     "marked": "^18.4.2",
