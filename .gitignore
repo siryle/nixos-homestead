@@ -27,3 +27,11 @@ id_rsa
 
 # Leftover isolated git worktrees
 .cindy-worktrees/
+
+# iOS Xcode build & user state
+DerivedData/
+ios/build/
+ios/*.xcodeproj/xcuserdata/
+ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcscmblueprint
+*.xccheckout

@@ -1,0 +1,986 @@
+import PhotosUI
+import QuickLook
+import SwiftUI
+import UniformTypeIdentifiers
+
+private enum FilesSectionMode: String, CaseIterable {
+    case browse
+    case starred
+    case shares
+    case trash
+}
+
+struct FilesView: View {
+    @Environment(AppState.self) private var appState
+
+    @State private var sectionMode: FilesSectionMode = .browse
+    @State private var currentFolder: String = ""
+    @State private var files: [FileItem] = []
+    @State private var shares: [ShareItem] = []
+    @State private var trash: [TrashItem] = []
+    @State private var searchText: String = ""
+    @State private var isGridView: Bool = false
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String?
+
+    // Preview, Download & Sheets
+    @State private var quickLookURL: URL?
+    @State private var shareDownloadItem: ShareFileItem?
+    @State private var textPreviewItem: TextPreviewItem?
+    @State private var isDownloadingPreview: Bool = false
+    @State private var previewActionTitle: String = "正在加载预览…"
+    @State private var previewFileName: String = ""
+    @State private var previewReceivedBytes: Int64 = 0
+    @State private var previewTotalBytes: Int64 = 0
+    @State private var previewTask: Task<Void, Never>?
+    @State private var actionTarget: FileItem?
+    @State private var showRenameAlert: Bool = false
+    @State private var renameDraft: String = ""
+    @State private var showNewFolderAlert: Bool = false
+    @State private var newFolderName: String = ""
+    @State private var showShareSheet: Bool = false
+    @State private var sharePassword: String = ""
+    @State private var shareExpireHours: Int = 168
+    @State private var createdShareURL: String?
+
+    // Uploads (PhotosPicker + iOS Files importer)
+    @State private var showPhotoPicker: Bool = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter: Bool = false
+    @State private var uploadStatusText: String?
+    @State private var uploadProgress: Double = 0
+
+    private var activeMount: MountItem? {
+        appState.mounts.first(where: { $0.id == appState.selectedMountId }) ?? appState.mounts.first
+    }
+
+    private var filteredFiles: [FileItem] {
+        let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        let base = q.isEmpty ? files : files.filter { $0.name.lowercased().contains(q) }
+        return base.sorted { a, b in
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    private var pathSegments: [String] {
+        currentFolder.split(separator: "/").map(String.init)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottomTrailing) {
+                HDPageBackground()
+
+                VStack(spacing: 0) {
+                    topHeader
+                    mountAndQuickChips
+                    if sectionMode == .browse && !pathSegments.isEmpty {
+                        breadcrumbBar
+                    }
+                    if let uploadStatusText {
+                        uploadProgressBanner(uploadStatusText)
+                    }
+
+                    contentArea
+                }
+
+                // Floating "+" Action Menu in Browse Mode (anchored directly to "+" button)
+                if sectionMode == .browse, activeMount?.isWritable == true {
+                    Menu {
+                        Button {
+                            showPhotoPicker = true
+                        } label: {
+                            Label("从相册上传照片 / 视频", systemImage: "photo.on.rectangle.angled")
+                        }
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("从「文件」App 上传", systemImage: "doc.badge.plus")
+                        }
+                        Divider()
+                        Button {
+                            newFolderName = ""
+                            showNewFolderAlert = true
+                        } label: {
+                            Label("新建文件夹", systemImage: "folder.badge.plus")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color(red: 0.231, green: 0.510, blue: 0.965), HDTheme.accent],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                            .shadow(color: HDTheme.accent.opacity(0.45), radius: 10, x: 0, y: 6)
+                    }
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 18)
+                    .accessibilityLabel("上传或新建")
+                }
+
+                if isDownloadingPreview {
+                    ZStack {
+                        Color.black.opacity(0.32).ignoresSafeArea()
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.regular)
+                            Text(previewFileName.isEmpty ? "正在加载预览…" : previewFileName)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(HDTheme.fg)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+
+                            if previewTotalBytes > 0 {
+                                ProgressView(value: min(1.0, Double(previewReceivedBytes) / Double(previewTotalBytes)))
+                                    .tint(HDTheme.accent)
+                                    .frame(width: 180)
+                                Text("\(previewActionTitle) · \(HDFormat.bytes(previewReceivedBytes)) / \(HDFormat.bytes(previewTotalBytes))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(HDTheme.fgSecondary)
+                            } else {
+                                Text(previewActionTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(HDTheme.fgSecondary)
+                            }
+
+                            Button("取消", role: .cancel) {
+                                cancelPreviewDownload()
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 7)
+                            .background(HDTheme.surfaceSecondary)
+                            .foregroundStyle(HDTheme.fg)
+                            .clipShape(Capsule())
+                        }
+                        .frame(width: 240)
+                        .padding(20)
+                        .background(.regularMaterial)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(HDTheme.border, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.2), radius: 20, x: 0, y: 10)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .task(id: "\(appState.selectedMountId ?? "")::\(sectionMode.rawValue)::\(currentFolder)") {
+                await reloadCurrentView()
+            }
+            .quickLookPreview($quickLookURL)
+            .sheet(item: $textPreviewItem) { item in
+                TextPreviewSheet(item: item)
+            }
+            .sheet(item: $shareDownloadItem) { item in
+                ActivityShareSheet(fileURL: item.url)
+                    .presentationDetents([.medium, .large])
+            }
+            .photosPicker(
+                isPresented: $showPhotoPicker,
+                selection: $selectedPhotoItems,
+                maxSelectionCount: 20,
+                matching: .any(of: [.images, .videos])
+            )
+            .onChange(of: selectedPhotoItems) { _, items in
+                guard !items.isEmpty else { return }
+                let copy = items
+                selectedPhotoItems = []
+                Task { await uploadPhotoItems(copy) }
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result {
+                    Task { await uploadFileURLs(urls) }
+                }
+            }
+            .alert("新建文件夹", isPresented: $showNewFolderAlert) {
+                TextField("文件夹名称", text: $newFolderName)
+                Button("取消", role: .cancel) {}
+                Button("创建") { Task { await createNewFolder() } }
+            }
+            .alert("重命名", isPresented: $showRenameAlert) {
+                TextField("新名称", text: $renameDraft)
+                Button("取消", role: .cancel) { actionTarget = nil }
+                Button("确定") { Task { await commitRename() } }
+            }
+            .sheet(isPresented: $showShareSheet, onDismiss: { actionTarget = nil }) {
+                shareCreationSheet
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+        }
+    }
+
+    private var topHeader: some View {
+        VStack(spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headerTitle)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(HDTheme.fg)
+                    Text(headerSubtitle)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(HDTheme.fgSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if sectionMode == .browse || sectionMode == .starred {
+                    Button {
+                        isGridView.toggle()
+                    } label: {
+                        Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(HDTheme.fg)
+                            .frame(width: 40, height: 40)
+                            .background(HDTheme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(HDTheme.border, lineWidth: 1))
+                    }
+                    .accessibilityLabel("切换列表或宫格视图")
+                }
+            }
+
+            if sectionMode == .browse || sectionMode == .starred {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote)
+                        .foregroundStyle(HDTheme.fgTertiary)
+                    TextField("过滤当前目录文件名…", text: $searchText)
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(HDTheme.fgTertiary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(HDTheme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(HDTheme.border, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    private var headerTitle: String {
+        switch sectionMode {
+        case .browse: return "文件空间"
+        case .starred: return "星标收藏"
+        case .shares: return "外链分享"
+        case .trash: return "回收站"
+        }
+    }
+
+    private var headerSubtitle: String {
+        switch sectionMode {
+        case .browse:
+            let base = activeMount?.name ?? "存储卷"
+            return currentFolder.isEmpty ? "\(base) · \(filteredFiles.count) 项" : "/\(currentFolder) · \(filteredFiles.count) 项"
+        case .starred: return "\(filteredFiles.count) 个收藏项"
+        case .shares: return "\(shares.count) 个活跃分享"
+        case .trash: return "\(trash.count) 个可还原项"
+        }
+    }
+
+    private var mountAndQuickChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(appState.mounts) { m in
+                    let active = sectionMode == .browse && appState.selectedMountId == m.id
+                    chipButton(title: m.name, icon: m.kind == "115" ? "cloud.fill" : "internaldrive.fill", active: active) {
+                        sectionMode = .browse
+                        if appState.selectedMountId != m.id {
+                            appState.selectedMountId = m.id
+                            currentFolder = ""
+                        }
+                    }
+                }
+                chipButton(title: "星标", icon: "star.fill", active: sectionMode == .starred) {
+                    sectionMode = .starred
+                }
+                chipButton(title: "外链", icon: "link", active: sectionMode == .shares) {
+                    sectionMode = .shares
+                }
+                chipButton(title: "回收站", icon: "trash.fill", active: sectionMode == .trash) {
+                    sectionMode = .trash
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func chipButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(active ? HDTheme.accent : HDTheme.card)
+            .foregroundStyle(active ? .white : HDTheme.fgSecondary)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(active ? Color.clear : HDTheme.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                Button {
+                    currentFolder = ""
+                } label: {
+                    Text(activeMount?.name ?? "根目录")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HDTheme.accent)
+                }
+                ForEach(Array(pathSegments.enumerated()), id: \.offset) { idx, seg in
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(HDTheme.fgTertiary)
+                    Button {
+                        currentFolder = pathSegments.prefix(idx + 1).joined(separator: "/")
+                    } label: {
+                        Text(seg)
+                            .font(.caption.weight(idx == pathSegments.count - 1 ? .bold : .medium))
+                            .foregroundStyle(idx == pathSegments.count - 1 ? HDTheme.fg : HDTheme.accent)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func uploadProgressBanner(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView(value: uploadProgress)
+                .tint(HDTheme.accent)
+                .frame(width: 68)
+            Text(text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(HDTheme.fg)
+                .lineLimit(1)
+            Spacer()
+            Text("\(Int((uploadProgress * 100).rounded()))%")
+                .font(.caption2.monospaced().weight(.bold))
+                .foregroundStyle(HDTheme.accent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(HDTheme.accent.opacity(0.1))
+    }
+
+    @ViewBuilder
+    private var contentArea: some View {
+        if isLoading && files.isEmpty && shares.isEmpty && trash.isEmpty {
+            VStack {
+                Spacer()
+                ProgressView("正在读取…")
+                Spacer()
+            }
+        } else if let errorMessage {
+            ContentUnavailableView(
+                "加载失败",
+                systemImage: "exclamationmark.triangle",
+                description: Text(errorMessage)
+            )
+        } else {
+            switch sectionMode {
+            case .browse, .starred:
+                fileBrowserContent
+            case .shares:
+                sharesListContent
+            case .trash:
+                trashListContent
+            }
+        }
+    }
+
+    private var fileBrowserContent: some View {
+        ScrollView {
+            if filteredFiles.isEmpty {
+                ContentUnavailableView(
+                    sectionMode == .starred ? "暂无星标文件" : "目录为空",
+                    systemImage: sectionMode == .starred ? "star" : "folder",
+                    description: Text(sectionMode == .starred ? "在文件操作菜单中可收藏常用目录或文件" : "点击右下角 + 可从相册或文件 App 上传")
+                )
+                .padding(.top, 50)
+            } else if isGridView {
+                let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+                LazyVGrid(columns: cols, spacing: 10) {
+                    ForEach(filteredFiles) { file in
+                        Button {
+                            handleFileTap(file)
+                        } label: {
+                            VStack(spacing: 8) {
+                                FileThumbnailView(file: file, api: appState.api)
+                                Text(file.name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(HDTheme.fg)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 96)
+                            .padding(10)
+                            .background(HDTheme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HDTheme.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            fileActionMenuItems(for: file)
+                        }
+                    }
+                }
+                .padding(16)
+            } else {
+                HDCard(padding: 0) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(filteredFiles.enumerated()), id: \.element.id) { idx, file in
+                            HStack(spacing: 12) {
+                                FileThumbnailView(file: file, api: appState.api)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 5) {
+                                        Text(file.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(HDTheme.fg)
+                                            .lineLimit(1)
+                                        if file.starred {
+                                            Image(systemName: "star.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(HDTheme.warning)
+                                        }
+                                    }
+                                    Text(fileMetaLine(file))
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(HDTheme.fgTertiary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Menu {
+                                    fileActionMenuItems(for: file)
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.body)
+                                        .foregroundStyle(HDTheme.fgSecondary)
+                                        .frame(width: 40, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("文件操作")
+                            }
+                            .padding(.leading, 14)
+                            .padding(.trailing, 6)
+                            .frame(minHeight: 60)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                handleFileTap(file)
+                            }
+
+                            if idx < filteredFiles.count - 1 {
+                                Divider().padding(.leading, 66)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 84)
+            }
+        }
+        .refreshable {
+            await reloadCurrentView()
+        }
+    }
+
+    private var sharesListContent: some View {
+        ScrollView {
+            if shares.isEmpty {
+                ContentUnavailableView("暂无外链分享", systemImage: "link", description: Text("在任意文件操作菜单中可生成提取码外链"))
+                    .padding(.top, 50)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(shares) { share in
+                        HDCard {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(share.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(HDTheme.fg)
+                                        .lineLimit(1)
+                                    Text("\(share.hasPassword == true ? "提取码保护" : "公开") · 浏览 \(share.views ?? 0) · 下载 \(share.downloads ?? 0)")
+                                        .font(.caption)
+                                        .foregroundStyle(HDTheme.fgSecondary)
+                                }
+                                Spacer()
+                                HStack(spacing: 8) {
+                                    if let token = share.token {
+                                        Button {
+                                            UIPasteboard.general.string = "\(appState.api.baseURL.absoluteString)/s/\(token)"
+                                            appState.showToast("已复制分享链接")
+                                        } label: {
+                                            Image(systemName: "doc.on.doc")
+                                                .frame(width: 36, height: 36)
+                                                .background(HDTheme.surfaceSecondary)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        Task {
+                                            try? await appState.api.deleteShare(id: share.id)
+                                            appState.showToast("已取消外链分享")
+                                            await reloadCurrentView()
+                                        }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundStyle(HDTheme.danger)
+                                            .frame(width: 36, height: 36)
+                                            .background(HDTheme.danger.opacity(0.1))
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .refreshable { await reloadCurrentView() }
+    }
+
+    private var trashListContent: some View {
+        ScrollView {
+            if trash.isEmpty {
+                ContentUnavailableView("回收站为空", systemImage: "trash", description: Text("删除的本地文件会先进入安全回收站"))
+                    .padding(.top, 50)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(trash) { item in
+                        HDCard {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(HDTheme.fg)
+                                        .lineLimit(1)
+                                    Text("\(item.mountName ?? "") · \(HDFormat.bytes(item.size, zero: "—")) · \(HDFormat.shortTimestamp(item.deletedAt))")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(HDTheme.fgTertiary)
+                                }
+                                Spacer()
+                                Button("还原") {
+                                    Task {
+                                        try? await appState.api.restoreTrashItem(id: item.id)
+                                        appState.showToast("已还原「\(item.displayName)」")
+                                        await reloadCurrentView()
+                                    }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .frame(height: 34)
+                                .background(HDTheme.accent.opacity(0.13))
+                                .foregroundStyle(HDTheme.accent)
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .refreshable { await reloadCurrentView() }
+    }
+
+    private var shareCreationSheet: some View {
+        NavigationStack {
+            Form {
+                if let item = actionTarget {
+                    Section("分享文件") {
+                        Text(item.name).font(.subheadline.weight(.semibold))
+                    }
+                }
+                Section("分享设置") {
+                    TextField("可选提取码（留空为公开）", text: $sharePassword)
+                        .textInputAutocapitalization(.never)
+                    Picker("有效期", selection: $shareExpireHours) {
+                        Text("24 小时").tag(24)
+                        Text("7 天").tag(168)
+                        Text("30 天").tag(720)
+                        Text("永久有效").tag(0)
+                    }
+                }
+                if let url = createdShareURL {
+                    Section("已生成外链") {
+                        Text(url)
+                            .font(.footnote.monospaced())
+                            .textSelection(.enabled)
+                        Button("复制链接") {
+                            UIPasteboard.general.string = url
+                            appState.showToast("已复制外链地址")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("创建外链分享")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showShareSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("生成") {
+                        Task { await createShareLink() }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func fileMetaLine(_ file: FileItem) -> String {
+        let sizeText = file.isDir ? "文件夹" : HDFormat.bytes(file.size)
+        let timeText = HDFormat.shortTimestamp(file.modTime)
+        return "\(sizeText) · \(timeText)"
+    }
+
+    private func handleFileTap(_ file: FileItem) {
+        if file.isDir {
+            sectionMode = .browse
+            if let mid = file.mountId { appState.selectedMountId = mid }
+            currentFolder = file.relPath
+        } else {
+            startPreview(file, delayAfterDialog: false)
+        }
+    }
+
+    private func reloadCurrentView() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            switch sectionMode {
+            case .browse:
+                if appState.mounts.isEmpty {
+                    let ms = try await appState.api.fetchMounts()
+                    appState.mounts = ms
+                    if appState.selectedMountId == nil { appState.selectedMountId = ms.first?.id }
+                }
+                guard let mid = activeMount?.id else {
+                    files = []
+                    return
+                }
+                files = try await appState.api.fetchFiles(mountId: mid, path: currentFolder)
+            case .starred:
+                files = try await appState.api.fetchFavorites()
+            case .shares:
+                shares = try await appState.api.fetchShares()
+            case .trash:
+                trash = try await appState.api.fetchTrash()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private static let textPreviewExtensions: Set<String> = [
+        "txt", "md", "markdown", "json", "yml", "yaml", "nix", "sh", "bash", "zsh",
+        "log", "conf", "cfg", "ini", "toml", "csv", "tsv", "env", "xml", "sql",
+        "go", "rs", "py", "js", "ts", "tsx", "jsx", "swift", "c", "h", "cpp", "java", "css", "html"
+    ]
+
+    private func cancelPreviewDownload() {
+        previewTask?.cancel()
+        previewTask = nil
+        isDownloadingPreview = false
+        previewFileName = ""
+        previewReceivedBytes = 0
+        previewTotalBytes = 0
+    }
+
+    private func startPreview(_ file: FileItem, delayAfterDialog: Bool) {
+        guard !isDownloadingPreview else { return }
+        previewTask?.cancel()
+        previewTask = Task {
+            if delayAfterDialog {
+                try? await Task.sleep(for: .milliseconds(220))
+            }
+            await openQuickLook(file)
+        }
+    }
+
+    @ViewBuilder
+    private func fileActionMenuItems(for item: FileItem) -> some View {
+        if !item.isDir {
+            Button {
+                startPreview(item, delayAfterDialog: false)
+            } label: {
+                Label("预览 / 打开", systemImage: "eye")
+            }
+            Button {
+                startDownload(item)
+            } label: {
+                Label("下载 / 保存", systemImage: "arrow.down.circle")
+            }
+        }
+        Button {
+            Task { await toggleStar(item) }
+        } label: {
+            Label(item.starred ? "取消星标" : "收藏星标", systemImage: item.starred ? "star.slash" : "star")
+        }
+        Button {
+            actionTarget = item
+            sharePassword = ""
+            createdShareURL = nil
+            showShareSheet = true
+        } label: {
+            Label("创建外链分享", systemImage: "link")
+        }
+        if activeMount?.isWritable == true {
+            Divider()
+            Button {
+                actionTarget = item
+                renameDraft = item.name
+                showRenameAlert = true
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                Task { await deleteItem(item) }
+            } label: {
+                Label("移至回收站", systemImage: "trash")
+            }
+        }
+    }
+
+    private func startDownload(_ file: FileItem) {
+        guard !isDownloadingPreview else { return }
+        previewTask?.cancel()
+        previewTask = Task {
+            await downloadForSave(file)
+        }
+    }
+
+    private func downloadForSave(_ file: FileItem) async {
+        guard let mid = file.mountId ?? activeMount?.id else { return }
+        isDownloadingPreview = true
+        previewActionTitle = "正在下载"
+        previewFileName = file.name
+        previewReceivedBytes = 0
+        previewTotalBytes = file.size
+        defer {
+            isDownloadingPreview = false
+            previewTask = nil
+        }
+
+        do {
+            let cacheKey = "\(mid)::\(file.relPath)::\(file.size)::\(file.modTime ?? "")"
+            let localURL = try await appState.api.downloadFileForPreview(
+                mountId: mid,
+                relPath: file.relPath,
+                fileName: file.name,
+                sizeHint: file.size,
+                cacheKey: cacheKey
+            ) { done, total in
+                Task { @MainActor in
+                    previewReceivedBytes = done
+                    if total > 0 { previewTotalBytes = total }
+                }
+            }
+            try Task.checkCancellation()
+            shareDownloadItem = ShareFileItem(url: localURL)
+        } catch is CancellationError {
+            // User cancelled download
+        } catch {
+            appState.showToast("下载失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func openQuickLook(_ file: FileItem) async {
+        guard let mid = file.mountId ?? activeMount?.id else { return }
+        isDownloadingPreview = true
+        previewActionTitle = "正在加载预览"
+        previewFileName = file.name
+        previewReceivedBytes = 0
+        previewTotalBytes = file.size
+        defer {
+            isDownloadingPreview = false
+            previewTask = nil
+        }
+
+        do {
+            // Fast path: text/code files <= 2 MiB use HarborDesk /api/files/content (auto GBK/UTF-8 decoding)
+            if Self.textPreviewExtensions.contains(file.fileExtension) && file.size <= 2 * 1024 * 1024 {
+                let res = try await appState.api.fetchTextContent(mountId: mid, relPath: file.relPath)
+                try Task.checkCancellation()
+                textPreviewItem = TextPreviewItem(
+                    title: file.name,
+                    content: res.content,
+                    encodingLabel: res.encodingLabel
+                )
+                return
+            }
+
+            let cacheKey = "\(mid)::\(file.relPath)::\(file.size)::\(file.modTime ?? "")"
+            let localURL = try await appState.api.downloadFileForPreview(
+                mountId: mid,
+                relPath: file.relPath,
+                fileName: file.name,
+                sizeHint: file.size,
+                cacheKey: cacheKey
+            ) { done, total in
+                Task { @MainActor in
+                    previewReceivedBytes = done
+                    if total > 0 { previewTotalBytes = total }
+                }
+            }
+            try Task.checkCancellation()
+            quickLookURL = localURL
+        } catch is CancellationError {
+            // User cancelled preview cleanly
+        } catch {
+            appState.showToast("加载预览失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func toggleStar(_ file: FileItem) async {
+        guard let mid = file.mountId ?? activeMount?.id else { return }
+        do {
+            try await appState.api.toggleFavorite(mountId: mid, path: file.relPath)
+            appState.showToast(file.starred ? "已取消星标" : "已添加星标")
+            await reloadCurrentView()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func createNewFolder() async {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let mid = activeMount?.id else { return }
+        do {
+            try await appState.api.createFolder(mountId: mid, folder: currentFolder, name: name)
+            appState.showToast("已创建文件夹「\(name)」")
+            await reloadCurrentView()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func commitRename() async {
+        guard let item = actionTarget, let mid = item.mountId ?? activeMount?.id else { return }
+        let name = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        defer { actionTarget = nil }
+        do {
+            try await appState.api.renameFile(mountId: mid, path: item.relPath, newName: name)
+            appState.showToast("已重命名为「\(name)」")
+            await reloadCurrentView()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func deleteItem(_ item: FileItem) async {
+        guard let mid = item.mountId ?? activeMount?.id else { return }
+        let permanent = activeMount?.kind == "smb" || activeMount?.kind == "115"
+        do {
+            try await appState.api.deleteFile(mountId: mid, path: item.relPath, permanent: permanent)
+            appState.showToast(permanent ? "已删除「\(item.name)」" : "已将「\(item.name)」移至回收站")
+            await reloadCurrentView()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func createShareLink() async {
+        guard let item = actionTarget, let mid = item.mountId ?? activeMount?.id else { return }
+        do {
+            let link = try await appState.api.createShare(
+                mountId: mid,
+                path: item.relPath,
+                password: sharePassword.trimmingCharacters(in: .whitespaces),
+                expireHours: shareExpireHours
+            )
+            createdShareURL = link
+            UIPasteboard.general.string = link
+            appState.showToast("已生成外链并复制到剪贴板")
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func uploadPhotoItems(_ items: [PhotosPickerItem]) async {
+        guard let mid = activeMount?.id else { return }
+        uploadProgress = 0
+        for (idx, item) in items.enumerated() {
+            uploadStatusText = "正在准备相册文件 (\(idx + 1)/\(items.count))…"
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let stamp = Int(Date().timeIntervalSince1970)
+                let filename = "IMG_\(stamp)_\(idx + 1).\(ext)"
+                uploadStatusText = "正在上传 \(filename) (\(idx + 1)/\(items.count))"
+                try await appState.api.uploadData(mountId: mid, folder: currentFolder, fileName: filename, data: data) { p in
+                    Task { @MainActor in
+                        uploadProgress = (Double(idx) + p) / Double(items.count)
+                    }
+                }
+            } catch {
+                appState.showToast("上传失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+        uploadStatusText = nil
+        appState.showToast("相册上传完成")
+        await reloadCurrentView()
+    }
+
+    private func uploadFileURLs(_ urls: [URL]) async {
+        guard let mid = activeMount?.id else { return }
+        uploadProgress = 0
+        for (idx, url) in urls.enumerated() {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let name = url.lastPathComponent
+                uploadStatusText = "正在上传 \(name) (\(idx + 1)/\(urls.count))"
+                try await appState.api.uploadData(mountId: mid, folder: currentFolder, fileName: name, data: data) { p in
+                    Task { @MainActor in
+                        uploadProgress = (Double(idx) + p) / Double(urls.count)
+                    }
+                }
+            } catch {
+                appState.showToast("上传失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+        uploadStatusText = nil
+        appState.showToast("文件上传完成")
+        await reloadCurrentView()
+    }
+}
