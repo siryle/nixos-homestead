@@ -42,6 +42,11 @@ interface ParsedDeck {
   size: { width: number; height: number };
 }
 
+// pptxtojson emits all layout coordinates, insets, borders, shadows, and inline HTML text sizes in CSS pt (1/72 in).
+const PT_TO_PX = 96 / 72;
+
+const pt = (value: number): string => `${value}pt`;
+
 function isSafeCssColor(color?: string | null): boolean {
   if (!color) return false;
   const trimmed = color.trim();
@@ -253,7 +258,7 @@ function renderBorderCss(
   color?: string,
 ): string | undefined {
   if (!width || !color || color === 'none' || !isSafeCssColor(color)) return undefined;
-  return `${width}px ${type || 'solid'} ${color.trim()}`;
+  return `${width}pt ${type || 'solid'} ${color.trim()}`;
 }
 
 function renderTextNode(
@@ -275,7 +280,7 @@ function renderTextNode(
       }`}
       style={{
         justifyContent: vAlignToJustify(el.vAlign),
-        padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
+        padding: `${padT}pt ${padR}pt ${padB}pt ${padL}pt`,
         lineHeight: 1.2,
       }}
       dangerouslySetInnerHTML={{ __html: cleanHtml }}
@@ -285,14 +290,14 @@ function renderTextNode(
   const isSvgShape = el.type === 'shape' && Boolean(el.path);
   const baseStyle: React.CSSProperties = {
     position: 'absolute',
-    left: el.left,
-    top: el.top,
-    width: el.width,
-    height: el.height,
+    left: pt(el.left),
+    top: pt(el.top),
+    width: pt(el.width),
+    height: pt(el.height),
     transform: elementTransform(el.rotate, el.isFlipH, el.isFlipV),
     boxShadow:
       el.shadow && isSafeCssColor(el.shadow.color)
-        ? `${el.shadow.h}px ${el.shadow.v}px ${el.shadow.blur}px ${el.shadow.color.trim()}`
+        ? `${el.shadow.h}pt ${el.shadow.v}pt ${el.shadow.blur}pt ${el.shadow.color.trim()}`
         : undefined,
   };
 
@@ -321,16 +326,16 @@ function renderTextNode(
       return (
         <div key={key} style={{ ...baseStyle, overflow: 'visible', pointerEvents: 'none' }}>
           <svg
-            width={lineW}
-            height={lineH}
-            viewBox={`${vb.x - pad} ${vb.y - pad} ${lineW} ${lineH}`}
             style={{
               position: 'absolute',
-              left: -pad,
-              top: -pad,
+              left: pt(-pad),
+              top: pt(-pad),
+              width: pt(lineW),
+              height: pt(lineH),
               overflow: 'visible',
               pointerEvents: 'none',
             }}
+            viewBox={`${vb.x - pad} ${vb.y - pad} ${lineW} ${lineH}`}
           >
             <path
               d={s.path}
@@ -359,7 +364,7 @@ function renderTextNode(
             d={s.path}
             fill={fillColor}
             stroke={strokeColor}
-            strokeWidth={strokeW}
+            strokeWidth={strokeW * PT_TO_PX}
             vectorEffect="non-scaling-stroke"
             strokeDasharray={s.borderStrokeDasharray || undefined}
           />
@@ -407,10 +412,10 @@ function renderImageNode(el: PptxImage, key: string) {
       key={key}
       style={{
         position: 'absolute',
-        left: el.left,
-        top: el.top,
-        width: el.width,
-        height: el.height,
+        left: pt(el.left),
+        top: pt(el.top),
+        width: pt(el.width),
+        height: pt(el.height),
         opacity: typeof el.opacity === 'number' ? el.opacity : 1,
         transform: elementTransform(el.rotate, el.isFlipH, el.isFlipV),
         border: renderBorderCss(el.borderWidth, el.borderType, el.borderColor),
@@ -433,17 +438,17 @@ function renderTableNode(el: Table, key: string) {
       key={key}
       style={{
         position: 'absolute',
-        left: el.left,
-        top: el.top,
-        width: el.width,
-        height: el.height,
+        left: pt(el.left),
+        top: pt(el.top),
+        width: pt(el.width),
+        height: pt(el.height),
         overflow: 'hidden',
       }}
     >
       <table className="w-full h-full border-collapse table-fixed">
         <colgroup>
           {el.colWidths.map((w, ci) => (
-            <col key={ci} style={{ width: `${w}px` }} />
+            <col key={ci} style={{ width: pt(w) }} />
           ))}
         </colgroup>
         <tbody>
@@ -451,7 +456,7 @@ function renderTableNode(el: Table, key: string) {
             <tr
               key={ri}
               style={{
-                height: el.rowHeights[ri] ? `${el.rowHeights[ri]}px` : undefined,
+                height: el.rowHeights[ri] ? pt(el.rowHeights[ri]) : undefined,
               }}
             >
               {row.map((cell, ci) => {
@@ -492,7 +497,7 @@ function renderTableNode(el: Table, key: string) {
                         cell.borders?.right?.borderType,
                         cell.borders?.right?.borderColor,
                       ),
-                      padding: `${cell.margins?.t ?? 4}px ${cell.margins?.r ?? 6}px ${cell.margins?.b ?? 4}px ${cell.margins?.l ?? 6}px`,
+                      padding: `${cell.margins?.t ?? 4}pt ${cell.margins?.r ?? 6}pt ${cell.margins?.b ?? 4}pt ${cell.margins?.l ?? 6}pt`,
                     }}
                   >
                     <div
@@ -520,10 +525,10 @@ function renderChartPlaceholder(el: Chart, key: string) {
       key={key}
       style={{
         position: 'absolute',
-        left: el.left,
-        top: el.top,
-        width: el.width,
-        height: el.height,
+        left: pt(el.left),
+        top: pt(el.top),
+        width: pt(el.width),
+        height: pt(el.height),
       }}
       className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/90 text-slate-600 p-3 text-center"
     >
@@ -559,10 +564,10 @@ function renderBaseElement(el: BaseElement, key: string) {
             alt={m.text || m.latex || 'formula'}
             style={{
               position: 'absolute',
-              left: m.left,
-              top: m.top,
-              width: m.width,
-              height: m.height,
+              left: pt(m.left),
+              top: pt(m.top),
+              width: pt(m.width),
+              height: pt(m.height),
               objectFit: 'contain',
             }}
           />
@@ -573,10 +578,10 @@ function renderBaseElement(el: BaseElement, key: string) {
           key={key}
           style={{
             position: 'absolute',
-            left: m.left,
-            top: m.top,
-            width: m.width,
-            height: m.height,
+            left: pt(m.left),
+            top: pt(m.top),
+            width: pt(m.width),
+            height: pt(m.height),
           }}
           className="flex items-center justify-center font-mono text-xs text-slate-700"
         >
@@ -591,10 +596,10 @@ function renderBaseElement(el: BaseElement, key: string) {
           key={key}
           style={{
             position: 'absolute',
-            left: d.left,
-            top: d.top,
-            width: d.width,
-            height: d.height,
+            left: pt(d.left),
+            top: pt(d.top),
+            width: pt(d.width),
+            height: pt(d.height),
           }}
         >
           {d.elements.map((child, idx) => renderTextNode(child, `${key}-d-${idx}`))}
@@ -608,10 +613,10 @@ function renderBaseElement(el: BaseElement, key: string) {
           key={key}
           style={{
             position: 'absolute',
-            left: el.left,
-            top: el.top,
-            width: el.width,
-            height: el.height,
+            left: pt(el.left),
+            top: pt(el.top),
+            width: pt(el.width),
+            height: pt(el.height),
           }}
           className="grid place-items-center rounded border border-dashed border-slate-300 bg-slate-100/80 text-[11px] text-slate-500"
         >
@@ -631,10 +636,10 @@ function renderElement(el: PptxElement, key: string) {
         key={key}
         style={{
           position: 'absolute',
-          left: g.left,
-          top: g.top,
-          width: g.width,
-          height: g.height,
+          left: pt(g.left),
+          top: pt(g.top),
+          width: pt(g.width),
+          height: pt(g.height),
           transform: elementTransform(g.rotate, g.isFlipH, g.isFlipV),
         }}
       >
@@ -668,15 +673,15 @@ const SlideCanvas = memo(function SlideCanvas({
   return (
     <div
       style={{
-        width: `${width * scale}px`,
-        height: `${height * scale}px`,
+        width: `${width * PT_TO_PX * scale}px`,
+        height: `${height * PT_TO_PX * scale}px`,
       }}
       className="relative shrink-0 bg-white text-slate-900 shadow-lg rounded-md overflow-hidden"
     >
       <div
         style={{
-          width: `${width}px`,
-          height: `${height}px`,
+          width: pt(width),
+          height: pt(height),
           transform: `scale(${scale})`,
           transformOrigin: 'top left',
           position: 'relative',
@@ -730,8 +735,8 @@ function LazySlideThumb({
     <div
       ref={holderRef}
       style={{
-        width: `${width * scale}px`,
-        height: `${height * scale}px`,
+        width: `${width * PT_TO_PX * scale}px`,
+        height: `${height * PT_TO_PX * scale}px`,
       }}
       className="w-full overflow-hidden rounded border border-[var(--border)] bg-white pointer-events-none"
     >
@@ -839,7 +844,11 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
     if (!deck) return 1;
     const availW = Math.max(200, stageSize.width - 40);
     const availH = Math.max(150, stageSize.height - 40);
-    return Math.min(availW / deck.size.width, availH / deck.size.height, 2);
+    return Math.min(
+      availW / (deck.size.width * PT_TO_PX),
+      availH / (deck.size.height * PT_TO_PX),
+      2,
+    );
   }, [deck, stageSize]);
 
   const effectiveScale = manualZoom ?? fitScale;
@@ -870,7 +879,7 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
   }
 
   const total = deck.slides.length;
-  const thumbScale = 148 / deck.size.width;
+  const thumbScale = 148 / (deck.size.width * PT_TO_PX);
 
   return (
     <div

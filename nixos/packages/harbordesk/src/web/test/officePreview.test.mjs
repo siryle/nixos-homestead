@@ -434,6 +434,9 @@ test('fileMeta labels, QuickLookModal, and PublicShareView wiring cover docx, xl
   assert.match(pptxView, /overflow-visible/);
   assert.match(pptxView, /vectorEffect="non-scaling-stroke"/);
   assert.match(pptxView, /hd-pptx-text p \{ margin: 0; \}/);
+  assert.match(pptxView, /const PT_TO_PX = 96 \/ 72;/);
+  assert.match(pptxView, /width: pt\(width\)/);
+  assert.match(pptxView, /strokeWidth=\{strokeW \* PT_TO_PX\}/);
 
   const publicShare = readFileSync(resolve(webRoot, 'src/components/PublicShareView.tsx'), 'utf8');
   assert.match(publicShare, /DocxPreview/);

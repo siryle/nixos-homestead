@@ -1,6 +1,6 @@
 {
-  "version": "1.5.4",
-  "hash": "020fa93ae126ea6e9bb2cda1bc1d59a4fce821c4596c7e44f2421cbb8645695b",
+  "version": "1.5.5",
+  "hash": "6190748848fe844a0cc042adb8fc5b6c0ca02c546d63013bb8049bb90b3f451f",
   "files": {
     "Makefile": "7348811aa6ba7e8061380a9ae35bbc5241ab8e8d6ef4ed0433833b0dfe76239d",
     "cmd/harbordesk-syshelper/main.go": "dc15a966ddfc88a140abb5dc74cdcba8f803018ba08dfb64be56f5b5f0a8762c",
@@ -201,7 +201,7 @@
     "web/src/components/NetworkView.tsx": "3da872aa930ba166057c09b3029f8dca5c30c15f79d04ebe6e0a2ce4ace1ce25",
     "web/src/components/NotificationsPanel.tsx": "b11180ca1f260abf7fc012a78e5fcdad365474d04408d87a78e8897d01cd0b47",
     "web/src/components/PowerMenuButton.tsx": "0d9d2df05c0618ab0a2a820843d8d66d1b2a743d15e66ccc295d12c778d10ba5",
-    "web/src/components/PptxPreview.tsx": "0702b93f4910df98c0490e78678828c589951971506db2a563d38ef5c667c654",
+    "web/src/components/PptxPreview.tsx": "f7042967c3577910092527eaad23633f72eca2e215f01959ee52c9e16e57f398",
     "web/src/components/PublicShareView.tsx": "3559624ddd6b9bd0a4862e12ef64bea859dad3e84701a8dd0778db870c64fa90",
     "web/src/components/QuickLookModal.tsx": "c373c4926409e01c67adfe52fa1749f2fd094376d15c4bf9d84b726ad05d011e",
     "web/src/components/ResourcesPanels.tsx": "03dbbc9a405498085367eb241d39584a3681686b62eb7a80609735b596d52a46",
