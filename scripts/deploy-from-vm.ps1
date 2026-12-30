@@ -310,6 +310,12 @@ if ($VmKey -and -not (Test-Path -LiteralPath $VmKey)) {
 if ($ProdKey -and -not (Test-Path -LiteralPath $ProdKey)) {
     Write-WarnMsg "Production SSH key file not found: $ProdKey (proceeding without -i)"
 }
+if ((-not $VmKnownHosts) -or (-not (Test-Path -LiteralPath $VmKnownHosts))) {
+    Write-WarnMsg "VmKnownHosts is unset or missing; SSH to $VmTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -VmKnownHosts for strict host-key verification."
+}
+if ((-not $SkipProd) -and ((-not $ProdKnownHosts) -or (-not (Test-Path -LiteralPath $ProdKnownHosts)))) {
+    Write-WarnMsg "ProdKnownHosts is unset or missing; SSH to $ProdTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -ProdKnownHosts for strict host-key verification."
+}
 $VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
 $VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
 $ProdSshArgs = Get-SshCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 10
@@ -353,6 +359,8 @@ if ($DryRun) {
         Write-Info "ExportIsoDirs: $($ExportIsoDirs -join ', ')"
     }
     Write-Info "SkipProd:      $($SkipProd.IsPresent)"
+    Write-Info "AutoRollback:  $($AutoRollback.IsPresent)"
+    Write-Info "SkipLegacyDb:  $($SkipLegacyDbCheck.IsPresent)"
     if (-not $SkipProd) {
         Write-Info "ProdTarget:    $ProdTarget ($ProdRepoPath)"
         Write-Info "SudoAuth:      $(if ($SudoPasswordFile) { 'password file (stdin)' } else { 'passwordless/SSH sudo' })"
@@ -391,7 +399,7 @@ try {
     if ($BuilderMode -eq "vmware") {
         $BuilderDirCreated = $true
         $qBuilderWork = ConvertTo-BashSingleQuoted $BuilderWorkDir
-        Invoke-Checked -FilePath "ssh" -Arguments ($VmSshArgs + @($VmTarget, "mkdir -p $qBuilderWork")) -ErrorMessage "Failed to create builder temp dir"
+        Invoke-Checked -FilePath "ssh" -Arguments ($VmSshArgs + @($VmTarget, "mkdir -p $qBuilderWork && chmod 0700 $qBuilderWork")) -ErrorMessage "Failed to create builder temp dir"
         $ArchiveForBuilder = "$BuilderWorkDir/nixos.tar.gz"
         Invoke-Checked -FilePath "scp" -Arguments ($VmScpArgs + @($LocalArchive, "${VmTarget}:$ArchiveForBuilder")) -ErrorMessage "Failed to upload archive to VMware builder"
     }
@@ -511,9 +519,13 @@ fi
                 New-Item -ItemType Directory -Path $dir -Force | Out-Null
             }
             $DestIso = Join-Path $dir $IsoName
+            $DestIsoTmp = "$DestIso.tmp"
             $DestSha = "$DestIso.sha256"
-            Copy-Item -LiteralPath $LocalIso -Destination $DestIso -Force
-            [System.IO.File]::WriteAllText($DestSha, $ShaFileContent, $Utf8NoBom)
+            $DestShaTmp = "$DestSha.tmp"
+            Copy-Item -LiteralPath $LocalIso -Destination $DestIsoTmp -Force
+            Move-Item -LiteralPath $DestIsoTmp -Destination $DestIso -Force
+            [System.IO.File]::WriteAllText($DestShaTmp, $ShaFileContent, $Utf8NoBom)
+            Move-Item -LiteralPath $DestShaTmp -Destination $DestSha -Force
             Write-Info "Exported ISO to $DestIso (+ .sha256)"
         }
     }
@@ -711,9 +723,11 @@ nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL" || rollback_prod `$?
 
         Write-Step "7. Running HarborDesk healthchecks on production"
         $qCheckBin = ConvertTo-BashSingleQuoted "$ToplevelPath/sw/bin/harbordesk-check-release"
-        $qMissingWarn = ConvertTo-BashSingleQuoted "WARNING: harbordesk-check-release not found at $ToplevelPath/sw/bin/harbordesk-check-release; release healthcheck was NOT executed!"
+        $qHdUnit = ConvertTo-BashSingleQuoted "$ToplevelPath/etc/systemd/system/harbordesk.service"
+        $qMissingErr = ConvertTo-BashSingleQuoted "ERROR: harbordesk-check-release not found or not executable at $ToplevelPath/sw/bin/harbordesk-check-release while harbordesk.service is present; failing healthcheck!"
+        $qSkipInfo = ConvertTo-BashSingleQuoted "INFO: harbordesk.service not present in $ToplevelPath; skipping HarborDesk healthcheck."
         try {
-            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x $qCheckBin ]; then $qCheckBin; else echo $qMissingWarn >&2; fi")) -ErrorMessage "Production healthchecks failed"
+            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x $qCheckBin ]; then $qCheckBin; elif [ -e $qHdUnit ]; then echo $qMissingErr >&2; exit 1; else echo $qSkipInfo; fi")) -ErrorMessage "Production healthchecks failed"
         }
         catch {
             if ($AutoRollback -and $PrevSystem -match '^/nix/store/[A-Za-z0-9._+-]+$') {

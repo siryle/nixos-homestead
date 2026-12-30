@@ -24,12 +24,28 @@ fi
 # Avoid computing a hash from unstaged HarborDesk functional edits that aren't in this commit.
 unstaged="$(git diff --name-only -- "${hd_rel}/" || true)"
 if [ -n "${unstaged}" ]; then
-  echo "[pre-commit] WARNING: unstaged changes exist under ${hd_rel}/; HarborDesk version bump check was SKIPPED!" >&2
-  echo "[pre-commit]          Unstaged files (first 5):" >&2
-  printf '%s\n' "${unstaged}" | head -n 5 | sed 's/^/[pre-commit]            - /' >&2
-  echo "[pre-commit]          Stage/stash them or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
-  echo "[pre-commit]          (Skipping this check may cause CI version-consistency failure.)" >&2
-  exit 0
+  unstaged_functional="$(
+    HD_BUMP_SCRIPT="${bump_script}" HD_REL_PREFIX="${hd_rel}/" node --input-type=module -e '
+      import fs from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { HD_BUMP_SCRIPT, HD_REL_PREFIX } = process.env;
+      const { isFunctionalFile } = await import(pathToFileURL(HD_BUMP_SCRIPT).href);
+      const input = fs.readFileSync(0, "utf8");
+      for (const raw of input.split(/\r?\n/)) {
+        if (!raw) continue;
+        const rel = raw.startsWith(HD_REL_PREFIX) ? raw.slice(HD_REL_PREFIX.length) : raw;
+        if (isFunctionalFile(rel)) console.log(raw);
+      }
+    ' <<< "${unstaged}"
+  )"
+  if [ -n "${unstaged_functional}" ]; then
+    echo "[pre-commit] WARNING: unstaged functional changes exist under ${hd_rel}/; HarborDesk version bump check was SKIPPED!" >&2
+    echo "[pre-commit]          Unstaged functional files (first 5):" >&2
+    printf '%s\n' "${unstaged_functional}" | head -n 5 | sed 's/^/[pre-commit]            - /' >&2
+    echo "[pre-commit]          Stage/stash them or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
+    echo "[pre-commit]          (Skipping this check may cause CI version-consistency failure.)" >&2
+    exit 0
+  fi
 fi
 
 if node "${bump_script}" --check >/dev/null 2>&1; then

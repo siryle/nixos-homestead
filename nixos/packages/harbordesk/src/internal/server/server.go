@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.4.9"
+const Version = "1.5.0"
 
 type Config struct {
 	Host             string
@@ -163,6 +163,11 @@ type Server struct {
 	metricsBufMu           sync.Mutex
 	metricsBuf             []MetricsHistoryPoint
 	metricsLastTrim        int64
+	collectorHealthMu      sync.Mutex
+	metricsLastOKAt        time.Time
+	metricsFailCount       int
+	disksLastOKAt          time.Time
+	disksFailCount         int
 }
 
 func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
@@ -435,7 +440,7 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(7)
+		s.backgroundWG.Add(8)
 		go func() { defer s.backgroundWG.Done(); s.watchMedia(ctx) }()
 		go func() {
 			defer s.backgroundWG.Done()
@@ -452,6 +457,10 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		go func() {
 			defer s.backgroundWG.Done()
 			s.runMetricsRecorder(ctx)
+		}()
+		go func() {
+			defer s.backgroundWG.Done()
+			s.runDiskRecorder(ctx)
 		}()
 		go func() {
 			defer s.backgroundWG.Done()
@@ -624,7 +633,8 @@ func withSameOriginProtection(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/dav") || strings.HasPrefix(r.URL.Path, "/api/public/") {
+		cleanPath := path.Clean("/" + r.URL.Path)
+		if cleanPath == "/dav" || strings.HasPrefix(cleanPath, "/dav/") || strings.HasPrefix(cleanPath, "/api/public/") {
 			next.ServeHTTP(w, r)
 			return
 		}

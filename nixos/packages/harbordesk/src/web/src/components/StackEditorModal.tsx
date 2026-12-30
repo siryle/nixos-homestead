@@ -509,7 +509,7 @@ export function StackEditorModal({
                       )
                       .finally(() => setBusy(false));
                   }}
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" /> 重新部署
                 </button>
@@ -544,7 +544,7 @@ export function StackEditorModal({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleSave(true)}
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />{' '}
                   {busy ? '正在保存…' : '保存并部署'}

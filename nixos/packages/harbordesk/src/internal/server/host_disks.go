@@ -475,13 +475,20 @@ func (s *Server) checkSmartOnce(ctx context.Context) {
 	if !ov.SmartctlReady {
 		return
 	}
+	tempThreshold := float64(defaultTempThresholdC)
+	if s.notifications != nil {
+		st := s.notifications.snapshotSettings()
+		if st.TempThresholdC > 0 {
+			tempThreshold = float64(st.TempThresholdC)
+		}
+	}
 	alerts := 0
 	for _, d := range ov.Disks {
 		if d.Health == "FAILED" {
 			alerts++
 			s.recordHostAudit("system", "ERROR", "SMART 健康异常", fmt.Sprintf("disk=%s model=%s health=FAILED", d.Path, d.Model))
 		}
-		if d.TempC != nil && *d.TempC >= 60 {
+		if d.TempC != nil && *d.TempC >= tempThreshold {
 			alerts++
 			s.recordHostAudit("system", "WARN", "磁盘温度偏高", fmt.Sprintf("disk=%s temp=%.0fC", d.Path, *d.TempC))
 		}

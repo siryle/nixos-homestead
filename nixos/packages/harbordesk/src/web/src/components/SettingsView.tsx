@@ -441,7 +441,7 @@ export function SettingsView({
                         <div
                           className={`w-9 h-9 rounded-lg grid place-items-center shrink-0 ${
                             active
-                              ? 'bg-[var(--accent)] text-white'
+                              ? 'bg-[var(--accent-btn)] text-white'
                               : 'bg-[var(--surface-solid)] text-[var(--fg-2)] border border-[var(--border)]'
                           }`}
                         >

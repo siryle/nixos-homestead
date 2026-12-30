@@ -1143,7 +1143,7 @@ export function FilesView({
                     ? setAction({ mode: 'upload', files: [] })
                     : onToast('演示模式不上传真实文件')
                 }
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
               >
                 <Upload className="w-3.5 h-3.5" /> 上传
               </button>
@@ -1740,7 +1740,7 @@ export function FilesView({
                         .catch((e) => onToast(e.message));
                     else onOpenStackEditor(selectedFile.stackRef ?? 'immich');
                   }}
-                  className="w-full h-8 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium cursor-pointer"
+                  className="w-full h-8 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-medium cursor-pointer"
                 >
                   部署 / 编辑应用栈
                 </button>

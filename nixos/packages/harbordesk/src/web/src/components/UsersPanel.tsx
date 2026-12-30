@@ -387,7 +387,7 @@ export function UsersPanel({
             type="button"
             disabled={avatarBusy}
             onClick={() => fileRef.current?.click()}
-            className="h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+            className="h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
           >
             {avatarBusy ? '上传中…' : '上传头像'}
           </button>

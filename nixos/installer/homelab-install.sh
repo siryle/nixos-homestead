@@ -247,23 +247,30 @@ if [[ -n "$RECOVER" ]]; then
   RECOVERY_SHARES="$(profile '.shares|to_entries[]|(.key|@json)+" = "+(.value|@json)+";"')"
   RECOVERY_SHARES_RESTORED=1
   if [[ -z "$NET_MODE" ]]; then
-    NET_MODE="$(profile '.network.mode // ""')"
-    if [[ "$NET_MODE" == "static" ]]; then
-      STATIC_IP="$(profile '.network.address // ""')"
-      NETMASK_INPUT="$(profile '.network.prefixLength // ""')"
-      STATIC_GATEWAY="$(profile '.network.gateway // ""')"
-      DNS_INPUT="$(profile '(.network.dns // []) | join(",")')"
+    if [[ -n "$STATIC_IP" || -n "$NETMASK_INPUT" || -n "$STATIC_GATEWAY" || -n "$DNS_INPUT" ]]; then
+      NET_MODE="static"
+    else
+      NET_MODE="$(profile '.network.mode // ""')"
     fi
+  fi
+  if [[ "$NET_MODE" == "static" ]]; then
+    [[ -n "$STATIC_IP" ]] || STATIC_IP="$(profile '.network.address // ""')"
+    [[ -n "$NETMASK_INPUT" ]] || NETMASK_INPUT="$(profile '.network.prefixLength // ""')"
+    [[ -n "$STATIC_GATEWAY" ]] || STATIC_GATEWAY="$(profile '.network.gateway // ""')"
+    [[ -n "$DNS_INPUT" ]] || DNS_INPUT="$(profile '(.network.dns // []) | join(",")')"
   fi
   RECOVERY_EXT_SUMMARY="$(jq -r '
     def b(v): if v == null then "unknown" elif v then "enabled" else "disabled" end;
+    def s(v): if v == null or v == "" then "none" else (v | tostring) end;
     [
       "flakeAttr=" + ((.harbordesk.flakeAttr // "homeserver") | tostring),
+      "dataDir=" + s(.harbordesk.dataDir),
       "cookieSecure=" + b(.harbordesk.cookieSecure),
+      "ssd=" + (if .ssd == null or ((.ssd.uuid // "") == "" and (.ssd.mountPoint // "") == "") then "none" else ((.ssd.mountPoint // "unset") + "(" + (.ssd.fsType // "unknown") + ",uuid=" + (if (.ssd.uuid // "") == "" then "unset" else .ssd.uuid end) + ")") end),
       "lecooEcHwmon=" + b(.hardware.lecooEcHwmon),
       "dataBackup=" + b(.extensions.dataBackup),
       "ups=" + b(.extensions.ups.enable) + (if .extensions.ups.enable == true then "(" + (.extensions.ups.mode // "unknown") + ")" else "" end),
-      "snapraid=" + b(.extensions.snapraid.enable)
+      "snapraid=" + b(.extensions.snapraid.enable) + (if .extensions.snapraid.enable == true then "(scrub=" + b(.extensions.snapraid.scrubEnable) + ")" else "" end)
     ] | join(", ")
   ' "$RECOVERY_SCRATCH/profile")"
   log "Recovery profile: $RECOVERY_HOST, primary disk $PROTECTED_DATA_UUID. The old system SSD and its Docker volumes must be kept separately."

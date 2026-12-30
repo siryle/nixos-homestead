@@ -57,16 +57,26 @@ func (s *Server) sleepingMounts(ctx context.Context) []string {
 	}
 	return paths
 }
+func diskSampleIdentity(d syshelper.DiskDevice) string {
+	if d.Serial != "" {
+		return d.Model + "/" + d.Serial
+	}
+	return d.Model + "/" + d.Serial + "/" + d.Path
+}
+
 func (s *Server) recordDisks(ctx context.Context) {
 	if s.cfg.Demo || !s.hostMgr().helper.SocketExists() {
 		return
 	}
 	var ov syshelper.DiskOverview
 	if s.hostMgr().helper.Call(ctx, "disks.overview", "metrics", nil, &ov) != nil {
+		s.recordDisksFail()
 		return
 	}
-	now := time.Now().Unix()
+	now := time.Now()
+	nowUnix := now.Unix()
 	db := s.fsDB.SQL
+	writeOK := true
 	for _, d := range ov.Disks {
 		if d.Smart == nil {
 			continue
@@ -78,9 +88,18 @@ func (s *Server) recordDisks(ctx context.Context) {
 		if e != nil {
 			continue
 		}
-		_, _ = db.ExecContext(ctx, "INSERT OR REPLACE INTO disk_samples VALUES(?,?,?)", now, d.Model+"/"+d.Serial+"/"+d.Path, string(b))
+		if _, err := db.ExecContext(ctx, "INSERT OR REPLACE INTO disk_samples VALUES(?,?,?)", nowUnix, diskSampleIdentity(d), string(b)); err != nil {
+			writeOK = false
+		}
 	}
-	_, _ = db.ExecContext(ctx, "DELETE FROM disk_samples WHERE ts<?", now-metricsHistoryRetentionSec)
+	if _, err := db.ExecContext(ctx, "DELETE FROM disk_samples WHERE ts<?", nowUnix-metricsHistoryRetentionSec); err != nil {
+		writeOK = false
+	}
+	if writeOK {
+		s.recordDisksOK(now)
+	} else {
+		s.recordDisksFail()
+	}
 }
 func (s *Server) diskTrends(r *http.Request) (any, error) {
 	var ov syshelper.DiskOverview
@@ -91,25 +110,42 @@ func (s *Server) diskTrends(r *http.Request) (any, error) {
 		At     int64           `json:"at"`
 		Sample json.RawMessage `json:"sample"`
 	}
-	series := map[string][]point{}
-	for _, d := range ov.Disks {
-		rows, e := s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", d.Model+"/"+d.Serial+"/"+d.Path)
+	queryIdentity := func(identity string) ([]point, error) {
+		rows, e := s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", identity)
 		if e != nil {
 			return nil, e
 		}
+		defer rows.Close()
+		var pts []point
 		for rows.Next() {
 			var p point
 			var b string
 			if e = rows.Scan(&p.At, &b); e != nil {
-				rows.Close()
 				return nil, e
 			}
 			p.Sample = json.RawMessage(b)
-			series[d.Path] = append(series[d.Path], p)
+			pts = append(pts, p)
 		}
-		rows.Close()
-		if rows.Err() != nil {
-			return nil, rows.Err()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return pts, nil
+	}
+	series := map[string][]point{}
+	for _, d := range ov.Disks {
+		id := diskSampleIdentity(d)
+		pts, err := queryIdentity(id)
+		if err != nil {
+			return nil, err
+		}
+		if len(pts) == 0 && d.Serial != "" {
+			legacyID := d.Model + "/" + d.Serial + "/" + d.Path
+			if pts, err = queryIdentity(legacyID); err != nil {
+				return nil, err
+			}
+		}
+		if len(pts) > 0 {
+			series[d.Path] = pts
 		}
 	}
 	return map[string]any{"disks": ov.Disks, "series": series}, nil

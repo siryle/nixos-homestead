@@ -72,6 +72,10 @@ func (s *Server) shareControls(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, map[string]string{"at": t, "ip": ip, "action": a})
 	}
+	if rows.Err() != nil {
+		writeError(w, 500, "读取失败")
+		return
+	}
 	writeJSON(w, 200, out)
 }
 func (s *Server) collectUpload(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +100,17 @@ func (s *Server) collectUpload(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		http.NotFound(w, r)
 		return
+	}
+	const collectReserveBytes uint64 = 256 << 20
+	if ds := fsops.StatDisk(full); ds.Total > 0 {
+		need := collectReserveBytes
+		if r.ContentLength > 0 {
+			need += uint64(r.ContentLength)
+		}
+		if ds.Free < need {
+			writeError(w, http.StatusInsufficientStorage, "存储空间不足")
+			return
+		}
 	}
 	dir, e := os.OpenRoot(full)
 	if e != nil {

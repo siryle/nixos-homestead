@@ -498,7 +498,7 @@ export function TaskDialog({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-xs font-semibold text-white cursor-pointer transition-colors"
+              className="rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] px-4 py-2 text-xs font-semibold text-white cursor-pointer transition-colors"
             >
               {active ? '在后台继续' : '完成'}
             </button>

@@ -12,6 +12,7 @@ import (
 
 	fsauth "harbordesk/internal/fileshelf/auth"
 	fsstore "harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/syshelper"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -251,11 +252,11 @@ shim-eno1: 100000 1 0 0 0 0 0 0 100000 1 0 0 0 0 0 0
 	isWhole := func(name string) bool { return name == "nvme0n1" }
 
 	var ioState ioSampleState
-	rx, tx, dr, dw, iops := ioState.sample(now, net1, disk1, isWhole)
+	rx, tx, dr, dw, iops := ioState.sample(now, net1, disk1, isWhole, nil)
 	if rx != nil || tx != nil || dr != nil || dw != nil || iops != nil {
 		t.Fatalf("expected nil on initial baseline sample, got %v %v %v %v %v", rx, tx, dr, dw, iops)
 	}
-	rx, tx, dr, dw, iops = ioState.sample(now.Add(10*time.Second), net2, disk2, isWhole)
+	rx, tx, dr, dw, iops = ioState.sample(now.Add(10*time.Second), net2, disk2, isWhole, nil)
 	if rx == nil || *rx != 1000 || tx == nil || *tx != 250 {
 		t.Fatalf("unexpected net bps: rx=%v tx=%v", rx, tx)
 	}
@@ -264,7 +265,7 @@ shim-eno1: 100000 1 0 0 0 0 0 0 100000 1 0 0 0 0 0 0
 		t.Fatalf("unexpected disk bps/iops: r=%v w=%v iops=%v", dr, dw, iops)
 	}
 	// Counter reset (curr < prev) yields nil instead of negative/wrapped spike.
-	rx, tx, dr, dw, iops = ioState.sample(now.Add(20*time.Second), net1, disk1, isWhole)
+	rx, tx, dr, dw, iops = ioState.sample(now.Add(20*time.Second), net1, disk1, isWhole, nil)
 	if rx != nil || tx != nil || dr != nil || dw != nil || iops != nil {
 		t.Fatalf("expected nil on counter reset, got %v %v %v %v %v", rx, tx, dr, dw, iops)
 	}
@@ -373,5 +374,137 @@ func TestMetricsHistoryHTTPEndpoint(t *testing.T) {
 	}
 	if resClamp.Hours != 24 || len(resClamp.Points) != 2 {
 		t.Fatalf("unexpected clamped response: %+v", resClamp)
+	}
+}
+
+func TestIsVirtualNetNameAndPerDeviceHotplug(t *testing.T) {
+	for _, virt := range []string{
+		"", "lo", "veth123", "docker0", "br-abc", "shim-eno1", "cni0", "flannel.1",
+		"virbr0", "bond0", "tun0", "tap0", "wg0", "tailscale0", "zt1234", "vxlan0",
+		"podman0", "kube-ipvs0", "cali123", "dummy0", "sit0", "ip6tnl0", "eno1.100",
+	} {
+		if !isVirtualNetName(virt) {
+			t.Errorf("expected %q to be classified as virtual", virt)
+		}
+	}
+	for _, phys := range []string{"eno1", "eth0", "enp3s0", "wlan0", "wlp2s0"} {
+		if isVirtualNetName(phys) {
+			t.Errorf("expected %q to be classified as physical", phys)
+		}
+	}
+
+	now := time.Unix(1735300000, 0)
+	net1 := `Inter-|   Receive | Transmit
+ face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed
+  eno1: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0
+  eno2: 5000 1 0 0 0 0 0 0 5000 1 0 0 0 0 0 0
+ bond0: 99999 1 0 0 0 0 0 0 99999 1 0 0 0 0 0 0
+`
+	// eno2 removed, eno1 progressed, slave1 filtered out by isPhysicalNet callback.
+	net2 := `Inter-|   Receive | Transmit
+ face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed
+  eno1: 11000 1 0 0 0 0 0 0 7000 1 0 0 0 0 0 0
+ slave1: 88888 1 0 0 0 0 0 0 88888 1 0 0 0 0 0 0
+`
+	disk1 := ` 259 0 nvme0n1 100 0 2000 10 50 0 1000 5 0 10 15
+   8 0 sda 500 0 10000 10 500 0 10000 5 0 10 15
+`
+	// sda unplugged, sdb hotplugged, nvme0n1 progressed.
+	disk2 := ` 259 0 nvme0n1 140 0 4000 10 70 0 2000 5 0 10 15
+   8 16 sdb 900 0 99999 10 900 0 99999 5 0 10 15
+`
+	isPhysNet := func(name string) bool { return name != "slave1" }
+	isWhole := func(name string) bool { return name == "nvme0n1" || name == "sda" || name == "sdb" }
+
+	var st ioSampleState
+	st.sample(now, net1, disk1, isWhole, isPhysNet)
+	rx, tx, dr, dw, iops := st.sample(now.Add(10*time.Second), net2, disk2, isWhole, isPhysNet)
+	if rx == nil || *rx != 1000 || tx == nil || *tx != 500 {
+		t.Fatalf("expected only eno1 delta after eno2 removal, got rx=%v tx=%v", rx, tx)
+	}
+	// nvme0n1 only: read=(4000-2000)*512/10=102400, write=(2000-1000)*512/10=51200, iops=(40+20)/10=6
+	if dr == nil || *dr != 102400 || dw == nil || *dw != 51200 || iops == nil || *iops != 6 {
+		t.Fatalf("expected only nvme0n1 delta after sda removal & sdb hotplug, got r=%v w=%v iops=%v", dr, dw, iops)
+	}
+
+	// Single-device counter reset skips only reset device while surviving device keeps reporting.
+	disk3 := ` 259 0 nvme0n1 160 0 6000 10 80 0 3000 5 0 10 15
+   8 16 sdb 10 0 100 10 10 0 100 5 0 10 15
+`
+	_, _, dr, dw, iops = st.sample(now.Add(20*time.Second), net2, disk3, isWhole, isPhysNet)
+	if dr == nil || *dr != 102400 || dw == nil || *dw != 51200 || iops == nil || *iops != 3 {
+		t.Fatalf("expected nvme0n1 delta when sdb counter resets, got r=%v w=%v iops=%v", dr, dw, iops)
+	}
+}
+
+func TestMetricsHistoryLongRangeAggregation(t *testing.T) {
+	db, err := fsstore.Open(filepath.Join(t.TempDir(), "agg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := initMetricsHistorySchema(db.SQL); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	bucketStart := int64(1735300000/900) * 900
+	now := time.Unix(bucketStart+600, 0)
+	// Two points in same 15m (900s) bucket; second has NULL CPUTempC/NetRxBps so AVG must ignore NULL.
+	if err := recordMetricsBatch(ctx, db.SQL, []MetricsHistoryPoint{
+		{At: bucketStart + 60, CPUPct: 10, MemPct: 40, Load1: 0.2, CPUTempC: floatPtr(50), NetRxBps: int64Ptr(1000)},
+		{At: bucketStart + 120, CPUPct: 30, MemPct: 60, Load1: 0.6, CPUTempC: nil, NetRxBps: nil},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	pts, err := queryMetricsHistory(ctx, db.SQL, 168, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pts) != 1 {
+		t.Fatalf("expected 1 aggregated bucket, got %d: %+v", len(pts), pts)
+	}
+	p := pts[0]
+	if p.At != bucketStart+120 {
+		t.Fatalf("expected MAX(ts)=%d, got %d", bucketStart+120, p.At)
+	}
+	if p.CPUPct != 20 || p.MemPct != 50 || p.Load1 != 0.4 {
+		t.Fatalf("unexpected avg cpu/mem/load: %+v", p)
+	}
+	if p.CPUTempC == nil || *p.CPUTempC != 50 {
+		t.Fatalf("expected AVG to ignore NULL cpuTempC (want 50), got %v", p.CPUTempC)
+	}
+	if p.NetRxBps == nil || *p.NetRxBps != 1000 {
+		t.Fatalf("expected AVG to ignore NULL netRxBps (want 1000), got %v", p.NetRxBps)
+	}
+	if p.DiskReadBps != nil || p.Fan1RPM != nil {
+		t.Fatalf("expected all-NULL columns to remain nil, got %+v", p)
+	}
+}
+
+func TestCollectorHealthAndDiskSampleIdentity(t *testing.T) {
+	srv := &Server{}
+	now := time.Unix(1735300000, 0).UTC()
+	srv.recordMetricsFail()
+	srv.recordMetricsFail()
+	snap := srv.collectorHealthSnapshot()
+	if snap.Metrics.FailCount != 2 || snap.Metrics.LastOKAt != "" {
+		t.Fatalf("unexpected metrics fail snapshot: %+v", snap.Metrics)
+	}
+	srv.recordMetricsOK(now)
+	srv.recordDisksOK(now)
+	snap = srv.collectorHealthSnapshot()
+	if snap.Metrics.FailCount != 0 || snap.Metrics.LastOKAt != now.Format(time.RFC3339) || snap.Disks.LastOKAt != now.Format(time.RFC3339) {
+		t.Fatalf("unexpected ok snapshot: %+v", snap)
+	}
+
+	dWithSerial := syshelper.DiskDevice{Model: "WD40", Serial: "SN123", Path: "/dev/sdb"}
+	if got := diskSampleIdentity(dWithSerial); got != "WD40/SN123" {
+		t.Fatalf("expected serial-based identity, got %q", got)
+	}
+	dNoSerial := syshelper.DiskDevice{Model: "USB", Serial: "", Path: "/dev/sdc"}
+	if got := diskSampleIdentity(dNoSerial); got != "USB///dev/sdc" {
+		t.Fatalf("expected fallback identity with path, got %q", got)
 	}
 }

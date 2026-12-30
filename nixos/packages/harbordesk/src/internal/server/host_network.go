@@ -498,9 +498,17 @@ func (hm *hostRuntime) sampleTraffic(ifaces []syshelper.NetInterface) []syshelpe
 		if elapsed >= 0.5 {
 			var primary string
 			for _, iface := range ifaces {
-				if iface.State == "UP" && iface.Kind == "ethernet" {
+				if iface.State == "UP" && iface.DefaultRoute && iface.Kind != "loopback" && iface.Kind != "bridge" && iface.Kind != "virtual" {
 					primary = iface.Name
 					break
+				}
+			}
+			if primary == "" {
+				for _, iface := range ifaces {
+					if iface.State == "UP" && (iface.Kind == "ethernet" || iface.Kind == "wireless") {
+						primary = iface.Name
+						break
+					}
 				}
 			}
 			if primary != "" {
@@ -509,13 +517,12 @@ func (hm *hostRuntime) sampleTraffic(ifaces []syshelper.NetInterface) []syshelpe
 						continue
 					}
 					if prev, ok := hm.lastCounters[primary]; ok {
-						var rxDiff, txDiff float64
-						if iface.Counters.RxBytes >= prev.RxBytes {
-							rxDiff = float64(iface.Counters.RxBytes - prev.RxBytes)
+						if iface.Counters.RxBytes < prev.RxBytes || iface.Counters.TxBytes < prev.TxBytes {
+							// Counter reset or wrap; skip point instead of recording 0.
+							break
 						}
-						if iface.Counters.TxBytes >= prev.TxBytes {
-							txDiff = float64(iface.Counters.TxBytes - prev.TxBytes)
-						}
+						rxDiff := float64(iface.Counters.RxBytes - prev.RxBytes)
+						txDiff := float64(iface.Counters.TxBytes - prev.TxBytes)
 						hm.traffic = append(hm.traffic, syshelper.NetTrafficPoint{
 							Timestamp: now.Format("15:04:05"),
 							Interface: primary,

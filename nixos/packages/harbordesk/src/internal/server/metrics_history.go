@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -160,10 +161,14 @@ func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
 func isVirtualNetName(name string) bool {
-	if name == "" || name == "lo" {
+	if name == "" || name == "lo" || strings.Contains(name, ".") {
 		return true
 	}
-	for _, prefix := range []string{"veth", "docker", "br-", "shim-", "cni", "flannel", "virbr"} {
+	for _, prefix := range []string{
+		"veth", "docker", "br-", "shim-", "cni", "flannel", "virbr",
+		"bond", "tun", "tap", "wg", "tailscale", "zt", "vxlan",
+		"podman", "kube", "cali", "dummy", "sit", "ip6tnl",
+	} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
@@ -171,7 +176,19 @@ func isVirtualNetName(name string) bool {
 	return false
 }
 
-func parseProcNetDevTotals(content string) (rx, tx int64, ok bool) {
+type netDevCounter struct {
+	rx int64
+	tx int64
+}
+
+type diskDevCounter struct {
+	read  int64
+	write int64
+	iops  int64
+}
+
+func parseProcNetDevMap(content string, isPhysicalNet func(string) bool) map[string]netDevCounter {
+	out := make(map[string]netDevCounter)
 	for _, line := range strings.Split(content, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 17 || !strings.HasSuffix(f[0], ":") {
@@ -181,19 +198,21 @@ func parseProcNetDevTotals(content string) (rx, tx int64, ok bool) {
 		if isVirtualNetName(name) {
 			continue
 		}
+		if isPhysicalNet != nil && !isPhysicalNet(name) {
+			continue
+		}
 		r, errR := strconv.ParseInt(f[1], 10, 64)
 		t, errT := strconv.ParseInt(f[9], 10, 64)
 		if errR != nil || errT != nil || r < 0 || t < 0 {
 			continue
 		}
-		rx += r
-		tx += t
-		ok = true
+		out[name] = netDevCounter{rx: r, tx: t}
 	}
-	return rx, tx, ok
+	return out
 }
 
-func parseProcDiskstatsTotals(content string, isBlockDevice func(string) bool) (readBytes, writeBytes, iops int64, ok bool) {
+func parseProcDiskstatsMap(content string, isBlockDevice func(string) bool) map[string]diskDevCounter {
+	out := make(map[string]diskDevCounter)
 	for _, line := range strings.Split(content, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 14 || !isPhysicalDiskName(f[2]) {
@@ -206,26 +225,22 @@ func parseProcDiskstatsTotals(content string, isBlockDevice func(string) bool) (
 		readSectors, err2 := strconv.ParseInt(f[5], 10, 64)
 		writes, err3 := strconv.ParseInt(f[7], 10, 64)
 		writeSectors, err4 := strconv.ParseInt(f[9], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || reads < 0 || readSectors < 0 || writes < 0 || writeSectors < 0 {
 			continue
 		}
-		readBytes += readSectors * 512
-		writeBytes += writeSectors * 512
-		iops += reads + writes
-		ok = true
+		out[f[2]] = diskDevCounter{
+			read:  readSectors * 512,
+			write: writeSectors * 512,
+			iops:  reads + writes,
+		}
 	}
-	return readBytes, writeBytes, iops, ok
+	return out
 }
 
 type ioCounterSnapshot struct {
-	at        time.Time
-	hasNet    bool
-	netRx     int64
-	netTx     int64
-	hasDisk   bool
-	diskRead  int64
-	diskWrite int64
-	diskIOPS  int64
+	at   time.Time
+	net  map[string]netDevCounter
+	disk map[string]diskDevCounter
 }
 
 type ioSampleState struct {
@@ -234,29 +249,11 @@ type ioSampleState struct {
 	prev    ioCounterSnapshot
 }
 
-func ratePerSecPtr(curr, prev int64, elapsedSec float64) *int64 {
-	if elapsedSec <= 0 || curr < prev {
-		return nil
-	}
-	v := int64(float64(curr-prev) / elapsedSec)
-	if v < 0 {
-		v = 0
-	}
-	return &v
-}
-
-func (st *ioSampleState) sample(now time.Time, netContent, diskContent string, isBlockDevice func(string) bool) (netRxBps, netTxBps, diskReadBps, diskWriteBps, diskIOPS *int64) {
-	rx, tx, hasNet := parseProcNetDevTotals(netContent)
-	rd, wr, iops, hasDisk := parseProcDiskstatsTotals(diskContent, isBlockDevice)
+func (st *ioSampleState) sample(now time.Time, netContent, diskContent string, isBlockDevice, isPhysicalNet func(string) bool) (netRxBps, netTxBps, diskReadBps, diskWriteBps, diskIOPS *int64) {
 	cur := ioCounterSnapshot{
-		at:        now,
-		hasNet:    hasNet,
-		netRx:     rx,
-		netTx:     tx,
-		hasDisk:   hasDisk,
-		diskRead:  rd,
-		diskWrite: wr,
-		diskIOPS:  iops,
+		at:   now,
+		net:  parseProcNetDevMap(netContent, isPhysicalNet),
+		disk: parseProcDiskstatsMap(diskContent, isBlockDevice),
 	}
 
 	st.mu.Lock()
@@ -272,14 +269,41 @@ func (st *ioSampleState) sample(now time.Time, netContent, diskContent string, i
 	if elapsed <= 0 {
 		return nil, nil, nil, nil, nil
 	}
-	if hasNet && prev.hasNet {
-		netRxBps = ratePerSecPtr(cur.netRx, prev.netRx, elapsed)
-		netTxBps = ratePerSecPtr(cur.netTx, prev.netTx, elapsed)
+
+	var rxDelta, txDelta int64
+	var hasNetDelta bool
+	for name, c := range cur.net {
+		p, ok := prev.net[name]
+		if !ok || c.rx < p.rx || c.tx < p.tx {
+			continue
+		}
+		rxDelta += c.rx - p.rx
+		txDelta += c.tx - p.tx
+		hasNetDelta = true
 	}
-	if hasDisk && prev.hasDisk {
-		diskReadBps = ratePerSecPtr(cur.diskRead, prev.diskRead, elapsed)
-		diskWriteBps = ratePerSecPtr(cur.diskWrite, prev.diskWrite, elapsed)
-		diskIOPS = ratePerSecPtr(cur.diskIOPS, prev.diskIOPS, elapsed)
+	if hasNetDelta {
+		vRx := max(int64(float64(rxDelta)/elapsed), 0)
+		vTx := max(int64(float64(txDelta)/elapsed), 0)
+		netRxBps, netTxBps = &vRx, &vTx
+	}
+
+	var rdDelta, wrDelta, iopsDelta int64
+	var hasDiskDelta bool
+	for name, c := range cur.disk {
+		p, ok := prev.disk[name]
+		if !ok || c.read < p.read || c.write < p.write || c.iops < p.iops {
+			continue
+		}
+		rdDelta += c.read - p.read
+		wrDelta += c.write - p.write
+		iopsDelta += c.iops - p.iops
+		hasDiskDelta = true
+	}
+	if hasDiskDelta {
+		vRd := max(int64(float64(rdDelta)/elapsed), 0)
+		vWr := max(int64(float64(wrDelta)/elapsed), 0)
+		vIops := max(int64(float64(iopsDelta)/elapsed), 0)
+		diskReadBps, diskWriteBps, diskIOPS = &vRd, &vWr, &vIops
 	}
 	return netRxBps, netTxBps, diskReadBps, diskWriteBps, diskIOPS
 }
@@ -462,12 +486,35 @@ func queryMetricsHistory(ctx context.Context, db *sql.DB, hours int, now time.Ti
 	hours = clampMetricsHours(hours)
 	cutoff := now.Unix() - int64(hours)*3600
 	interval := historyInterval(hours)
-	rows, err := db.QueryContext(ctx, `
+	var rows *sql.Rows
+	var err error
+	if interval > 60 {
+		rows, err = db.QueryContext(ctx, `
+SELECT MAX(ts),
+       ROUND(AVG(cpu_pct), 1),
+       ROUND(AVG(mem_pct), 1),
+       ROUND(AVG(load1), 2),
+       ROUND(AVG(cpu_temp_c), 1),
+       ROUND(AVG(disk_temp_c), 1),
+       CAST(ROUND(AVG(fan1_rpm)) AS INTEGER),
+       CAST(ROUND(AVG(fan2_rpm)) AS INTEGER),
+       CAST(ROUND(AVG(net_rx_bps)) AS INTEGER),
+       CAST(ROUND(AVG(net_tx_bps)) AS INTEGER),
+       CAST(ROUND(AVG(disk_read_bps)) AS INTEGER),
+       CAST(ROUND(AVG(disk_write_bps)) AS INTEGER),
+       CAST(ROUND(AVG(disk_iops)) AS INTEGER)
+FROM system_metrics_history
+WHERE ts >= ?
+GROUP BY ts / ?
+ORDER BY MAX(ts) ASC`, cutoff, interval)
+	} else {
+		rows, err = db.QueryContext(ctx, `
 SELECT ts, cpu_pct, mem_pct, load1, cpu_temp_c, disk_temp_c, fan1_rpm, fan2_rpm,
        net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, disk_iops
 FROM system_metrics_history
 WHERE ts IN (SELECT max(ts) FROM system_metrics_history WHERE ts >= ? GROUP BY ts / ?)
 ORDER BY ts ASC`, cutoff, interval)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -559,6 +606,58 @@ func sysBlockExists(name string) bool {
 	return err == nil
 }
 
+func sysPhysicalNetExists(name string) bool {
+	if _, err := os.Stat("/sys/class/net/" + name + "/device"); err != nil {
+		return false
+	}
+	if _, err := os.Stat("/sys/class/net/" + name + "/master"); err == nil {
+		return false
+	}
+	return true
+}
+
+func (s *Server) recordMetricsOK(at time.Time) {
+	s.collectorHealthMu.Lock()
+	s.metricsLastOKAt = at.UTC()
+	s.metricsFailCount = 0
+	s.collectorHealthMu.Unlock()
+}
+
+func (s *Server) recordMetricsFail() {
+	s.collectorHealthMu.Lock()
+	s.metricsFailCount++
+	s.collectorHealthMu.Unlock()
+}
+
+func (s *Server) recordDisksOK(at time.Time) {
+	s.collectorHealthMu.Lock()
+	s.disksLastOKAt = at.UTC()
+	s.disksFailCount = 0
+	s.collectorHealthMu.Unlock()
+}
+
+func (s *Server) recordDisksFail() {
+	s.collectorHealthMu.Lock()
+	s.disksFailCount++
+	s.collectorHealthMu.Unlock()
+}
+
+func (s *Server) collectorHealthSnapshot() *collectorHealthView {
+	s.collectorHealthMu.Lock()
+	defer s.collectorHealthMu.Unlock()
+	out := &collectorHealthView{
+		Metrics: collectorStatusView{FailCount: s.metricsFailCount},
+		Disks:   collectorStatusView{FailCount: s.disksFailCount},
+	}
+	if !s.metricsLastOKAt.IsZero() {
+		out.Metrics.LastOKAt = s.metricsLastOKAt.Format(time.RFC3339)
+	}
+	if !s.disksLastOKAt.IsZero() {
+		out.Disks.LastOKAt = s.disksLastOKAt.Format(time.RFC3339)
+	}
+	return out
+}
+
 func (s *Server) collectMetricsPoint(ctx context.Context, now time.Time) MetricsHistoryPoint {
 	var cpuPct, memPct, load1 float64
 	if raw, err := os.ReadFile("/proc/stat"); err == nil {
@@ -577,7 +676,7 @@ func (s *Server) collectMetricsPoint(ctx context.Context, now time.Time) Metrics
 	if raw, err := os.ReadFile("/proc/diskstats"); err == nil {
 		diskRaw = string(raw)
 	}
-	netRx, netTx, diskR, diskW, diskIops := s.metricsIO.sample(now, netRaw, diskRaw, sysBlockExists)
+	netRx, netTx, diskR, diskW, diskIops := s.metricsIO.sample(now, netRaw, diskRaw, sysBlockExists, sysPhysicalNetExists)
 	cpuTemp, diskTemp, fan1, fan2 := extractMetricsSensors(collectHardware(ctx))
 	return MetricsHistoryPoint{
 		At:           now.Unix(),
@@ -619,8 +718,11 @@ func (s *Server) flushMetricsBuffer(ctx context.Context, forcePrune bool) {
 	s.metricsBufMu.Unlock()
 
 	if err := recordMetricsBatch(ctx, s.fsDB.SQL, batch, prune); err != nil {
+		log.Printf("[metrics] failed to flush %d points (prune=%v): %v", len(batch), prune, err)
+		s.recordMetricsFail()
 		return
 	}
+	s.recordMetricsOK(time.Now())
 	s.metricsBufMu.Lock()
 	// Remove flushed prefix (preserving any newer samples appended concurrently).
 	if len(s.metricsBuf) >= len(batch) {
@@ -632,6 +734,29 @@ func (s *Server) flushMetricsBuffer(ctx context.Context, forcePrune bool) {
 		s.metricsLastTrim = nowSec
 	}
 	s.metricsBufMu.Unlock()
+}
+
+func (s *Server) runDiskRecorder(ctx context.Context) {
+	if s.fsDB == nil || s.fsDB.SQL == nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(metricsHistoryStartDelay):
+	}
+	s.recordDisks(ctx)
+
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.recordDisks(ctx)
+		}
+	}
 }
 
 func (s *Server) runMetricsRecorder(ctx context.Context) {
@@ -648,30 +773,29 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 		return
 	case <-time.After(metricsHistoryStartDelay):
 	}
-	// Seed initial /proc/stat and net/disk counter baselines and take a short sample
-	// so the very first recorded point reflects live usage instead of always being empty/0.
+	// Seed initial /proc/stat CPU baseline and take a short sample so the first recorded
+	// point reflects live CPU usage. Leave I/O baseline unseeded until first collection so
+	// I/O rates are nil on startup and computed only across the first full 60s interval.
 	if raw, err := os.ReadFile("/proc/stat"); err == nil {
 		s.metricsCPU.sampleFromProcStat(string(raw))
 	}
-	var seedNet, seedDisk string
-	if raw, err := os.ReadFile("/proc/net/dev"); err == nil {
-		seedNet = string(raw)
-	}
-	if raw, err := os.ReadFile("/proc/diskstats"); err == nil {
-		seedDisk = string(raw)
-	}
-	s.metricsIO.sample(time.Now(), seedNet, seedDisk, sysBlockExists)
 	select {
 	case <-ctx.Done():
 		return
 	case <-time.After(200 * time.Millisecond):
 	}
 	first := s.collectMetricsPoint(ctx, time.Now())
-	_ = recordMetricsBatch(ctx, s.fsDB.SQL, []MetricsHistoryPoint{first}, true)
-	s.metricsBufMu.Lock()
-	s.metricsLastTrim = time.Now().Unix()
-	s.metricsBufMu.Unlock()
-	s.recordDisks(ctx)
+	first.NetRxBps, first.NetTxBps, first.DiskReadBps, first.DiskWriteBps, first.DiskIOPS = nil, nil, nil, nil, nil
+	if err := recordMetricsBatch(ctx, s.fsDB.SQL, []MetricsHistoryPoint{first}, true); err != nil {
+		log.Printf("[metrics] failed to record initial metrics point: %v", err)
+		s.recordMetricsFail()
+	} else {
+		now := time.Now()
+		s.metricsBufMu.Lock()
+		s.metricsLastTrim = now.Unix()
+		s.metricsBufMu.Unlock()
+		s.recordMetricsOK(now)
+	}
 
 	ticker := time.NewTicker(metricsHistoryIntervalSec * time.Second)
 	defer ticker.Stop()
@@ -684,15 +808,14 @@ func (s *Server) runMetricsRecorder(ctx context.Context) {
 			s.metricsBufMu.Lock()
 			s.metricsBuf = append(s.metricsBuf, pt)
 			if len(s.metricsBuf) > metricsMaxBufferPoints {
-				s.metricsBuf = append([]MetricsHistoryPoint(nil), s.metricsBuf[len(s.metricsBuf)-metricsMaxBufferPoints:]...)
+				dropped := len(s.metricsBuf) - metricsMaxBufferPoints
+				s.metricsBuf = append([]MetricsHistoryPoint(nil), s.metricsBuf[dropped:]...)
+				log.Printf("[metrics] buffer full (%d), dropped %d oldest points", metricsMaxBufferPoints, dropped)
 			}
 			shouldFlush := len(s.metricsBuf) >= metricsFlushBatchSize
 			s.metricsBufMu.Unlock()
 			if shouldFlush {
 				s.flushMetricsBuffer(ctx, false)
-			}
-			if now.Minute()%15 == 0 {
-				s.recordDisks(ctx)
 			}
 		}
 	}

@@ -449,7 +449,7 @@ export function QuickLookModal({
                     (Boolean(item.rawUrl) && item.perm !== 'RW')
                   }
                   onClick={() => setEditing(true)}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Edit3 size={14} /> 在线编辑
                 </button>
@@ -553,7 +553,7 @@ export function QuickLookModal({
                         type="button"
                         disabled={saving}
                         onClick={() => void save()}
-                        className="h-7 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-semibold cursor-pointer transition-colors"
+                        className="h-7 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white font-semibold cursor-pointer transition-colors"
                       >
                         {saving ? '保存中…' : '保存更改'}
                       </button>
@@ -567,7 +567,7 @@ export function QuickLookModal({
                         (Boolean(item.rawUrl) && item.perm !== 'RW')
                       }
                       onClick={() => setEditing(true)}
-                      className="h-7 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-semibold cursor-pointer transition-colors"
+                      className="h-7 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white font-semibold cursor-pointer transition-colors"
                     >
                       在线编辑
                     </button>

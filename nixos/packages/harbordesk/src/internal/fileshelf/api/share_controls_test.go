@@ -120,3 +120,72 @@ func TestSharePolicyAndUploadIsolation(t *testing.T) {
 		t.Fatal("paused share accepted upload")
 	}
 }
+
+func TestShareRangeDownloadQuotaNoDoubleCount(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"bytes=0-1023", false},
+		{"bytes=0-", false},
+		{"bytes=-500", false},
+		{"bytes=1-10", true},
+		{"bytes=1024-2047", true},
+		{"bytes=1024-", true},
+		{"BYTES=512-1023", true},
+		{"items=10-20", false},
+	} {
+		if got := isContinuationRange(tc.raw); got != tc.want {
+			t.Errorf("isContinuationRange(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+
+	s := fileTestServer(t)
+	u, err := s.DB.CreateUser("range-owner", "unused", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	m, err := s.DB.CreateMount("range", "range", root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/video.bin", []byte("0123456789ABCDEF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.DB.CreateShare(&store.Share{
+		UserID: u.ID, MountID: m.ID, Name: "video", Token: "rngtok",
+		AllowDownload: true, MaxDownloads: 1, RelPath: "video.bin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doGet := func(rng string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/public/shares/rngtok/raw?download=1", nil)
+		if rng != "" {
+			r.Header.Set("Range", rng)
+		}
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, r)
+		return w
+	}
+
+	// Initial chunk (start=0) consumes the single allowed download.
+	if w := doGet("bytes=0-3"); w.Code != http.StatusPartialContent {
+		t.Fatalf("initial range status = %d, body = %s", w.Code, w.Body.String())
+	}
+	// Continuation chunk (start>0) must not fail with 429 or double-count.
+	if w := doGet("bytes=4-7"); w.Code != http.StatusPartialContent {
+		t.Fatalf("continuation range status = %d, body = %s", w.Code, w.Body.String())
+	}
+	got, err := s.DB.GetShareByID(sh.ID)
+	if err != nil || got.Downloads != 1 {
+		t.Fatalf("expected Downloads=1 after initial+continuation range, got %+v err=%v", got, err)
+	}
+	// A new initial request (start=0) must now be rejected with 429.
+	if w := doGet("bytes=0-3"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second initial range status = %d, want 429", w.Code)
+	}
+}

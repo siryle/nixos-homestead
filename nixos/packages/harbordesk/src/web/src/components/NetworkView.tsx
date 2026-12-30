@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
+  Copy,
   Lock,
   Network,
   RefreshCw,
@@ -26,6 +27,7 @@ import {
   type HostNetTrafficPoint,
   type HostWifiNetwork,
 } from '../hostApi';
+import { copyText } from '../lib/clipboard';
 import { formatRate } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
@@ -39,8 +41,11 @@ import {DockerNetwork} from './NasPanels';
 type NetTab = 'docker' | 'interfaces' | 'routes';
 
 function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
+  const gradId = `hdNetRxFill_${useId().replace(/:/g, '')}`;
   const [wrapRef, width] = useMeasuredWidth(640);
-  if (points.length < 2) {
+  const targetIface = points.length > 0 ? points[points.length - 1].interface : '';
+  const filtered = targetIface ? points.filter((p) => p.interface === targetIface) : [];
+  if (filtered.length < 2) {
     return (
       <div className="h-[132px] rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/35 grid place-items-center text-xs text-[var(--fg-3)]">
         正在采样实时吞吐（每 3 秒更新）…
@@ -50,17 +55,17 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
   const padT = 2;
   const plotH = 124;
   const h = plotH + padT;
-  const maxVal = Math.max(
-    1024 * 1024,
-    ...points.map((p) => Math.max(p.rxBytesPerSec, p.txBytesPerSec)),
+  const maxVal = filtered.reduce(
+    (acc, p) => Math.max(acc, p.rxBytesPerSec, p.txBytesPerSec),
+    16 * 1024,
   );
-  const xAt = (i: number) => (i / Math.max(1, points.length - 1)) * width;
+  const xAt = (i: number) => (i / Math.max(1, filtered.length - 1)) * width;
   const yAt = (v: number) => padT + (1 - v / maxVal) * plotH;
-  const rxLine = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.rxBytesPerSec).toFixed(1)}`).join(' ');
-  const txLine = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.txBytesPerSec).toFixed(1)}`).join(' ');
+  const rxLine = filtered.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.rxBytesPerSec).toFixed(1)}`).join(' ');
+  const txLine = filtered.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.txBytesPerSec).toFixed(1)}`).join(' ');
   const rxArea = `${rxLine} L${width},${h} L0,${h} Z`;
-  const last = points[points.length - 1];
-  const midIdx = Math.floor((points.length - 1) / 2);
+  const last = filtered[filtered.length - 1];
+  const midIdx = Math.floor((filtered.length - 1) / 2);
 
   return (
     <div className="flex flex-col gap-2">
@@ -92,14 +97,14 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
         <div ref={wrapRef} className="min-w-0 border-l border-b border-[var(--border)] bg-[var(--surface-2)]/18 leading-none overflow-hidden">
           <svg viewBox={`0 0 ${width} ${h}`} style={{ height: h }} className="w-full block select-none" role="img" aria-label="实时吞吐趋势">
             <defs>
-              <linearGradient id="hdNetRxFill" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
                 <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
               </linearGradient>
             </defs>
             <line x1="0" y1={padT} x2={width} y2={padT} stroke="var(--border)" strokeDasharray="3 3" />
             <line x1="0" y1={padT + plotH / 2} x2={width} y2={padT + plotH / 2} stroke="var(--border)" strokeDasharray="3 3" />
-            <path d={rxArea} fill="url(#hdNetRxFill)" />
+            <path d={rxArea} fill={`url(#${gradId})`} />
             <path d={rxLine} fill="none" stroke="var(--accent)" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" />
             <path d={txLine} fill="none" stroke="var(--success)" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
           </svg>
@@ -110,8 +115,8 @@ function TrafficChart({ points }: { points: HostNetTrafficPoint[] }) {
           aria-hidden="true"
           className="flex items-center justify-between text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap"
         >
-          <span>{points[0].timestamp}</span>
-          {points.length > 4 && <span>{points[midIdx].timestamp}</span>}
+          <span>{filtered[0].timestamp}</span>
+          {filtered.length > 4 && <span>{filtered[midIdx].timestamp}</span>}
           <span>{last.timestamp}</span>
         </div>
       </div>
@@ -141,9 +146,12 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
   const [wifiConnecting, setWifiConnecting] = useState(false);
 
   // Diagnostics
+  const [diagKind, setDiagKind] = useState<'ping' | 'dns' | 'tcp'>('ping');
   const [diagTarget, setDiagTarget] = useState('10.10.10.254');
   const [diagPort, setDiagPort] = useState('445');
   const [diagResult, setDiagResult] = useState<HostNetDiagResult | null>(null);
+  const [diagHistory, setDiagHistory] = useState<HostNetDiagResult[]>([]);
+  const [diagError, setDiagError] = useState('');
   const [diagBusy, setDiagBusy] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -190,7 +198,12 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
     void load(true);
   }, [load]);
 
-  useVisibilityPoll(() => void load(false), 3000, tab === 'interfaces' && windowVisible);
+  const rollback = overview?.rollback;
+  useVisibilityPoll(
+    () => void load(false),
+    3000,
+    (tab === 'interfaces' || Boolean(rollback?.pending)) && windowVisible,
+  );
 
   function openEdit(iface: HostNetInterface) {
     setEditIface(iface);
@@ -248,7 +261,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
     try {
       const res = await scanWifiNetworks(ifaceName);
       setWifiList(res.networks ?? []);
-      await load();
+      await load(true);
     } catch (err) {
       setWifiList([]);
       onToast(`扫描 Wi-Fi 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -347,7 +360,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
       });
       setEditIface(null);
       onToast('网络配置已应用，请在 60 秒内点击确认保留');
-      await load();
+      await load(true);
     } catch (err) {
       onToast(`应用网络配置失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -357,6 +370,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
 
   async function handleDiag(kind: 'ping' | 'dns' | 'tcp') {
     setDiagBusy(true);
+    setDiagError('');
     try {
       const res = await runNetworkDiag({
         kind,
@@ -364,14 +378,17 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
         port: kind === 'tcp' ? Number(diagPort) || 445 : undefined,
       });
       setDiagResult(res);
+      setDiagHistory((prev) => [res, ...prev].slice(0, 5));
     } catch (err) {
-      onToast(`诊断失败：${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      setDiagResult(null);
+      setDiagError(msg);
+      onToast(`诊断失败：${msg}`);
     } finally {
       setDiagBusy(false);
     }
   }
 
-  const rollback = overview?.rollback;
   const defaultRouteCount = (overview?.interfaces ?? []).filter((i) => i.defaultRoute).length;
   const canWrite = Boolean(overview?.helperConnected);
 
@@ -397,7 +414,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
         {tab !== 'docker' && (
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void load(true)}
             className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
           >
             <RefreshCw className="w-3.5 h-3.5" /> 刷新状态
@@ -425,7 +442,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                   void rollbackNetworkConfig()
                     .then(() => {
                       onToast('已触发网络配置回滚');
-                      return load();
+                      return load(true);
                     })
                     .catch((err) => onToast(`回滚失败：${err instanceof Error ? err.message : String(err)}`))
                 }
@@ -439,7 +456,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                   void confirmNetworkConfig()
                     .then(() => {
                       onToast('已确认保留当前网络配置');
-                      return load();
+                      return load(true);
                     })
                     .catch((err) => onToast(`确认失败：${err instanceof Error ? err.message : String(err)}`))
                 }
@@ -626,10 +643,12 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
                 </div>
               </div>
             </section>
-
-            <ManagementPortPanel standalone />
           </>
         )}
+
+        <div className={tab === 'interfaces' ? undefined : 'hidden'} aria-hidden={tab !== 'interfaces' || undefined}>
+          <ManagementPortPanel standalone />
+        </div>
 
         {tab === 'routes' && (
           <div className="space-y-5">
@@ -692,48 +711,94 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
             <section aria-label="连通性诊断" className="rounded-[14px] hd-card p-5 flex flex-col gap-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold m-0">连通性诊断</h2>
-                <span className="text-[11px] text-[var(--fg-3)]">支持 Ping、DNS 解析与 TCP 端口探测</span>
+                <span className="text-[11px] text-[var(--fg-3)]">支持 Ping、DNS 解析与 TCP 端口探测（保留最近 5 条）</span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <form
+                aria-label="连通性诊断表单"
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleDiag(diagKind);
+                }}
+              >
+                <select
+                  aria-label="诊断类型"
+                  value={diagKind}
+                  onChange={(e) => setDiagKind(e.target.value as 'ping' | 'dns' | 'tcp')}
+                  className={`${fieldBaseClass} w-28 shrink-0`}
+                >
+                  <option value="ping">Ping</option>
+                  <option value="dns">DNS 解析</option>
+                  <option value="tcp">TCP 探测</option>
+                </select>
                 <input
+                  aria-label="诊断目标地址"
+                  required
                   value={diagTarget}
                   onChange={(e) => setDiagTarget(e.target.value)}
                   placeholder="10.10.10.254 或 223.5.5.5"
                   className={`${fieldBaseClass} flex-1 min-w-[200px] font-mono-num`}
                 />
                 <input
+                  aria-label="TCP 端口"
+                  disabled={diagKind !== 'tcp'}
                   value={diagPort}
                   onChange={(e) => setDiagPort(e.target.value)}
                   placeholder="端口"
-                  className={`${fieldBaseClass} w-24 shrink-0 font-mono-num`}
+                  title={diagKind !== 'tcp' ? '仅 TCP 探测模式可用' : '目标 TCP 端口'}
+                  className={`${fieldBaseClass} w-24 shrink-0 font-mono-num disabled:opacity-50 disabled:cursor-not-allowed`}
                 />
-                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('ping')} className={`h-9 ${buttonClass}`}>
-                  Ping
+                <button type="submit" disabled={diagBusy} className={`h-9 ${buttonClass}`}>
+                  {diagBusy ? '探测中…' : '执行诊断'}
                 </button>
-                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('dns')} className={`h-9 ${buttonClass}`}>
-                  DNS 解析
-                </button>
-                <button type="button" disabled={diagBusy} onClick={() => void handleDiag('tcp')} className={`h-9 ${buttonClass}`}>
-                  TCP 探测
-                </button>
-              </div>
-              {diagResult && (
+              </form>
+              {diagError && (
                 <div
+                  role="alert"
+                  className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]"
+                >
+                  诊断失败：{diagError}
+                </div>
+              )}
+              {(diagHistory.length > 0 ? diagHistory : diagResult ? [diagResult] : []).map((item, idx) => (
+                <div
+                  key={`${item.kind}-${item.target}-${idx}`}
                   className={`rounded-xl border p-3.5 text-xs ${
-                    diagResult.ok
+                    item.ok
                       ? 'border-[var(--success)]/35 bg-[var(--success-soft)]/50'
                       : 'border-[var(--danger)]/35 bg-[var(--danger-soft)]/50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1.5 font-medium">
                     <span>
-                      {diagResult.ok ? '探测成功' : '探测失败'} · {diagResult.kind.toUpperCase()} {diagResult.target}
+                      {item.ok ? '探测成功' : '探测失败'} · {item.kind.toUpperCase()} {item.target}
+                      {idx === 0 && diagHistory.length > 1 && (
+                        <span className="ml-2 text-[10px] font-normal text-[var(--fg-3)]">最新</span>
+                      )}
                     </span>
-                    {diagResult.latency && <span className="font-mono-num text-[11px]">{diagResult.latency}</span>}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.latency && <span className="font-mono-num text-[11px]">{item.latency}</span>}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(
+                            `${item.kind.toUpperCase()} ${item.target} (${item.ok ? '成功' : '失败'}${item.latency ? ` · ${item.latency}` : ''})\n${item.output}`,
+                          )
+                            .then(() => onToast('已复制诊断结果'))
+                            .catch((e) =>
+                              onToast(`复制失败：${e instanceof Error ? e.message : String(e)}`),
+                            )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[10.5px] font-normal text-[var(--fg-2)] hover:text-[var(--fg)] cursor-pointer"
+                        aria-label={`复制 ${item.kind.toUpperCase()} ${item.target} 结果`}
+                      >
+                        <Copy className="w-3 h-3" /> 复制
+                      </button>
+                    </div>
                   </div>
-                  <pre className="m-0 font-mono-num whitespace-pre-wrap break-words text-[11px]">{diagResult.output}</pre>
+                  <pre className="m-0 font-mono-num whitespace-pre-wrap break-words text-[11px]">{item.output}</pre>
                 </div>
-              )}
+              ))}
             </section>
           </div>
         )}

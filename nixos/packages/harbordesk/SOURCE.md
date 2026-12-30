@@ -9,7 +9,7 @@
 
 ## 构建与测试
 
-[default.nix](default.nix) 从 `src/VERSION` 读取版本号，按 `web/package-lock.json` 构建前端，再编译嵌入前端的 `harbordesk` 与 `harbordesk-syshelper`。当前固定 Go `1.27.5` 源码以满足 `go.mod` 要求。
+[default.nix](default.nix) 从 `src/VERSION` 读取版本号（当前 `v1.4.9`，基线 `a87beda` / `system-86-link`），按 `web/package-lock.json` 构建前端，再编译嵌入前端的 `harbordesk` 与 `harbordesk-syshelper`。当 `nixpkgs` 自带 Go 版本低于 `1.27.5` 时，会通过 `lib.versionOlder go.version "1.27.5"` 条件覆盖至 Go `1.27.5` 源码以满足 `go.mod` 要求。
 
 ```sh
 # 使用 Nix 完整构建（含前端 npm test 与 Go 离线单测）

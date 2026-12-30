@@ -2,8 +2,8 @@
 
 基于 **NixOS 26.11** 的自托管家庭 NAS 项目：系统与服务配置全部纳入 Git 管理，应用数据独立保留在数据盘。
 
-- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-81-link`，基线提交 `46cfece`）
-- **管理工作台**：HarborDesk `v1.4.3`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
+- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-86-link`，基线提交 `a87beda`）
+- **管理工作台**：HarborDesk `v1.4.9`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
 - **目标硬件**：`x86_64`、16 GB 内存、UEFI，系统盘与数据盘物理隔离
 
 ## 核心能力
@@ -17,7 +17,8 @@
 | 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su` |
 | 防火墙联动 | 自动管理同网桥发布端口、宿主机网络容器端口、macvlan 互通，以及全部 Docker 桥接容器访问宿主机 HTTP/SMB（`docker.allowBridgeHostAccess = true`） |
 | 数据保护与 UPS | 独立桌面应用 **数据备份**（内置 **Restic** 加密版本快照、**Rclone** 云端同步与 **USB 一键备份**，`data-backup.nix`，任务接入操作中心）与独立桌面应用 **UPS 保护**（**NUT UPS** 实时监控、告警与自动安全关机，`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |
-| 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；支持局域网管理端口配置与容器网络诊断 |
+| 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；支持局域网管理端口配置、3 页签 **网络管理**（接口与流量、路由与诊断、容器网络）与容器网络诊断（`https-proxy.nix` 与内置 DDNS 已于 `63f4ee9` 移除） |
+| 监控与历史曲线 | **资源监控**（5 页签：资源概览、进程管理、网络流量、磁盘性能、容器资源）支持 SQLite 持久化网络 Rx/Tx 与磁盘 I/O（吞吐/IOPS）历史曲线，安全与保护概览采用 3 卡片布局（数据备份、UPS 保护、SnapRAID） |
 | 离线安装与恢复 | 定制离线 ISO（[校验文件](nixos-homestead-installer-26.11-x86_64.iso.sha256)，当前仍为 `v1.3.6` / `da7b4a7` 版本，待本批修复部署稳定后按需重打）开机自动拉起向导，支持纯离线装机、清盘前 `diskseq` 复核及 `--recover`（支持 XFS/ext4/Btrfs，支持 `--dry-run` 轻量预演）换盘恢复 |
 
 > HarborDesk 自 `v1.1.9` 起已移除 Linky 反代与 `7999` 端口；`enableProxy` / `proxyPort` 配置项已不再生效。
@@ -28,6 +29,8 @@
   - **文件空间 → 存储挂载**（原控制面板资源页已迁出）
   - **数据备份**（独立桌面应用，含「用户数据备份」：Restic / Rclone / USB 一键备份）
   - **UPS 保护**（独立桌面应用）
+  - **网络管理**（3 页签：接口与流量、路由与诊断、容器网络）
+  - **资源监控**（5 页签：资源概览、进程管理、网络流量、磁盘性能、容器资源；SQLite 持久化网络与磁盘 I/O 历史）
   - **容器与栈**（含镜像仓库、镜像维护、栈备份）
   - **控制面板 → 更新与备份 → 工作台备份与灾难恢复**（常驻卡片，含系统更新、回滚与旧世代清理）
 - **一键发布脚本**（Windows，VMware 构建并差量部署）：

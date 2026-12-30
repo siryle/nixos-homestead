@@ -19,6 +19,7 @@ jobs:
           bash -n scripts/deploy-from-vm.sh
           bash -n nixos/tests/installer-target.sh
           bash -n nixos/tests/media-vm.sh
+          bash -n nixos/tests/audit-backup-vm.sh
           bash -n .githooks/pre-commit
 
       - name: ShellCheck scripts
@@ -27,7 +28,7 @@ jobs:
             echo "ERROR: shellcheck is required on the runner but was not found." >&2
             exit 1
           fi
-          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh .githooks/pre-commit
+          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh nixos/tests/audit-backup-vm.sh .githooks/pre-commit
 
       - name: Syntax-check PowerShell deploy script (if pwsh available)
         run: |
@@ -174,6 +175,8 @@ jobs:
                     harbordesk = baseHost.harbordesk // {
                       host = "127.0.0.1";
                       port = 8080;
+                      cookieSecure = true;
+                      trustedProxies = "10.0.0.1/32";
                     };
                     ups = {
                       enable = true;
@@ -256,16 +259,25 @@ jobs:
               upsV6System = upsIpv6.config.power.ups.upsmon.monitor.ups.system;
               customExcludes = customSnapraid.config.services.snapraid.exclude;
               wsddExtra = customSnapraid.config.services.samba-wsdd.extraOptions;
+              extHdEnv = extended.config.systemd.services.harbordesk.environment;
+              extAvahiHarbordesk = builtins.hasAttr "harbordesk" extended.config.services.avahi.extraServiceFiles;
+              customAvahiHarbordesk = builtins.hasAttr "harbordesk" customSnapraid.config.services.avahi.extraServiceFiles;
             in
             assert upsPortSystem == "ups@10.10.10.2:3493";
             assert upsV6System == "ups@[fe80::1]";
             assert builtins.elem "/custom/harbordesk/" customExcludes;
             assert builtins.elem "eno2" wsddExtra;
+            assert extHdEnv.HARBORDESK_COOKIE_SECURE == "1";
+            assert extHdEnv.HARBORDESK_TRUSTED_PROXIES == "10.0.0.1/32";
+            assert !extAvahiHarbordesk;
+            assert customAvahiHarbordesk;
             {
               upsMode = extended.config.power.ups.mode;
               snapraid = extended.config.services.snapraid.enable;
               upsOnlyGroup = upsOnly.config.users.users.nutmon.extraGroups;
-              inherit upsPortSystem upsV6System;
+              inherit upsPortSystem upsV6System extAvahiHarbordesk customAvahiHarbordesk;
+              cookieSecureEnv = extHdEnv.HARBORDESK_COOKIE_SECURE;
+              trustedProxiesEnv = extHdEnv.HARBORDESK_TRUSTED_PROXIES;
               customDataDirExcluded = builtins.elem "/custom/harbordesk/" customExcludes;
               wsddExtraOptions = wsddExtra;
             }

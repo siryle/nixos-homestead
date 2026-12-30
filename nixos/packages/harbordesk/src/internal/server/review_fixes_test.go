@@ -25,11 +25,24 @@ func TestSampleTrafficCounterResetDoesNotUnderflow(t *testing.T) {
 			Counters: syshelper.NetCounter{RxBytes: 200, TxBytes: 100},
 		},
 	})
-	if len(points) != 1 {
-		t.Fatalf("expected 1 traffic point, got %d", len(points))
+	if len(points) != 0 {
+		t.Fatalf("expected counter reset to be skipped (0 points), got %d: %+v", len(points), points)
 	}
-	if points[0].RxBytesPS != 0 || points[0].TxBytesPS != 0 {
-		t.Fatalf("expected 0 rates after counter reset, got rx=%v tx=%v", points[0].RxBytesPS, points[0].TxBytesPS)
+
+	// Prefer default-route UP wireless interface over non-default ethernet.
+	hm2 := &hostRuntime{
+		lastSampleAt: time.Now().Add(-2 * time.Second),
+		lastCounters: map[string]syshelper.NetCounter{
+			"eno1":  {RxBytes: 1000, TxBytes: 1000},
+			"wlan0": {RxBytes: 2000, TxBytes: 1000},
+		},
+	}
+	points = hm2.sampleTraffic([]syshelper.NetInterface{
+		{Name: "eno1", Kind: "ethernet", State: "UP", DefaultRoute: false, Counters: syshelper.NetCounter{RxBytes: 1200, TxBytes: 1100}},
+		{Name: "wlan0", Kind: "wireless", State: "UP", DefaultRoute: true, Counters: syshelper.NetCounter{RxBytes: 4000, TxBytes: 2000}},
+	})
+	if len(points) != 1 || points[0].Interface != "wlan0" || points[0].RxBytesPS <= 0 {
+		t.Fatalf("expected default-route wlan0 traffic point, got %+v", points)
 	}
 }
 

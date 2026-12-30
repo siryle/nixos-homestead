@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FolderCog, HardDrive, Network } from 'lucide-react';
 import {
   fetchDisksOverview,
@@ -14,20 +14,32 @@ export function HostOverviewStrip() {
   const [net, setNet] = useState<HostNetOverview | null>(null);
   const [disks, setDisks] = useState<HostDiskOverview | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.allSettled([fetchSMBStatus(), fetchNetworkOverview(), fetchDisksOverview()]).then(
-      ([sRes, nRes, dRes]) => {
-        if (cancelled) return;
-        if (sRes.status === 'fulfilled') setSmb(sRes.value);
-        if (nRes.status === 'fulfilled') setNet(nRes.value);
-        if (dRes.status === 'fulfilled') setDisks(dRes.value);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
+  const reqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  const loadOverview = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
+    const [sRes, nRes, dRes] = await Promise.allSettled([
+      fetchSMBStatus(),
+      fetchNetworkOverview(),
+      fetchDisksOverview(),
+    ]);
+    if (!mountedRef.current || reqId !== reqIdRef.current) return;
+    if (sRes.status === 'fulfilled') setSmb(sRes.value);
+    if (nRes.status === 'fulfilled') setNet(nRes.value);
+    if (dRes.status === 'fulfilled') setDisks(dRes.value);
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadOverview();
+    const onRefresh = () => void loadOverview();
+    window.addEventListener('harbordesk:overview-refresh', onRefresh);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('harbordesk:overview-refresh', onRefresh);
+    };
+  }, [loadOverview]);
 
   const hasSmb = Array.isArray(smb?.config?.shares);
   const hasNet = Array.isArray(net?.interfaces);

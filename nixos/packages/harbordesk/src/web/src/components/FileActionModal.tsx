@@ -529,7 +529,7 @@ export function FileActionModal({
                   (move && files.some((file) => file.perm !== 'RW'))))
             }
             onClick={() => void submit()}
-            className="h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+            className="h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
           >
             {busy
               ? mode === 'upload'
@@ -596,7 +596,7 @@ export function FileActionModal({
               <div
                 className={`w-11 h-11 rounded-2xl grid place-items-center transition-colors ${
                   dragOver
-                    ? 'bg-[var(--accent)] text-white'
+                    ? 'bg-[var(--accent-btn)] text-white'
                     : 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 }`}
               >

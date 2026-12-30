@@ -380,7 +380,7 @@ export function DockerCliPanel() {
           <button
             type="submit"
             disabled={running || !command.trim()}
-            className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+            className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
           >
             执行
           </button>

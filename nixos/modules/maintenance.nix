@@ -39,29 +39,27 @@ let
     title="SMART alert ($failtype): $device"
 
     can_queue=1
+    if [ ! -d "$queue_dir" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
+    fi
     if [ "$can_queue" -eq 1 ]; then
-      if [ ! -d "$queue_dir" ]; then
-        ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
-      fi
-      if [ "$can_queue" -eq 1 ]; then
-        id="smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$"
-        tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/smart-XXXXXX.json.tmp" 2>/dev/null || true)"
-        dest="$queue_dir/$id.json"
-        if [ -n "$tmp" ]; then
-          if ${pkgs.jq}/bin/jq -n \
-            --arg event "smart" \
-            --arg severity "$severity" \
-            --arg title "$title" \
-            --arg body "$full_msg" \
-            --arg at "$at" \
-            --arg dedupKey "$dedup_key" \
-            '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
-            ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
-            ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
-            ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
-          else
-            ${pkgs.coreutils}/bin/rm -f "$tmp"
-          fi
+      id="smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$"
+      tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/smart-XXXXXX.json.tmp" 2>/dev/null || true)"
+      dest="$queue_dir/$id.json"
+      if [ -n "$tmp" ]; then
+        if ${pkgs.jq}/bin/jq -n \
+          --arg event "smart" \
+          --arg severity "$severity" \
+          --arg title "$title" \
+          --arg body "$full_msg" \
+          --arg at "$at" \
+          --arg dedupKey "$dedup_key" \
+          '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
+          ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
+          ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
+          ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
+        else
+          ${pkgs.coreutils}/bin/rm -f "$tmp"
         fi
       fi
     fi

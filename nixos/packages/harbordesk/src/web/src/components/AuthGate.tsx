@@ -176,7 +176,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
         <button
           type="submit"
           disabled={busy}
-          className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer transition-colors"
+          className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer transition-colors"
         >
           {needsSetup ? <UserPlus className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
           {busy ? '正在提交…' : needsSetup ? '创建管理员并进入' : '登录'}

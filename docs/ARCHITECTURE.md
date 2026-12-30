@@ -71,7 +71,7 @@
 | --- | --- | --- |
 | SSH | TCP `22` | 普通用户按 `admin.allowPasswordAuth` 控制密码登录；`root` 密码登录默认关闭（`prohibit-password`），仅 `admin.allowRootPasswordLogin = true` 时开启（`homeserver-prod` 已开启） |
 | Samba | TCP `445`（及发现端口） | 仅监听 `lo` 与 `samba.trustedInterfaces`；强制 SMB3 + 加密 + 管理员登录（无匿名共享）；默认启用 `Avahi`（UDP `5353`）、`samba-wsdd`（UDP `3702` / TCP `5357`）与 30 天 `vfs_recycle` 回收站 |
-| HarborDesk | 默认 `0.0.0.0:80` | 仅在 `samba.trustedInterfaces` 放行（`v1.1.9` 起已移除 Linky 和 `7999` 端口）；以 `admin.name` 运行（附加组 `docker`、`UMask = 0007`），持 `CAP_NET_BIND_SERVICE` 绑定 `80` 端口 |
+| HarborDesk | 默认 `0.0.0.0:80` | 仅在 `samba.trustedInterfaces` 放行（`v1.1.9` 起已移除 Linky 和 `7999` 端口；`https-proxy.nix` 与内置 DDNS 已于 `63f4ee9` 移除）；以 `admin.name` 运行（附加组 `docker`、`UMask = 0007`），持 `CAP_NET_BIND_SERVICE` 绑定 `80` 端口；仅在非回环地址且 `openFirewall = true` 时发布 Avahi HTTP 服务 |
 
 > **内置 Web 终端说明**：`harbordesk.service` 设置了 `NoNewPrivileges = false`，并移除了 `CapabilityBoundingSet`、`ProtectSystem` 与 `ProtectHome` 限制，以便管理员在网页终端内执行 `sudo -i` / `su`。主进程仍以普通用户运行并只向可信管理员开放账号。
 
@@ -88,10 +88,16 @@
 
 > 如需将 Docker 桥接容器与宿主机服务严格隔离，在 `settings.nix` 中设置 `docker.allowBridgeHostAccess = false;` 即可。
 
-## 7. 版本与验证现状
+## 7. 工作台视图与监控指标（`v1.4.9`）
+
+- **网络管理（`NetworkView`）**：精简为 3 个页签（**接口与流量**、**路由与诊断**、**容器网络**）；内置 Caddy 反代配置与 DDNS 客户端已于 `63f4ee9` 移除。
+- **安全与保护概览（`InfraStatusCard`）**：精简为 3 张状态卡片（**数据备份**、**UPS 保护**、**SnapRAID**）。
+- **资源监控（`ResourceView`）**：提供 5 个页签（**资源概览**、**进程管理**、**网络流量**、**磁盘性能**、**容器资源**）；后端从 `/proc/net/dev` 与 `/proc/diskstats` 采集物理网卡吞吐与整盘读写速率/IOPS，并在 SQLite `system_metrics_history` 表中持久化（支持旧表自动迁移与计数器重置保护），图表坐标轴外置并自动裁剪前导空值。
+
+## 8. 版本与验证现状
 
 - **系统分支**：跟踪 `github:NixOS/nixpkgs/nixos-26.11`，精确提交锁定在 `nixos/flake.lock`；`system.stateVersion` 保持首次安装值（`"26.11"`），不随普通升级改动。
-- **应用源码**：HarborDesk 源码直接位于 `nixos/packages/harbordesk/src/`，随 Nix 构建（详见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
-- **验证状态**：实机 `10.10.10.10`（`system-81-link`，`46cfece`，HarborDesk `v1.4.3`）与 VMware 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；离线 ISO 仍停留在 `v1.3.6`（`da7b4a7`），待本批修复部署稳定后按需重打；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
+- **应用源码**：HarborDesk 源码直接位于 `nixos/packages/harbordesk/src/`，随 Nix 构建（当 `nixpkgs` 自带 Go 低于 `1.27.5` 时条件覆盖至 `1.27.5`，详见 [SOURCE.md](../nixos/packages/harbordesk/SOURCE.md)）。
+- **验证状态**：实机 `10.10.10.10`（`system-86-link`，`a87beda`，HarborDesk `v1.4.9`）与 VMware 外接存储 / 审计回归均已通过验证（见 [验证记录](VALIDATION_LOG.md)）；离线 ISO 仍停留在 `v1.3.6`（`da7b4a7`），待本批修复部署稳定后按需重打；`checks.x86_64-linux.storage` 已通过求值，自动化 QEMU 执行待按需运行。
 
 参考：[NixOS 官方下载](https://nixos.org/download/) · [NixOS 官方手册](https://nixos.org/manual/nixos/stable/) · [NixOS 26.11 Samba 模块](https://github.com/NixOS/nixpkgs/blob/nixos-26.11/nixos/modules/services/network-filesystems/samba.nix)

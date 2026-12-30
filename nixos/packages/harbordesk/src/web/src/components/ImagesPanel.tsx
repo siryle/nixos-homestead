@@ -146,7 +146,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
               setError('');
               setPullOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> 拉取镜像
           </button>
@@ -273,7 +273,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                     setBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> 开始拉取
               </button>
@@ -349,7 +349,7 @@ export function ImagesPanel({ images, onAction }: ImagesPanelProps) {
                     setBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />{' '}
                 {busy ? '正在提交…' : '开始推送'}

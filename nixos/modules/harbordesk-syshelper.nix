@@ -128,7 +128,7 @@ let
 
       should_emit_alert() {
         case "$MODE" in
-          update|update_switch|pull_switch|switch|set_channel|rollback|switch-gen)
+          update|update_switch|pull_switch|switch|set_channel|rollback|switch-gen|gc)
             return 0
             ;;
           *)
@@ -228,9 +228,13 @@ let
         fi
 
         local hd_default_nix="$FLAKE_ROOT/nixos/packages/harbordesk/default.nix"
-        local has_go_override=0
+        local go_override_mode="none"
         if [ -f "$hd_default_nix" ] && grep -q 'go\.overrideAttrs' "$hd_default_nix"; then
-          has_go_override=1
+          if grep -q 'lib\.versionOlder go\.version' "$hd_default_nix"; then
+            go_override_mode="conditional"
+          else
+            go_override_mode="unconditional"
+          fi
         fi
 
         if [ "$is_cross_major" -eq 1 ]; then
@@ -241,11 +245,17 @@ let
             lecoo_hint="当前主机已启用 hardware.lecooEcHwmon = true，请先验证 lecoo-ec-hwmon 内核模块能否在目标内核编译通过。"
           fi
           append_preflight_warning "$lecoo_hint"
-          if [ "$has_go_override" -eq 1 ]; then
-            append_preflight_warning "nixos/packages/harbordesk/default.nix 仍包含 go.overrideAttrs 覆盖，跨大版本升级时请检查新 nixpkgs 的 Go 版本并确认补丁兼容。"
+          if [ "$go_override_mode" = "unconditional" ]; then
+            append_preflight_warning "nixos/packages/harbordesk/default.nix 仍无条件包含 go.overrideAttrs 覆盖，跨大版本升级时请检查新 nixpkgs 的 Go 版本并确认补丁兼容。"
+          elif [ "$go_override_mode" = "conditional" ]; then
+            echo "[PREFLIGHT] nixos/packages/harbordesk/default.nix 使用条件 Go 覆盖（仅当 nixpkgs Go < 1.27.5 时生效）。"
           fi
-        elif [ "$is_channel_upgrade" -eq 1 ] && [ "$has_go_override" -eq 1 ]; then
-          append_preflight_warning "提示：nixos/packages/harbordesk/default.nix 仍包含 go.overrideAttrs，若新 nixpkgs 自带 Go >= 1.27.5 可评估移除以减少构建时间。"
+        elif [ "$is_channel_upgrade" -eq 1 ]; then
+          if [ "$go_override_mode" = "unconditional" ]; then
+            append_preflight_warning "提示：nixos/packages/harbordesk/default.nix 仍无条件包含 go.overrideAttrs，若新 nixpkgs 自带 Go >= 1.27.5 可评估移除以减少构建时间。"
+          elif [ "$go_override_mode" = "conditional" ]; then
+            echo "[PREFLIGHT] nixos/packages/harbordesk/default.nix 使用条件 Go 覆盖（仅当 nixpkgs Go < 1.27.5 时生效）。"
+          fi
         fi
       }
 
@@ -465,6 +475,17 @@ let
           trap - EXIT INT TERM
           echo "[NOTE] 仅预构建预览完成；原 flake.nix 和 flake.lock 未被修改。确认无误后可执行切换。"
           return 0
+        fi
+
+        if [ -d "$FLAKE_ROOT/.git" ]; then
+          local flake_dirty
+          if ! flake_dirty="$(git -c "safe.directory=$FLAKE_ROOT" -C "$FLAKE_ROOT" status --porcelain -- nixos/flake.nix nixos/flake.lock)"; then
+            fail 1 "无法检查 nixos/flake.nix 和 nixos/flake.lock 的 Git 状态，已中止通道切换。"
+          fi
+          if [ -n "$flake_dirty" ]; then
+            echo "$flake_dirty"
+            fail 1 "nixos/flake.nix 或 nixos/flake.lock 存在未提交改动，已中止通道切换以免覆盖本地修改。"
+          fi
         fi
 
         _HD_RESTORED=0

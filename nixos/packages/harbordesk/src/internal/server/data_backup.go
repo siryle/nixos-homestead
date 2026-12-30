@@ -835,6 +835,9 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 	return st
 }
 
+// validateRcloneConfig is a misconfiguration guard (blocking type = local and
+// out-of-bounds alias local paths), not a full sandbox against arbitrary
+// composite/chained rclone backends that wrap local paths.
 func validateRcloneConfig(conf, dataDir string) error {
 	if strings.TrimSpace(conf) == "" {
 		return nil
@@ -1117,6 +1120,8 @@ func (m *dataBackupManager) runJob(ctx context.Context, id, trigger string, dryR
 }
 
 func (m *dataBackupManager) runJobWithReservation(ctx context.Context, id, trigger string, dryRun, fromPending bool) (DataBackupRunRecord, error) {
+	m.wg.Add(1)
+	defer m.wg.Done()
 	m.mu.Lock()
 	idx := -1
 	for i := range m.jobs {
@@ -1489,6 +1494,8 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 }
 
 func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (string, error) {
+	m.wg.Add(1)
+	defer m.wg.Done()
 	m.mu.Lock()
 	var job *DataBackupJobStored
 	for i := range m.jobs {
@@ -1545,6 +1552,8 @@ func (m *dataBackupManager) restoreResticSnapshot(ctx context.Context, id, snaps
 }
 
 func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Context, id, snapshotID, targetDir string, fromPending bool) (string, error) {
+	m.wg.Add(1)
+	defer m.wg.Done()
 	snapshotID = strings.TrimSpace(snapshotID)
 	if snapshotID != "latest" && !reBackupSnapshotID.MatchString(snapshotID) {
 		return "", errors.New("快照 ID 格式无效")
@@ -1688,6 +1697,8 @@ func (m *dataBackupManager) runUSBBackup(ctx context.Context, req USBBackupReque
 }
 
 func (m *dataBackupManager) runUSBBackupWithReservation(ctx context.Context, req USBBackupRequest, fromPending bool) (DataBackupRunRecord, error) {
+	m.wg.Add(1)
+	defer m.wg.Done()
 	mount, target, engine, sources, excludes, err := m.validateUSBBackupRequest(req)
 	if err != nil {
 		return DataBackupRunRecord{}, err
@@ -2503,6 +2514,8 @@ type ResticFileEntry struct {
 }
 
 func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (string, error) {
+	m.wg.Add(1)
+	defer m.wg.Done()
 	m.mu.Lock()
 	var job *DataBackupJobStored
 	for i := range m.jobs {

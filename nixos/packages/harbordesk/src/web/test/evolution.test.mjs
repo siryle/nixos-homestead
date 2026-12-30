@@ -1493,7 +1493,8 @@ test('NetworkView renders full-bleed TrafficChart with outside axes and excludes
       await flush();
       await flush();
     });
-    assert.equal(document.querySelector('[aria-label="工作台访问"]'), null);
+    const mgmtPanel = document.querySelector('[aria-label="工作台访问"]');
+    assert.ok(!mgmtPanel || mgmtPanel.closest('.hidden') !== null, '工作台访问 must be hidden on routes tab');
     assert.ok(document.querySelector('[aria-label="连通性诊断"]'));
     assert.equal(document.querySelector('[aria-label="Caddy HTTPS 反向代理设置"]'), null);
     assert.equal(document.querySelector('[aria-label="反向代理与安全自检"]'), null);

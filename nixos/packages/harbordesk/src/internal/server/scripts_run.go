@@ -162,9 +162,6 @@ func (s *Server) startUserScript(id string, userID int64) (string, error) {
 			return context.Canceled
 		}
 		if status != "success" {
-			if runErr != nil {
-				return errors.New("脚本执行失败，请前往用户脚本查看日志")
-			}
 			return errors.New("脚本执行失败，请前往用户脚本查看日志")
 		}
 		return nil

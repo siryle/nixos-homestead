@@ -36,7 +36,7 @@ let
     export HARBORDESK_DATA_DIR=${lib.escapeShellArg dataPath}
     err_file="$(${pkgs.coreutils}/bin/mktemp)"
     trap '${pkgs.coreutils}/bin/rm -f -- "$err_file"' EXIT
-    for attempt in {1..12}; do
+    for attempt in $(${pkgs.coreutils}/bin/seq 1 12); do
       ${lib.optionalString manageFirewall ''
         HD_FIREWALL_PID="$("${pkgs.systemd}/bin/systemctl" show --property MainPID --value harbordesk.service 2>/dev/null)" || HD_FIREWALL_PID=0
         export HD_FIREWALL_PID
@@ -230,8 +230,9 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
         inherit (homestead.samba) shares trustedInterfaces;
         firewall = { inherit openFirewall; firewallPorts = [ cfg.port ]; };
         harbordesk = {
-          inherit (cfg) flakeAttr cookieSecure;
+          inherit (cfg) flakeAttr cookieSecure trustedProxies;
           dataDir = dataPath;
+          defaultMounts = defaultMountsValue;
         };
         hardware = {
           inherit (homestead.hardware) lecooEcHwmon;

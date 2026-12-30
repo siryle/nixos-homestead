@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"path/filepath"
+
+	"harbordesk/internal/stackpier"
 )
 
 // Settings routes operate on the engines' live objects and shared database;
@@ -50,6 +52,8 @@ func (s *Server) workspaceSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	request := r.Clone(r.Context())
 	request.URL.Path, request.URL.RawPath = "/api/settings", ""
+	request.Header = r.Header.Clone()
 	request.Header.Set("X-StackPier-Request", "1")
+	request = stackpier.WithTrustedAuth(request)
 	target.ServeHTTP(w, request)
 }

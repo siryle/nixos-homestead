@@ -42,6 +42,16 @@ type snapraidStatusView struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
+type collectorStatusView struct {
+	LastOKAt  string `json:"lastOkAt,omitempty"`
+	FailCount int    `json:"failCount"`
+}
+
+type collectorHealthView struct {
+	Metrics collectorStatusView `json:"metrics"`
+	Disks   collectorStatusView `json:"disks"`
+}
+
 type infraOverview struct {
 	SnapRAID snapraidStatusView `json:"snapraid"`
 	Backup   struct {
@@ -55,6 +65,7 @@ type infraOverview struct {
 		ChargePct  *float64 `json:"chargePct,omitempty"`
 		RuntimeSec *int     `json:"runtimeSec,omitempty"`
 	} `json:"ups"`
+	Collectors *collectorHealthView `json:"collectors,omitempty"`
 }
 
 func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +94,11 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 		out.UPS.State = "online"
 		out.UPS.ChargePct = &charge
 		out.UPS.RuntimeSec = &rt
+		demoNow := time.Now().UTC().Format(time.RFC3339)
+		out.Collectors = &collectorHealthView{
+			Metrics: collectorStatusView{LastOKAt: demoNow},
+			Disks:   collectorStatusView{LastOKAt: demoNow},
+		}
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
@@ -135,6 +151,8 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 		out.UPS.RuntimeSec = s.ups.lastReading.BatteryRuntime
 		s.ups.mu.Unlock()
 	}
+
+	out.Collectors = s.collectorHealthSnapshot()
 
 	writeJSON(w, http.StatusOK, out)
 }

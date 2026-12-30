@@ -634,7 +634,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             <button
               type="button"
               onClick={() => openCreateModal('restic')}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" /> 新建备份任务
             </button>
@@ -865,7 +865,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                 type="button"
                 disabled={usbBusy || !usbMount}
                 onClick={() => void handleUsbBackup(false)}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
               >
                 <HardDriveDownload className="w-3.5 h-3.5" />
                 {usbBusy ? '备份中…' : '一键备份'}

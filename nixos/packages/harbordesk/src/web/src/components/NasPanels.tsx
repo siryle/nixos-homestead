@@ -10,12 +10,14 @@ import {
   MiniSparkline,
   NetworkHistoryChart,
   latestMetricValue,
+  useMeasuredWidth,
   useMetricsHistory,
   type RangeHours,
 } from './MetricsHistoryPanel';
 import { request } from '../api';
 import { startDiskSelfTest } from '../hostApi';
 import { formatBytes } from '../lib/format';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 
 const card = 'hd-card rounded-[14px] p-4 space-y-3 text-xs';
 const muted = 'text-xs text-[var(--fg-2)]';
@@ -28,34 +30,54 @@ function useReading<T>(path: string, delay = 0) {
     [error, warn] = useState(''),
     [revision, refresh] = useState(0);
   useEffect(() => {
-    if (!path || !visible) return;
+    if (!path) {
+      warn('');
+      return;
+    }
+    if (!visible) return;
     const c = new AbortController();
-    let timer: number;
+    let timer: number | undefined;
+    let disposed = false;
+    const schedule = () => {
+      if (!delay || disposed || c.signal.aborted) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (document.hidden) return;
+        void load();
+      }, delay);
+    };
     async function load() {
+      if (disposed || c.signal.aborted || document.hidden) return;
       try {
         const v = await request<T>(base + path, { signal: c.signal });
-        if (!c.signal.aborted) {
+        if (!c.signal.aborted && !disposed) {
           setData(v);
           warn('');
         }
       } catch (e) {
-        if (!c.signal.aborted) warn((e as Error).message);
+        if (!c.signal.aborted && !disposed) warn((e as Error).message);
       }
-      if (delay && !c.signal.aborted)
-        timer = window.setTimeout(() => {
-          if (!document.hidden) void load();
-          else timer = window.setTimeout(load, 30000);
-        }, delay);
+      schedule();
     }
+    const onVisibility = () => {
+      if (!document.hidden && !disposed && !c.signal.aborted) {
+        clearTimeout(timer);
+        void load();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     void load();
     return () => {
+      disposed = true;
       c.abort();
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [path, delay, revision, visible]);
   const triggerRefresh = useCallback(() => refresh((n) => n + 1), []);
   return {
     data,
+    error,
     refresh: triggerRefresh,
     status: error ? (
       <p role="alert" className="text-xs text-[var(--danger)]">
@@ -66,7 +88,15 @@ function useReading<T>(path: string, delay = 0) {
     ) : null,
   };
 }
-export function Grid({ heads, rows }: { heads: string[]; rows: ReactNode[][] }) {
+export function Grid({
+  heads,
+  rows,
+  rowKeys,
+}: {
+  heads: string[];
+  rows: ReactNode[][];
+  rowKeys?: string[];
+}) {
   return (
     <div className="overflow-auto hd-card rounded-xl">
       <table className="w-full text-left text-xs whitespace-nowrap font-mono-num">
@@ -81,7 +111,7 @@ export function Grid({ heads, rows }: { heads: string[]; rows: ReactNode[][] }) 
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr className="border-t border-[var(--border)] hover:bg-[var(--hover)]" key={i}>
+            <tr className="border-t border-[var(--border)] hover:bg-[var(--hover)]" key={rowKeys?.[i] ?? i}>
               {row.map((v, j) => (
                 <td key={j} className="px-4 py-3">
                   {v}
@@ -129,8 +159,28 @@ const navBase = [
   { id: 'containers', label: '容器资源', icon: Boxes },
 ] as const;
 
-const isVirtualNet = (name: string) =>
-  !name || name === 'lo' || /^(veth|docker|br-|shim-|cni|flannel|virbr)/.test(name);
+export const isVirtualNet = (name: string) =>
+  !name ||
+  name === 'lo' ||
+  name.includes('.') ||
+  /^(veth|docker|br-|shim-|cni|flannel|virbr|bond|tun|tap|wg|tailscale|zt|vxlan|podman|kube|cali|dummy|sit|ip6tnl)/.test(
+    name,
+  );
+
+export function safeMaxFinite(values: Array<number | null | undefined>): number | null {
+  let max = -Infinity;
+  let found = false;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (!found || v > max) {
+        max = v;
+        found = true;
+      }
+    }
+  }
+  return found ? max : null;
+}
 
 function parsePercent(raw: string): number {
   const n = parseFloat(String(raw || '').replace('%', ''));
@@ -138,6 +188,7 @@ function parsePercent(raw: string): number {
 }
 
 export function ResourceView() {
+  const windowVisible = useWindowVisible();
   const [tab, setTab] = useState('overview'),
     [hours, setHours] = useState<RangeHours>(24),
     [term, stop] = useState<Proc>(),
@@ -150,6 +201,9 @@ export function ResourceView() {
     tab === 'containers' ? 6000 : 12000,
   );
   const hist = useMetricsHistory(hours);
+  const showHistoryControls = tab === 'overview' || tab === 'net' || tab === 'io';
+  const refreshHist = hist.refresh;
+  useVisibilityPoll(() => refreshHist(), 60_000, windowVisible && showHistoryControls);
 
   const rates = Object.entries(r.data?.rates || {}),
     net = rates.filter(([k]) => k.startsWith('net:')),
@@ -177,8 +231,8 @@ export function ResourceView() {
   const latestMem = latestMetricValue(memSeriesVals);
   const latestLoad = latestMetricValue(hist.points.map((p) => p.load1));
   const latestCpuTemp = latestMetricValue(hist.points.map((p) => p.cpuTempC ?? null));
-  const cpuPeak = cpuSeriesVals.length > 0 ? Math.max(...cpuSeriesVals) : null;
-  const memPeak = memSeriesVals.length > 0 ? Math.max(...memSeriesVals) : null;
+  const cpuPeak = useMemo(() => safeMaxFinite(cpuSeriesVals), [cpuSeriesVals]);
+  const memPeak = useMemo(() => safeMaxFinite(memSeriesVals), [memSeriesVals]);
 
   const containersList = useMemo(() => (Array.isArray(c.data) ? c.data : []), [c.data]);
   const sortedContainers = useMemo(
@@ -204,7 +258,13 @@ export function ResourceView() {
     return item;
   });
 
-  const showHistoryControls = tab === 'overview' || tab === 'net' || tab === 'io';
+  const filteredProcs = useMemo(
+    () =>
+      (r.data?.processes || [])
+        .filter((p) => (p.Name + ' ' + p.PID).toLowerCase().includes(query.toLowerCase()))
+        .sort((a, b) => (byMem ? b.Memory - a.Memory : b.CPU - a.CPU)),
+    [r.data?.processes, query, byMem],
+  );
   const kpiTile =
     'rounded-[12px] border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5 py-2.5 flex flex-col gap-1 min-w-0';
 
@@ -354,8 +414,14 @@ export function ResourceView() {
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
-                {sortedContainers.length === 0 ? (
-                  <p className="text-xs text-[var(--fg-3)] m-0 py-1">暂无运行中容器统计</p>
+                {c.error ? (
+                  <div className="py-1">{c.status}</div>
+                ) : sortedContainers.length === 0 ? (
+                  c.status ? (
+                    <div className="py-1">{c.status}</div>
+                  ) : (
+                    <p className="text-xs text-[var(--fg-3)] m-0 py-1">暂无运行中容器统计</p>
+                  )
                 ) : (
                   <div className="space-y-1.5">
                     {sortedContainers.slice(0, 3).map((item, idx) => {
@@ -437,22 +503,20 @@ export function ResourceView() {
         {tab === 'process' && (
           <Grid
             heads={['进程', 'PID', 'CPU', '驻留内存', '操作']}
-            rows={(r.data?.processes || [])
-              .filter((p) => (p.Name + ' ' + p.PID).toLowerCase().includes(query.toLowerCase()))
-              .sort((a, b) => (byMem ? b.Memory - a.Memory : b.CPU - a.CPU))
-              .map((p) => [
-                p.Name,
-                p.PID,
-                p.CPU + '%',
-                bytes(p.Memory),
-                p.Owned ? (
-                  <button type="button" className={buttonClass} onClick={() => stop(p)}>
-                    结束
-                  </button>
-                ) : (
-                  '—'
-                ),
-              ])}
+            rowKeys={filteredProcs.map((p) => String(p.PID))}
+            rows={filteredProcs.map((p) => [
+              p.Name,
+              p.PID,
+              p.CPU + '%',
+              bytes(p.Memory),
+              p.Owned ? (
+                <button type="button" className={buttonClass} onClick={() => stop(p)}>
+                  结束
+                </button>
+              ) : (
+                '—'
+              ),
+            ])}
           />
         )}
 
@@ -488,6 +552,7 @@ export function ResourceView() {
             <NetworkHistoryChart points={hist.points} hours={hours} />
             <Grid
               heads={['接口', '接收 / 秒', '发送 / 秒', '累计接收', '累计发送']}
+              rowKeys={net.map(([, v]) => v.Name)}
               rows={net.map(([k, v]) => [
                 v.Name,
                 bytes(v.RX),
@@ -529,6 +594,7 @@ export function ResourceView() {
             <DiskIOHistoryChart points={hist.points} hours={hours} />
             <Grid
               heads={['磁盘', '读取 / 秒', '写入 / 秒', 'IOPS', '平均延迟']}
+              rowKeys={io.map(([, v]) => v.Name)}
               rows={io.map(([, v]) => [
                 v.Name,
                 bytes(v.Read),
@@ -571,6 +637,7 @@ export function ResourceView() {
             </div>
             <Grid
               heads={['容器', 'CPU', '内存', '网络收发', '磁盘读写']}
+              rowKeys={sortedContainers.map((v) => v.Name)}
               rows={sortedContainers.map((v) => [v.Name, v.CPUPerc, v.MemUsage, v.NetIO, v.BlockIO])}
             />
           </>
@@ -613,6 +680,75 @@ type Disk = {
   sleepMinutes?: number;
 };
 type Point = { at: number; sample: Sample };
+
+function DiskTempChart({ points }: { points: Point[] }) {
+  const [wrapRef, width] = useMeasuredWidth(560);
+  const chartH = 80;
+  const padY = 6;
+  const plotH = chartH - padY * 2;
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
+  for (const p of points) {
+    const t = p.sample.tempC!;
+    if (t < rawMin) rawMin = t;
+    if (t > rawMax) rawMax = t;
+  }
+  const minT = Math.floor(rawMin - 2);
+  const maxT = Math.ceil(Math.max(rawMax + 2, rawMin + 4));
+  const tempSpan = Math.max(1, maxT - minT);
+  const tStart = points[0].at;
+  const tEnd = points[points.length - 1].at;
+  const timeSpan = Math.max(1, tEnd - tStart);
+  const polyPoints = points
+    .map((p) => {
+      const x = ((p.at - tStart) / timeSpan) * width;
+      const y = padY + (1 - (p.sample.tempC! - minT) / tempSpan) * plotH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const startLabel = new Date(tStart * 1000).toLocaleString();
+  const endLabel = new Date(tEnd * 1000).toLocaleString();
+
+  return (
+    <div className="space-y-1">
+      <div className={muted}>温度趋势（°C）</div>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 items-stretch min-w-0">
+        <div
+          data-axis="y"
+          aria-hidden="true"
+          className="flex flex-col justify-between items-end text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none whitespace-nowrap py-0.5"
+        >
+          <span>{maxT}°C</span>
+          <span>{minT}°C</span>
+        </div>
+        <div ref={wrapRef} className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] overflow-hidden leading-none">
+          <svg viewBox={`0 0 ${width} ${chartH}`} style={{ height: chartH }} className="w-full block" role="img" aria-label="磁盘温度趋势">
+            <line x1={0} y1={padY} x2={width} y2={padY} stroke="var(--border)" strokeDasharray="3 3" />
+            <line x1={0} y1={padY + plotH} x2={width} y2={padY + plotH} stroke="var(--border)" strokeDasharray="3 3" />
+            <polyline
+              points={polyPoints}
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth="2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+        <div aria-hidden="true" />
+        <div
+          data-axis="x"
+          aria-hidden="true"
+          className="flex items-center justify-between gap-2 text-[9.5px] leading-none font-mono-num tabular-nums text-[var(--fg-3)] select-none"
+        >
+          <span>{startLabel}</span>
+          <span>{endLabel}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function DiskHealth({
   overviewLoaded = true,
   helperConnected = false,
@@ -685,7 +821,9 @@ export function DiskHealth({
         const s = d.smart || {},
           pts = Array.isArray(r.data?.series?.[d.path]) ? r.data!.series[d.path] : [],
           awake = pts.filter((p, i) => i && pts[i - 1].sample.standby && !p.sample.standby);
-        const valid = pts.filter((p) => p.sample.tempC != null),
+        const valid = pts
+            .filter((p) => p.sample.tempC != null && Number.isFinite(p.sample.tempC))
+            .sort((a, b) => a.at - b.at),
           first = pts.find((p) => p.sample.reallocated != null || p.sample.pending != null)?.sample;
         const canTest = helperConnected && smartctlReady && !testingKey;
         return (
@@ -757,33 +895,7 @@ export function DiskHealth({
                 </div>
               ))}
             </div>
-            {valid.length > 1 && (
-              <>
-                <div className={muted}>
-                  温度趋势 · {new Date(valid[0].at * 1000).toLocaleString()} 起
-                </div>
-                <svg
-                  viewBox="0 0 600 80"
-                  preserveAspectRatio="none"
-                  className="w-full h-20 bg-[var(--surface-2)] rounded-lg"
-                >
-                  <polyline
-                    points={valid
-                      .map((p) => {
-                        const span = Math.max(1, valid.at(-1)!.at - valid[0].at);
-                        return [
-                          ((p.at - valid[0].at) * 600) / span,
-                          78 - Math.min(76, p.sample.tempC!),
-                        ].join(',');
-                      })
-                      .join(' ')}
-                    fill="none"
-                    stroke="var(--accent)"
-                    strokeWidth="2"
-                  />
-                </svg>
-              </>
-            )}
+            {valid.length > 1 && <DiskTempChart points={valid} />}
             <details>
               <summary className="cursor-pointer">自检记录与唤醒线索</summary>
               <p className="my-2">{s.tests?.join(' / ') || '暂无自检记录'}</p>
@@ -868,13 +980,27 @@ export function DockerNetwork() {
       (ports || []).filter((p) => p.HostPort).map((p) => ({ i, dest, ...p })),
     ),
   );
+  const netEntries = items.flatMap((i) => {
+    const nets = Object.entries(i.Networks || {});
+    return nets.length
+      ? nets.map(([n, v]) => ({
+          key: `${i.ID}:${n}`,
+          cells: [
+            i.Name,
+            n,
+            v.IPAddress ? v.IPAddress + '/' + v.IPPrefixLen : '—',
+            v.Gateway || '—',
+          ],
+        }))
+      : [{ key: `${i.ID}:none`, cells: [i.Name, i.Mode, '—', '—'] }];
+  });
   return (
     <>
       {r.status}
       <section className={card}>
         <div className="flex items-center gap-2">
           <strong className="mr-auto">从容器测试</strong>
-          <button className={buttonClass} onClick={r.refresh}>
+          <button type="button" className={buttonClass} onClick={r.refresh}>
             刷新网络
           </button>
         </div>
@@ -942,11 +1068,15 @@ export function DockerNetwork() {
               onChange={(e) => setPort(e.target.value)}
             />
           )}
-          <button className={buttonClass} disabled={!running.length || busy}>
+          <button type="submit" className={buttonClass} disabled={!running.length || busy}>
             {busy ? '测试中…' : '测试'}
           </button>
         </form>
-        {result && <pre className="whitespace-pre-wrap break-all">{result}</pre>}
+        {result && (
+          <pre className="max-h-48 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/70 p-3 text-[11px] font-mono-num whitespace-pre-wrap break-all">
+            {result}
+          </pre>
+        )}
         <p className={muted}>
           防火墙服务 ·{' '}
           {Object.entries(r.data?.firewall || {})
@@ -965,23 +1095,22 @@ export function DockerNetwork() {
       </section>
       <Grid
         heads={['容器', '网络', 'IP 地址', '网关']}
-        rows={items.flatMap((i) => {
-          const nets = Object.entries(i.Networks || {});
-          return nets.length
-            ? nets.map(([n, v]) => [
-                i.Name,
-                n,
-                v.IPAddress ? v.IPAddress + '/' + v.IPPrefixLen : '—',
-                v.Gateway || '—',
-              ])
-            : [[i.Name, i.Mode, '—', '—']];
-        })}
+        rowKeys={netEntries.map((entry) => entry.key)}
+        rows={netEntries.map((entry) => entry.cells)}
       />
       <Grid
         heads={['容器', '宿主机', '容器端口', '状态']}
+        rowKeys={bindings.map(
+          (b, idx) => `${b.i.ID}:${b.HostIp || '0.0.0.0'}:${b.HostPort}:${b.dest}:${idx}`,
+        )}
         rows={bindings.map((b) => [
           b.i.Name,
-          <button className="text-[var(--accent)]" onClick={() => setPort(b.HostPort)}>
+          <button
+            type="button"
+            title={`填入端口 ${b.HostPort}`}
+            className="text-[var(--accent)] hover:underline cursor-pointer font-mono-num"
+            onClick={() => setPort(b.HostPort)}
+          >
             {b.HostIp || '0.0.0.0'}:{b.HostPort}
           </button>,
           b.dest,

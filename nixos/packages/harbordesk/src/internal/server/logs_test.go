@@ -283,3 +283,35 @@ func TestAuditWebDAVIsolationPreventsEvictingSecurityEvents(t *testing.T) {
 		t.Fatalf("expected WebDAV audit events capped at %d, got %d", workspaceWebDAVAuditCapacity, davCount)
 	}
 }
+
+func TestClassifyWorkspaceRequestCoversAdminRoutes(t *testing.T) {
+	cases := []struct {
+		method string
+		path   string
+		wantC  string
+		wantR  string
+		wantA  string
+	}{
+		{http.MethodPost, "/api/harbordesk/data-backups/jobs", "system", "data_backup", "create"},
+		{http.MethodPost, "/api/harbordesk/data-backups/jobs/bk-1/run", "system", "data_backup", "run"},
+		{http.MethodPost, "/api/harbordesk/data-backups/jobs/bk-1/restore", "system", "data_backup", "restore"},
+		{http.MethodPost, "/api/harbordesk/data-backups/usb-backup", "system", "data_backup", "usb_backup"},
+		{http.MethodPost, "/api/harbordesk/data-backups/jobs/bk-1/check", "system", "data_backup", "check"},
+		{http.MethodPost, "/api/harbordesk/data-backups/jobs/bk-1/unlock", "system", "data_backup", "unlock"},
+		{http.MethodPut, "/api/harbordesk/ups/settings", "system", "ups", "update"},
+		{http.MethodPost, "/api/harbordesk/ups/test", "system", "ups", "test"},
+		{http.MethodPost, "/api/harbordesk/restart", "system", "restart", "restart"},
+		{http.MethodPut, "/api/harbordesk/settings/management", "system", "settings", "update"},
+		{http.MethodPost, "/api/harbordesk/scripts", "scripts", "script", "create"},
+		{http.MethodPost, "/api/harbordesk/backups", "system", "backup", "backup"},
+		{http.MethodPut, "/api/harbordesk/notifications/settings", "system", "notifications", "update"},
+		{http.MethodPost, "/api/harbordesk/tasks/t1/cancel", "system", "task", "cancel"},
+	}
+	for _, tc := range cases {
+		comp, res, resLabel, action, actionLabel, _, skip := classifyWorkspaceRequest(tc.method, tc.path)
+		if skip || comp != tc.wantC || res != tc.wantR || action != tc.wantA || resLabel == "" || actionLabel == "" {
+			t.Errorf("%s %s => skip=%v comp=%q res=%q resLabel=%q action=%q actionLabel=%q (want %s/%s/%s)",
+				tc.method, tc.path, skip, comp, res, resLabel, action, actionLabel, tc.wantC, tc.wantR, tc.wantA)
+		}
+	}
+}

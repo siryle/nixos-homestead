@@ -446,7 +446,7 @@ export function MobileStatusStrip({
         <>
           <button
             type="button"
-            onClick={() => onOpenApp('settings')}
+            onClick={() => onOpenApp('resources')}
             className="hd-os-ms-item"
           >
             <span className="hd-os-ms-label">CPU</span>
@@ -456,7 +456,7 @@ export function MobileStatusStrip({
           </button>
           <button
             type="button"
-            onClick={() => onOpenApp('settings')}
+            onClick={() => onOpenApp('resources')}
             className="hd-os-ms-item"
           >
             <span className="hd-os-ms-label">内存</span>

@@ -79,7 +79,7 @@ export function ComposeConverterPanel({
         <button
           type="button"
           disabled={!result.yaml}
-          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
           onClick={() => onCreate(result.yaml)}
         >
           <Plus className="w-3.5 h-3.5" /> 新建应用栈

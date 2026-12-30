@@ -51,11 +51,9 @@ func (c *Client) CallWithTimeout(ctx context.Context, timeout time.Duration, act
 	if timeout <= 0 {
 		timeout = 25 * time.Second
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	var rawPayload json.RawMessage
 	if payload != nil {

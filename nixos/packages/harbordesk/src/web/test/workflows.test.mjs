@@ -557,7 +557,8 @@ test('network tabs merge workbench access into interfaces and diagnostics into r
   assert.equal(document.querySelector('input[aria-label="HTTP 管理端口"]').value,'8090');
   await click('取消');
   await click('路由与诊断');
-  assert.equal(document.querySelector('[aria-label="工作台访问"]'),null);
+  const mgmtPanel = document.querySelector('[aria-label="工作台访问"]');
+  assert.ok(!mgmtPanel || mgmtPanel.closest('.hidden') !== null, '工作台访问 must be hidden on routes tab');
   assert.ok(document.querySelector('[aria-label="连通性诊断"]'));
   assert.ok(document.body.textContent.includes('0.0.0.0:8090'));
   assert.ok([...document.querySelectorAll('header button')].some(b=>b.textContent.trim()==='刷新状态'));

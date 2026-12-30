@@ -2106,7 +2106,7 @@ func (s *Server) processAlertQueueDir(ctx context.Context, dir string) {
 			continue
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, ".bad") || strings.HasSuffix(name, ".failed") {
+		if strings.HasSuffix(name, ".bad") || strings.HasSuffix(name, ".failed") || strings.HasSuffix(name, ".attempts") {
 			if info, ierr := entry.Info(); ierr == nil && now.Sub(info.ModTime()) > 14*24*time.Hour {
 				_ = os.Remove(filepath.Join(dir, name))
 			}

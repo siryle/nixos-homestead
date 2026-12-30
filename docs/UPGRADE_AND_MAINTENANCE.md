@@ -81,7 +81,7 @@ sudo iptables -S homelab-docker-trusted | head -n 10
 - **跨大版本升级**（如 `26.11 → 27.05`）：
   1. 修改 `nixos/flake.nix` 中的 `nixpkgs` 分支，**不要修改** `system.stateVersion = "26.11"`。
   2. 执行 `nix --extra-experimental-features 'nix-command flakes' flake update nixpkgs --flake path:./nixos`。
-  3. 检查 [nixos/packages/harbordesk/default.nix](../nixos/packages/harbordesk/default.nix) 中的 Go `1.27.5` 源码覆盖：若新 `nixpkgs` 自带 Go 已 `>= 1.27.5`，可移除以加速构建。
+  3. 检查 [nixos/packages/harbordesk/default.nix](../nixos/packages/harbordesk/default.nix) 中的条件 Go `1.27.5` 源码覆盖（`lib.versionOlder go.version "1.27.5"`）：新 `nixpkgs` 自带 Go `>= 1.27.5` 时会自动跳过覆盖。
   4. 同步代码至 VMware 验证机（`192.168.80.129`，保留 VM 专属硬件与设置文件），验证构建、单测和 `lecoo-ec-hwmon.c` 内核模块编译：
      ```bash
      nix --extra-experimental-features 'nix-command flakes' flake check --no-write-lock-file path:./nixos
@@ -155,11 +155,14 @@ sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 
 | 日期 | 提交 / 世代 | 关键变化 |
 | --- | --- | --- |
+| 2026-12-29 | `a87beda` / `system-86-link` | 修复图表 `ResizeObserver` 回调 ref 绑定并合并 `NetworkView` 为 3 页签（接口与流量、路由与诊断、容器网络），HarborDesk `v1.4.9`（离线 ISO 仍为 `v1.3.6` / `da7b4a7`） |
+| 2026-12-29 | `63f4ee9` | 图表坐标轴外置并裁剪前导空值；移除 `https-proxy.nix` 与内置 DDNS，`InfraStatusCard` 精简为 3 卡片（数据备份、UPS 保护、SnapRAID） |
+| 2026-12-29 | `34cfd3a` | 新增 SQLite `system_metrics_history` 网络 Rx/Tx 与磁盘 I/O 历史采集与迁移，`ResourceView`（5 页签）与图表全面升级 |
 | 2026-12-29 | `46cfece` / `system-81-link` | UI 架构收敛：存储挂载迁入「文件空间 → 存储挂载」、工作台备份与灾难恢复常驻「控制面板 → 更新与备份」，HarborDesk `v1.4.3`（离线 ISO 仍为 `v1.3.6` / `da7b4a7`） |
 | 2026-12-29 | `6d7a540` / HarborDesk `v1.4.2` | 拆分独立桌面应用「数据备份」（含用户数据备份）与「UPS 保护」，镜像仓库/维护/栈备份整合至「容器与栈」，修复 v1.4.1 审计项 |
 | 2026-12-29 | `6e1ed87` / `system-79-link` | `/var/lib/harbordesk-alerts` 共享告警队列、管理员 TOTP 重置 UI、Restic 快照浏览/校验、`options.nix` 优先级修复，HarborDesk `v1.4.1` |
 | 2026-12-29 | `64dea9d` / `system-78-link` | 第二轮审计修复（备份锁/回滚、WebDAV 应用密码、TOTP 恢复与速率限制），HarborDesk `v1.4.0` |
-| 2026-12-29 | `89dee1a` / `system-77-link` | SnapRAID / Caddy HTTPS+DDNS 按需模块、任务中心异步备份、TOTP 2FA，HarborDesk `v1.3.9` |
+| 2026-12-29 | `89dee1a` / `system-77-link` | SnapRAID / Caddy HTTPS+DDNS 按需模块（注：`https-proxy.nix` 与内置 DDNS 已于 `63f4ee9` 移除）、任务中心异步备份、TOTP 2FA，HarborDesk `v1.3.9` |
 | 2026-12-29 | `6af63f5` / `system-76-link` | 上线 Restic/Rclone/USB 用户数据备份、NUT UPS 断电保护（`ups.nix`），落地全量审计修复，HarborDesk `v1.3.8` |
 | 2026-12-29 | `53eee49` / `system-75-link` | 适配企业微信自建应用通知、合并 SMART 自检至健康与休眠页、精简硬件卡片排版，HarborDesk `v1.3.7` |
 | 2026-12-29 | `cd4929c` / `system-74-link` | 新增 `docker.allowBridgeHostAccess = true`（`homelab-docker-trusted`），放行所有 Docker 桥接容器访问 HarborDesk、Samba（`445`）与宿主机网络端口 |

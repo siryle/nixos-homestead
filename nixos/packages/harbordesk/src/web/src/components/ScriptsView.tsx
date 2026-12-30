@@ -242,7 +242,7 @@ export function ScriptsView({ onToast }: { onToast: (msg: string) => void }) {
           <button
             type="button"
             onClick={() => setEditorTarget('new')}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors active:scale-[0.975]"
           >
             <Plus className="w-3.5 h-3.5" /> 新建脚本
           </button>
@@ -272,7 +272,7 @@ export function ScriptsView({ onToast }: { onToast: (msg: string) => void }) {
             <button
               type="button"
               onClick={() => setEditorTarget('new')}
-              className="mt-1 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="mt-1 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" /> 新建脚本
             </button>
@@ -380,7 +380,7 @@ export function ScriptsView({ onToast }: { onToast: (msg: string) => void }) {
                                   disabled={isBusy}
                                   title="在弹窗前台运行，关闭窗口即中断"
                                   onClick={() => setRunTarget(item)}
-                                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-[11.5px] font-medium cursor-pointer disabled:opacity-40 transition-colors"
                                 >
                                   <Zap className="w-3 h-3" /> 立即运行
                                 </button>

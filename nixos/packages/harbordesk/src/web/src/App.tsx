@@ -1274,6 +1274,7 @@ export default function App() {
             void refreshStatus();
             if (authUser && !isDemo) void refreshLive(authUser);
             if (isAdmin) void refreshHardware();
+            window.dispatchEvent(new Event('harbordesk:overview-refresh'));
           }}
           onPasswordChanged={() => void handleLogout()}
           onToast={showToast}

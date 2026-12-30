@@ -344,6 +344,22 @@ func (s *Server) handlePublicShareList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "sub": cleanSub})
 }
 
+// isContinuationRange reports whether an HTTP Range header requests a byte
+// offset strictly greater than 0 (e.g. "bytes=1024-2047" or "bytes=1024-").
+func isContinuationRange(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes=") {
+		return false
+	}
+	first, _, _ := strings.Cut(s[6:], ",")
+	startStr, _, ok := strings.Cut(strings.TrimSpace(first), "-")
+	if !ok || startStr == "" {
+		return false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	return err == nil && start > 0
+}
+
 // handlePublicShareRaw streams or 302-redirects shared files (supports 115 302 direct download!).
 func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
@@ -374,7 +390,9 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Count raw GETs too for capped links: omitting download=1 must not bypass a quota.
-	if r.Method == "GET" && (download || sh.MaxDownloads > 0) {
+	// Skip incrementing on non-initial Range requests (start > 0) so resumed/chunked
+	// downloads do not double-count against max_downloads.
+	if r.Method == "GET" && (download || sh.MaxDownloads > 0) && !isContinuationRange(r.Header.Get("Range")) {
 		if !s.reserveDownload(sh.ID) {
 			if target.Stream != nil {
 				target.Stream.Close()

@@ -112,7 +112,7 @@ export function MountEditorModal({
         <button
           type="button"
           disabled={busy}
-          className="rounded-lg px-4 py-2 text-xs bg-[var(--accent)] text-white disabled:opacity-40"
+          className="rounded-lg px-4 py-2 text-xs bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white disabled:opacity-40"
           onClick={() =>
             void run(async () => {
               if (!draft.name.trim()) throw new Error('请输入显示名称');

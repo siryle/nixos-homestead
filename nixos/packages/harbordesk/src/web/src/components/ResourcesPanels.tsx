@@ -99,7 +99,7 @@ export function VolumesPanel({
               setError('');
               setCreateOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> 新建数据卷
           </button>
@@ -205,7 +205,7 @@ export function VolumesPanel({
               <button
                 type="button"
                 onClick={() => void handleCreate().catch(() => {})}
-                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> 创建
               </button>
@@ -265,7 +265,7 @@ export function VolumesPanel({
                 className={`h-8 px-3.5 rounded-lg text-white text-xs font-semibold cursor-pointer ${
                   confirmVol.kind === 'remove'
                     ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]'
-                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
+                    : 'bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)]'
                 }`}
               >
                 {confirmVol.kind === 'backup' ? '开始备份' : '确认删除'}
@@ -475,7 +475,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" /> 新建网络
         </button>
@@ -596,7 +596,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleCreate()}
-                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1 h-8 px-3.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
                 <Plus className="w-3.5 h-3.5" /> {submitting ? '创建中…' : '创建'}
               </button>
@@ -771,7 +771,7 @@ export function NetworksPanel({ live = false, networks, onAction, onToast }: Net
                     .then(() => onToast?.('已复制 Compose 示例'))
                     .catch(() => onToast?.('复制失败，请手动选择'));
                 }}
-                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" /> 复制
               </button>

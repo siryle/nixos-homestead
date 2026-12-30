@@ -172,7 +172,7 @@ export function PublicShareView({ token }: { token: string }) {
             <button
               type="submit"
               disabled={unlocking}
-              className="px-4 rounded-lg bg-[var(--accent)] text-white disabled:opacity-60 cursor-pointer"
+              className="px-4 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white disabled:opacity-60 cursor-pointer"
             >
               {unlocking ? '验证中…' : '打开分享'}
             </button>

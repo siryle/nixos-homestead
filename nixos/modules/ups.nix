@@ -3,11 +3,6 @@
 let
   homestead = config.homestead;
   cfg = homestead.ups;
-  storageMount = homestead.storage.mountPoint;
-  dataPath =
-    if homestead.harbordesk.dataDir != null
-    then homestead.harbordesk.dataDir
-    else "${storageMount}/system/harbordesk";
   alertQueuePath = "/var/lib/harbordesk-alerts";
   nutMonUser = config.power.ups.upsmon.user or "nutmon";
 

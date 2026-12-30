@@ -6,6 +6,14 @@ import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { formatTime } from '../lib/format';
 import type { PageId } from '../types';
 
+export interface CollectorStatus {
+  failures?: number;
+  failCount?: number;
+  lastError?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
 export interface InfraStatus {
   snapraid: {
     installed: boolean;
@@ -26,6 +34,7 @@ export interface InfraStatus {
     chargePct?: number;
     runtimeSec?: number;
   };
+  collectors?: Record<string, CollectorStatus | number>;
 }
 
 export function formatUPSStateLabel(state: string): string {
@@ -47,13 +56,41 @@ export function formatUPSStateLabel(state: string): string {
   }
 }
 
-function pillClass(tone: 'ok' | 'warn' | 'muted') {
+function pillClass(tone: 'ok' | 'warn' | 'danger' | 'muted') {
   if (tone === 'ok') return 'border-[var(--success)]/35 bg-[var(--success-soft)] text-[var(--success)]';
   if (tone === 'warn') return 'border-[var(--warning)]/35 bg-[var(--warning-soft)] text-[var(--warning)]';
+  if (tone === 'danger') return 'border-[var(--danger)]/35 bg-[var(--danger-soft)] text-[var(--danger)]';
   return 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg-2)]';
 }
 
-export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
+function getFailedCollectors(collectors?: Record<string, CollectorStatus | number>): string[] {
+  if (!collectors || typeof collectors !== 'object') return [];
+  const out: string[] = [];
+  for (const [name, info] of Object.entries(collectors)) {
+    if (typeof info === 'number') {
+      if (info > 0) out.push(`${name}(${info})`);
+    } else if (info && typeof info === 'object') {
+      const count =
+        typeof info.failures === 'number'
+          ? info.failures
+          : typeof info.failCount === 'number'
+            ? info.failCount
+            : 0;
+      if (count > 0 || info.lastError || info.error) {
+        out.push(count > 0 ? `${name}(${count})` : name);
+      }
+    }
+  }
+  return out;
+}
+
+export function InfraStatusCard({
+  onOpenApp,
+  collectors,
+}: {
+  onOpenApp?: (page: PageId) => void;
+  collectors?: Record<string, CollectorStatus | number>;
+}) {
     const visible=useWindowVisible();
     const abortRef=useRef<AbortController|null>(null);
   const [data, setData] = useState<InfraStatus | null>(null);
@@ -86,10 +123,12 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
     const refresh=()=>void load();
     window.addEventListener('harbordesk:snapshot-refresh',refresh);
     window.addEventListener('harbordesk:files-refresh',refresh);
+    window.addEventListener('harbordesk:overview-refresh',refresh);
     return ()=>{
         abortRef.current?.abort();
         window.removeEventListener('harbordesk:snapshot-refresh',refresh);
         window.removeEventListener('harbordesk:files-refresh',refresh);
+        window.removeEventListener('harbordesk:overview-refresh',refresh);
     };
   },[load]);
   useVisibilityPoll(()=>void load(),15000,visible);
@@ -138,13 +177,15 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
         ? 'warn'
         : 'muted';
 
-  const upsTone: 'ok' | 'warn' | 'muted' = !data.ups.enabled
+  const upsTone: 'ok' | 'warn' | 'danger' | 'muted' = !data.ups.enabled
     ? 'muted'
     : data.ups.state === 'online'
       ? 'ok'
       : data.ups.state === 'disabled'
         ? 'muted'
-        : 'warn';
+        : data.ups.state === 'low_battery' || data.ups.state === 'unreachable'
+          ? 'danger'
+          : 'warn';
 
   const backupTone: 'ok' | 'warn' | 'muted' = data.backup.lastStatus === 'ok'
     ? 'ok'
@@ -167,9 +208,11 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
     ? '未启用'
     : `${formatUPSStateLabel(data.ups.state)}${data.ups.chargePct != null ? ` · ${data.ups.chargePct}%` : ''}`;
 
+  const failedCollectors = getFailedCollectors(collectors ?? data.collectors);
+
   const wrapClick = (
     action: (() => void) | undefined,
-    tone: 'ok' | 'warn' | 'muted',
+    tone: 'ok' | 'warn' | 'danger' | 'muted',
     icon: React.ReactNode,
     title: string,
     text: string,
@@ -198,8 +241,9 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
   };
 
   return (
-    <section aria-label="NAS 安全与保护概览" className="space-y-1.5 text-xs">
-      <div className="flex items-center justify-end">
+    <section aria-label="NAS 安全与保护概览" className="space-y-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-[var(--fg-2)]">安全与保护概览</span>
         <button
           type="button"
           onClick={() => void load()}
@@ -232,6 +276,11 @@ export function InfraStatusCard({onOpenApp}:{onOpenApp?:(page:PageId)=>void}){
           !data.snapraid.installed ? '未启用校验盘' : data.snapraid.summary || '已安装，待首次同步',
         )}
       </div>
+      {failedCollectors.length > 0 && (
+        <p role="status" className="m-0 text-[11px] text-[var(--warning)]">
+          部分采集器异常：{failedCollectors.join('、')}
+        </p>
+      )}
     </section>
   );
 }

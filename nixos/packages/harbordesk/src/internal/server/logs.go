@@ -888,6 +888,36 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 		} else if method == http.MethodDelete {
 			action, actionLabel = "delete", "删除备份"
 		}
+	case strings.HasPrefix(cleanPath, "/api/harbordesk/data-backups"):
+		component, resource, resLabel = "system", "data_backup", "数据备份"
+		if len(parts) >= 5 {
+			target = sanitizeAuditTarget(parts[4])
+		} else if len(parts) >= 4 {
+			target = sanitizeAuditTarget(parts[3])
+		}
+		switch {
+		case strings.HasSuffix(cleanPath, "/run"):
+			action, actionLabel = "run", "执行备份"
+		case strings.HasSuffix(cleanPath, "/restore"):
+			action, actionLabel = "restore", "恢复快照"
+		case strings.HasSuffix(cleanPath, "/usb-backup"):
+			action, actionLabel = "usb_backup", "USB 备份"
+		case strings.HasSuffix(cleanPath, "/check"):
+			action, actionLabel = "check", "校验仓库"
+		case strings.HasSuffix(cleanPath, "/unlock"):
+			action, actionLabel = "unlock", "解除仓库锁"
+		}
+	case strings.HasPrefix(cleanPath, "/api/harbordesk/ups"):
+		component, resource, resLabel = "system", "ups", "UPS 电源"
+		if len(parts) >= 4 {
+			target = sanitizeAuditTarget(parts[3])
+		}
+		if strings.HasSuffix(cleanPath, "/test") {
+			action, actionLabel = "test", "测试 UPS"
+		}
+	case strings.HasPrefix(cleanPath, "/api/harbordesk/restart"):
+		component, resource, resLabel = "system", "restart", "工作台服务"
+		action, actionLabel = "restart", "重启服务"
 	case strings.HasPrefix(cleanPath, "/api/harbordesk/tasks"):
 		component, resource, resLabel = "system", "task", "任务中心"
 		if len(parts) >= 4 {

@@ -254,7 +254,7 @@ export function LiveContainersPanel({
           footer={
             <button
               disabled={busy}
-              className="px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs"
+              className="px-4 py-2 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs"
               onClick={async () => {
                 setBusy(true);
                 setError('');

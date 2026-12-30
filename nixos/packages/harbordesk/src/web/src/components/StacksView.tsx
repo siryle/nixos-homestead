@@ -661,7 +661,7 @@ export function StacksView({
               <button
                 type="button"
                 onClick={() => setEditorModal({ initialTab: 'compose' })}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer transition-colors active:scale-[0.975]"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer transition-colors active:scale-[0.975]"
               >
                 <Plus className="w-3.5 h-3.5" /> 新建应用栈
               </button>
@@ -1081,7 +1081,7 @@ export function StacksView({
         {sub === 'updates' && !live && (
           <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
             <button
-              className="m-3 px-3 py-2 rounded-lg bg-[var(--accent)] text-white text-xs"
+              className="m-3 px-3 py-2 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs"
               onClick={() => void onAction('updates.check').catch(() => {})}
             >
               检查镜像更新
@@ -1131,7 +1131,7 @@ export function StacksView({
                           () => {},
                         )
                       }
-                      className="h-7 px-2.5 rounded-lg bg-[var(--accent)] text-white text-xs cursor-pointer"
+                      className="h-7 px-2.5 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs cursor-pointer"
                     >
                       手动升级
                     </button>
@@ -1339,7 +1339,7 @@ export function StacksView({
                 type="button"
                 disabled={savingAutomation}
                 onClick={() => void saveAutomation('images')}
-                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors"
               >
                 <Save className="w-3.5 h-3.5" /> {savingAutomation ? '保存中…' : '保存策略'}
               </button>
@@ -1641,7 +1641,7 @@ export function StacksView({
                 className={`h-8 px-3.5 rounded-lg text-white text-xs font-semibold cursor-pointer ${
                   confirmState.danger
                     ? 'bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)]'
-                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
+                    : 'bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)]'
                 }`}
               >
                 {confirmState.confirmLabel}

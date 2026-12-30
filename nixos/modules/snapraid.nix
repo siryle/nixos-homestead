@@ -11,6 +11,7 @@ let
   alertQueuePath = "/var/lib/harbordesk-alerts";
   adminName = homestead.admin.name;
   statusFile = "/var/lib/harbordesk-status/snapraid.json";
+  mountFailMarker = "/var/lib/harbordesk-status/snapraid-mount.failed";
   lockFile = "/run/harbordesk-snapraid.lock";
   dataMountDirs = lib.attrValues cfg.dataDisks;
   parityDirs = lib.unique (map builtins.dirOf cfg.parityFiles);
@@ -93,6 +94,8 @@ let
         if [ ! -d "$d" ]; then
           local msg="SnapRAID 所需目录不存在：$d"
           echo "ERROR: $msg" >&2
+          install -d -m 0755 -- "$(dirname ${lib.escapeShellArg mountFailMarker})" 2>/dev/null || true
+          touch ${lib.escapeShellArg mountFailMarker} 2>/dev/null || true
           write_status "$1" false 1 "$msg"
           emit_alert "critical" "SnapRAID 挂载点未就绪" "$msg" "snapraid:mount" false
           return 1
@@ -101,12 +104,17 @@ let
         if [ -z "$target" ] || [ "$target" = "/" ]; then
           local msg="SnapRAID 目录 $d 未挂载独立文件系统（拒绝写入根分区）"
           echo "ERROR: $msg" >&2
+          install -d -m 0755 -- "$(dirname ${lib.escapeShellArg mountFailMarker})" 2>/dev/null || true
+          touch ${lib.escapeShellArg mountFailMarker} 2>/dev/null || true
           write_status "$1" false 1 "$msg"
           emit_alert "critical" "SnapRAID 挂载点未挂载" "$msg" "snapraid:mount" false
           return 1
         fi
       done
-      emit_alert "info" "SnapRAID 挂载点已恢复" "所需挂载点已全部就绪。" "snapraid:mount" true
+      if [ -e ${lib.escapeShellArg mountFailMarker} ]; then
+        emit_alert "info" "SnapRAID 挂载点已恢复" "所需挂载点已全部就绪。" "snapraid:mount" true
+        rm -f -- ${lib.escapeShellArg mountFailMarker}
+      fi
       return 0
     }
   '';

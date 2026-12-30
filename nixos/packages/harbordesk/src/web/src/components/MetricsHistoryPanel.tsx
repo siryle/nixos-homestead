@@ -1,4 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useState, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
 import { Activity, Fan, Gauge, HardDrive, Network, RefreshCw, Thermometer } from 'lucide-react';
 import { request } from '../api';
 import { formatBytes } from '../lib/format';
@@ -51,8 +60,12 @@ function toFiniteOrNull(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
+export function normalizeUnixMs(unixSec: number): number {
+  return unixSec * (unixSec > 1e12 ? 1 : 1000);
+}
+
 function formatShortTime(unixSec: number, hours: RangeHours): string {
-  const d = new Date(unixSec * (unixSec > 1e12 ? 1 : 1000));
+  const d = new Date(normalizeUnixMs(unixSec));
   if (Number.isNaN(d.getTime())) return '—';
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
@@ -64,14 +77,11 @@ function formatShortTime(unixSec: number, hours: RangeHours): string {
   return `${hh}:${mm}`;
 }
 
-function formatAxisTime(unixSec: number, hours: RangeHours): string {
-  const d = new Date(unixSec * (unixSec > 1e12 ? 1 : 1000));
+export function formatAxisTime(unixSec: number, hours: RangeHours): string {
+  const d = new Date(normalizeUnixMs(unixSec));
   if (Number.isNaN(d.getTime())) return '';
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  if (hours >= 168) {
-    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:00`;
-  }
   if (hours >= 24) {
     return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hh}:${mm}`;
   }
@@ -114,7 +124,15 @@ function countValidPoints(series: SeriesDef[]): number {
   return maxValid;
 }
 
-function smoothSegmentPath(run: Array<{ x: number; y: number }>): string {
+function clampCoord(val: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, val));
+}
+
+function smoothSegmentPath(
+  run: Array<{ x: number; y: number }>,
+  minYCoord: number,
+  maxYCoord: number,
+): string {
   if (run.length < 2) return '';
   if (run.length === 2) {
     return `M${run[0].x.toFixed(1)},${run[0].y.toFixed(1)} L${run[1].x.toFixed(1)},${run[1].y.toFixed(1)}`;
@@ -126,9 +144,9 @@ function smoothSegmentPath(run: Array<{ x: number; y: number }>): string {
     const p2 = run[i + 1];
     const p3 = run[Math.min(run.length - 1, i + 2)];
     const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp1y = clampCoord(p1.y + (p2.y - p0.y) / 6, minYCoord, maxYCoord);
     const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    const cp2y = clampCoord(p2.y - (p3.y - p1.y) / 6, minYCoord, maxYCoord);
     d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
   }
   return d;
@@ -140,9 +158,15 @@ function buildEdgePaths(
   maxY: number,
   width: number,
   plotH: number,
-): { lineSegments: string[]; areaSegments: string[]; coords: Array<{ x: number; y: number } | null> } {
+): {
+  lineSegments: string[];
+  areaSegments: string[];
+  isolatedPoints: Array<{ x: number; y: number }>;
+  coords: Array<{ x: number; y: number } | null>;
+} {
   const n = values.length;
   const spanY = Math.max(maxY - minY, 0.001);
+  const maxYCoord = PAD_TOP + plotH;
   const coords: Array<{ x: number; y: number } | null> = values.map((v, i) => {
     if (v == null) return null;
     const x = n <= 1 ? width / 2 : (i / (n - 1)) * width;
@@ -153,15 +177,17 @@ function buildEdgePaths(
 
   const lineSegments: string[] = [];
   const areaSegments: string[] = [];
+  const isolatedPoints: Array<{ x: number; y: number }> = [];
   let run: Array<{ x: number; y: number }> = [];
 
   const flushRun = () => {
-    if (run.length >= 2) {
-      const lineD = smoothSegmentPath(run);
+    if (run.length === 1) {
+      isolatedPoints.push(run[0]);
+    } else if (run.length >= 2) {
+      const lineD = smoothSegmentPath(run, PAD_TOP, maxYCoord);
       lineSegments.push(lineD);
-      const baseY = PAD_TOP + plotH;
       areaSegments.push(
-        `${lineD} L${run[run.length - 1].x.toFixed(1)},${baseY.toFixed(1)} L${run[0].x.toFixed(1)},${baseY.toFixed(1)} Z`,
+        `${lineD} L${run[run.length - 1].x.toFixed(1)},${maxYCoord.toFixed(1)} L${run[0].x.toFixed(1)},${maxYCoord.toFixed(1)} Z`,
       );
     }
     run = [];
@@ -173,12 +199,53 @@ function buildEdgePaths(
   }
   flushRun();
 
-  return { lineSegments, areaSegments, coords };
+  return { lineSegments, areaSegments, isolatedPoints, coords };
+}
+
+function niceByteStep(maxVal: number, intervals: number): number {
+  const safeIntervals = Math.max(1, intervals);
+  const target = Math.max(maxVal, 1024) / safeIntervals;
+  let unit = 1;
+  while (unit < 1024 ** 4 && target / unit >= 1024) unit *= 1024;
+  const scaled = target / unit;
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(scaled, 1))));
+  const norm = scaled / mag;
+  const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+  let step = nice * mag * unit;
+  if (step >= unit * 1024 && unit < 1024 ** 4) {
+    const nextUnit = unit * 1024;
+    const nextScaled = target / nextUnit;
+    const nextNice = nextScaled <= 1 ? 1 : nextScaled <= 2 ? 2 : nextScaled <= 5 ? 5 : 10;
+    step = nextNice * nextUnit;
+  }
+  return step;
+}
+
+function niceDecimalStep(rawStep: number): number {
+  const safe = Math.max(rawStep, 0.01);
+  const mag = Math.pow(10, Math.floor(Math.log10(safe)));
+  const norm = safe / mag;
+  const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  return nice * mag;
+}
+
+function niceIntStep(rawStep: number): number {
+  const safe = Math.max(rawStep, 1);
+  const mag = Math.pow(10, Math.floor(Math.log10(safe)));
+  const norm = safe / mag;
+  const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+  return Math.max(1, Math.round(nice * mag));
 }
 
 function computeDynamicBounds(
   series: SeriesDef[],
-  opts: { floorZero?: boolean; minSpan?: number; fixed?: [number, number] },
+  opts: {
+    floorZero?: boolean;
+    minSpan?: number;
+    fixed?: [number, number];
+    yTickCount?: number;
+    tickMode?: 'default' | 'bytes' | 'load' | 'iops' | 'temp';
+  },
 ): [number, number] {
   if (opts.fixed) return opts.fixed;
   let min = Infinity;
@@ -194,15 +261,37 @@ function computeDynamicBounds(
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
     return [0, 100];
   }
+  const intervals = Math.max(1, (opts.yTickCount ?? 4) - 1);
   const minSpan = opts.minSpan ?? 10;
+  if (opts.tickMode === 'bytes') {
+    const step = niceByteStep(Math.max(max * 1.05, minSpan), intervals);
+    return [0, step * intervals];
+  }
+  if (opts.tickMode === 'load') {
+    const rawStep = Math.max(max * 1.15, minSpan) / intervals;
+    const step = niceDecimalStep(rawStep);
+    return [0, Number((step * intervals).toFixed(2))];
+  }
+  if (opts.tickMode === 'iops') {
+    const rawStep = Math.max(max * 1.15, minSpan) / intervals;
+    const step = niceIntStep(rawStep);
+    return [0, step * intervals];
+  }
+  if (opts.tickMode === 'temp') {
+    const pad = Math.max((max - min) * 0.2, 2);
+    const rawSpan = Math.max(max - min + pad * 2, minSpan);
+    const step = niceIntStep(rawSpan / intervals);
+    const loBase = Math.floor((min - pad) / step) * step;
+    const lo = loBase < 0 && min >= 0 ? 0 : loBase;
+    let hi = lo + step * intervals;
+    while (hi < max + 1) hi += step;
+    const adjustedLo = hi - step * intervals;
+    return [adjustedLo < 0 && min >= 0 ? 0 : adjustedLo, hi];
+  }
   if (opts.floorZero) {
     const top = Math.max(max * 1.18, minSpan);
-    if (minSpan >= 100) {
-      const step = minSpan >= 500 ? 100 : 10;
-      return [0, Math.ceil(top / step) * step];
-    }
-    if (top <= 2) return [0, Math.max(1, Math.ceil(top * 2) / 2)];
-    return [0, Math.ceil(top)];
+    const step = minSpan >= 100 ? niceIntStep(top / intervals) : Math.ceil(top / intervals);
+    return [0, step * intervals];
   }
   const pad = Math.max((max - min) * 0.2, 2);
   let lo = Math.floor(min - pad);
@@ -348,6 +437,7 @@ export interface EdgeChartCardProps {
   fixedRange?: [number, number];
   floorZero?: boolean;
   minSpan?: number;
+  tickMode?: 'default' | 'bytes' | 'load' | 'iops' | 'temp';
   emptySensorMessage?: string;
   tickUnit: string;
   formatTick?: (v: number) => string;
@@ -381,6 +471,7 @@ export function EdgeChartCard({
   fixedRange,
   floorZero,
   minSpan,
+  tickMode,
   emptySensorMessage,
   tickUnit,
   formatTick,
@@ -427,6 +518,8 @@ export function EdgeChartCard({
     fixed: fixedRange,
     floorZero,
     minSpan,
+    yTickCount,
+    tickMode,
   });
 
   const built = useMemo(
@@ -450,6 +543,7 @@ export function EdgeChartCard({
     hoverIndex - firstValidIdx < visiblePoints.length
       ? hoverIndex - firstValidIdx
       : null;
+  const hoverOutOfWindow = hoverIndex != null && activeLocalIdx == null;
 
   const activeX =
     activeLocalIdx != null && visiblePoints.length > 1
@@ -490,6 +584,45 @@ export function EdgeChartCard({
     onHoverIndex(firstValidIdx + localIdx);
   }
 
+  function handleKeyDown(e: KeyboardEvent<SVGSVGElement>) {
+    if (visiblePoints.length < 2) return;
+    if (e.key === 'Escape') {
+      if (hoverIndex != null) {
+        e.preventDefault();
+        onHoverIndex(null);
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const maxLocal = visiblePoints.length - 1;
+      const step = e.shiftKey ? Math.max(1, Math.round(maxLocal / 10)) : 1;
+      let nextLocal: number;
+      if (activeLocalIdx == null) {
+        nextLocal = e.key === 'ArrowLeft' ? maxLocal : 0;
+      } else {
+        nextLocal =
+          e.key === 'ArrowLeft'
+            ? Math.max(0, activeLocalIdx - step)
+            : Math.min(maxLocal, activeLocalIdx + step);
+      }
+      onHoverIndex(firstValidIdx + nextLocal);
+    }
+  }
+
+  const liveAnnouncement =
+    activeLocalIdx != null
+      ? `${title} ${formatShortTime(visiblePoints[activeLocalIdx].at, hours)} ` +
+        visibleSeries
+          .map((s) => {
+            const val = s.values[activeLocalIdx];
+            return `${s.label} ${val != null ? `${s.format(val)}${s.unit}` : '无数据'}`;
+          })
+          .join('，')
+      : hoverOutOfWindow
+        ? `${title} 此时段无数据`
+        : '';
+
   return (
     <div className="rounded-[14px] hd-card px-4 pt-3.5 pb-3 flex flex-col gap-2 min-w-0">
       <div className="flex flex-col gap-1.5 min-w-0">
@@ -512,7 +645,11 @@ export function EdgeChartCard({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {visibleSeries.map((s) => {
               const val =
-                activeLocalIdx != null ? s.values[activeLocalIdx] : latestMetricValue(s.values);
+                activeLocalIdx != null
+                  ? s.values[activeLocalIdx]
+                  : hoverOutOfWindow
+                    ? null
+                    : latestMetricValue(s.values);
               return (
                 <span key={s.key} className="inline-flex items-center gap-1.5 min-w-0 whitespace-nowrap">
                   <span
@@ -530,11 +667,13 @@ export function EdgeChartCard({
           <span className="text-[11px] font-mono-num tabular-nums text-[var(--fg-3)] shrink-0">
             {activeLocalIdx != null
               ? formatShortTime(visiblePoints[activeLocalIdx].at, hours)
-              : isTrimmed
-                ? `仅显示有效采样窗口（${formatShortTime(visiblePoints[0].at, hours)} 起）`
-                : showHoverHint
-                  ? '悬停曲线查看联动读数'
-                  : '最新'}
+              : hoverOutOfWindow
+                ? '此时段无数据'
+                : isTrimmed
+                  ? `仅显示有效采样窗口（${formatShortTime(visiblePoints[0].at, hours)} 起）`
+                  : showHoverHint
+                    ? '悬停曲线查看联动读数'
+                    : '最新'}
           </span>
         </div>
       </div>
@@ -578,11 +717,13 @@ export function EdgeChartCard({
             <svg
               viewBox={`0 0 ${width} ${plotH + PAD_TOP}`}
               style={{ height: plotH + PAD_TOP }}
-              className="w-full block select-none"
+              className="w-full block select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 rounded-sm"
               role="img"
               aria-label={title}
+              tabIndex={0}
               onMouseMove={handleMouseMove}
               onMouseLeave={() => onHoverIndex(null)}
+              onKeyDown={handleKeyDown}
             >
               <defs>
                 {built.map((s) => (
@@ -627,6 +768,15 @@ export function EdgeChartCard({
                       strokeWidth="1.8"
                       strokeLinejoin="round"
                       strokeLinecap="round"
+                    />
+                  ))}
+                  {s.isolatedPoints.map((pt, i) => (
+                    <circle
+                      key={`iso-${i}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r="2.6"
+                      fill={s.color}
                     />
                   ))}
                 </g>
@@ -676,6 +826,9 @@ export function EdgeChartCard({
               <span key={idx}>{lbl}</span>
             ))}
           </div>
+          <div className="sr-only" aria-live="polite">
+            {liveAnnouncement}
+          </div>
         </div>
       )}
     </div>
@@ -710,11 +863,13 @@ export function useMetricsHistory(hours: RangeHours) {
     return () => controller.abort();
   }, [hours, refreshTick]);
 
+  const refresh = useCallback(() => setRefreshTick((n) => n + 1), []);
+
   return {
     points,
     loading,
     error,
-    refresh: () => setRefreshTick((n) => n + 1),
+    refresh,
   };
 }
 
@@ -895,6 +1050,7 @@ export function MetricsHistoryPanel({
         fixedRange={heroMode === 'util' ? [0, 100] : undefined}
         floorZero={heroMode === 'load'}
         minSpan={heroMode === 'load' ? 1 : undefined}
+        tickMode={heroMode === 'load' ? 'load' : undefined}
         tickUnit={heroMode === 'util' ? '%' : ''}
         formatTick={heroMode === 'load' ? (v) => v.toFixed(1) : undefined}
         headerControls={heroControls}
@@ -915,6 +1071,7 @@ export function MetricsHistoryPanel({
           xTickCount={3}
           yTickCount={4}
           minSpan={10}
+          tickMode="temp"
           tickUnit="°"
           emptySensorMessage="暂无温度传感器数据"
           hoverIndex={hoverIndex}
@@ -979,6 +1136,9 @@ export function NetworkHistoryChart({
   hours: RangeHours;
 }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  useEffect(() => {
+    setHoverIndex(null);
+  }, [hours, points.length]);
   const series = useMemo<SeriesDef[]>(
     () => [
       {
@@ -1013,6 +1173,7 @@ export function NetworkHistoryChart({
       yTickCount={4}
       floorZero
       minSpan={1024}
+      tickMode="bytes"
       tickUnit=""
       formatTick={formatRateTick}
       emptySensorMessage="已开启网络吞吐持久化采样，每分钟记录 1 个数据点…"
@@ -1032,6 +1193,9 @@ export function DiskIOHistoryChart({
 }) {
   const [mode, setMode] = useState<'throughput' | 'iops'>('throughput');
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  useEffect(() => {
+    setHoverIndex(null);
+  }, [hours, points.length, mode]);
 
   const throughputSeries = useMemo<SeriesDef[]>(
     () => [
@@ -1114,6 +1278,7 @@ export function DiskIOHistoryChart({
       yTickCount={4}
       floorZero
       minSpan={mode === 'throughput' ? 1024 : 10}
+      tickMode={mode === 'throughput' ? 'bytes' : 'iops'}
       tickUnit=""
       formatTick={mode === 'throughput' ? formatRateTick : (v) => String(Math.round(v))}
       headerControls={controls}

@@ -304,7 +304,7 @@ export function ClassicSidebarShell({
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.id === 'tasks' && activeTaskCount > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent)] text-white text-[10px] font-semibold grid place-items-center font-mono-num">
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-btn)] text-white text-[10px] font-semibold grid place-items-center font-mono-num">
                     {activeTaskCount}
                   </span>
                 )}

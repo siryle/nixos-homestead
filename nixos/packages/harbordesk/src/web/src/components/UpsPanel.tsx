@@ -479,7 +479,7 @@ export function UpsPanel({
               type="button"
               disabled={saving || testing || !view || loading}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] bg-[var(--accent-btn)] hover:bg-[var(--accent-btn-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
             >
               <Save className="w-3.5 h-3.5" /> {saving ? '保存中…' : '保存设置'}
             </button>
