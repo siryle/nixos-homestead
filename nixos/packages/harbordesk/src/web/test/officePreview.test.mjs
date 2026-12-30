@@ -438,4 +438,10 @@ test('fileMeta labels, QuickLookModal, and PublicShareView wiring cover docx, xl
   assert.match(adapter, /\.xlsx.*kind: 'xlsx'/);
   assert.match(adapter, /\.pptx.*kind: 'pptx'/);
   assert.doesNotMatch(adapter, /\.doc\b|\.xls\b|\.ppt\b/);
+
+  const filesView = readFileSync(resolve(webRoot, 'src/components/FilesView.tsx'), 'utf8');
+  const openItemMatch = filesView.match(/function openItem\(f: DemoFile\) \{[\s\S]*?\n  \}/);
+  assert.ok(openItemMatch, 'FilesView should define openItem');
+  assert.match(openItemMatch[0], /setQuickLookId\(f\.id\)/);
+  assert.doesNotMatch(openItemMatch[0], /onToast\(`QuickLook 预览：/);
 });

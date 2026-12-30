@@ -935,25 +935,8 @@ export function FilesView({
       );
       return;
     }
-    if (
-      f.kind === 'yaml' ||
-      f.kind === 'json' ||
-      f.kind === 'md' ||
-      f.kind === 'env' ||
-      f.kind === 'img' ||
-      f.kind === 'vid' ||
-      f.kind === 'text' ||
-      f.kind === 'audio' ||
-      f.kind === 'pdf' ||
-      f.kind === 'dxf' ||
-      f.kind === 'vsdx' ||
-      f.kind === 'archive' ||
-      f.kind === 'file'
-    ) {
-      setQuickLookId(f.id);
-    } else {
-      onToast(`QuickLook 预览：${f.name}`);
-    }
+    // All non-directory items open in QuickLookModal (which renders format previews or a download fallback).
+    setQuickLookId(f.id);
   }
 
   const viewControls = (

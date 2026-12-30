@@ -1,6 +1,6 @@
 {
-  "version": "1.5.2",
-  "hash": "f5efd28b1a8b168fa81560cbf4eb92e60eb8518faeb506809245652c19862b55",
+  "version": "1.5.3",
+  "hash": "225a4d3ae79ec9d621c2d7561afc8610ff7833ada344f40255d5edbb45fb7197",
   "files": {
     "Makefile": "7348811aa6ba7e8061380a9ae35bbc5241ab8e8d6ef4ed0433833b0dfe76239d",
     "cmd/harbordesk-syshelper/main.go": "dc15a966ddfc88a140abb5dc74cdcba8f803018ba08dfb64be56f5b5f0a8762c",
@@ -183,7 +183,7 @@
     "web/src/components/FileContextModal.tsx": "b5f79497116a46031c6ed19b8a5c15cd9f60d3d47c2ea10e3f5af179498094b7",
     "web/src/components/FileIcons.tsx": "6ed9f4bcc5f06271406f375aa4dbe45c5491ca0eabca466bbced5c7e6d2d09e7",
     "web/src/components/FileSearchModal.tsx": "7dc4744cf017b4d5ca1b7f49b870690b918d73957f3b081d9f280a4672e9f9da",
-    "web/src/components/FilesView.tsx": "0c293f88db7ddbe6692a232c35e1c4635cf234e4d5e870691ed23c25850ac21c",
+    "web/src/components/FilesView.tsx": "fc5ae2ca5147171cd2210d6d9b89fd37472891677272a86b9f5b961352e2f968",
     "web/src/components/HostOverviewStrip.tsx": "f9849c04dbd887bdd269683c8c247c046cb9fdcdcff6a85ec71f2b38192f46b2",
     "web/src/components/ImagesPanel.tsx": "eb412e04606e490217e3a3609883d2765ac677fdbea6fa7af54f5b3cda2b7cb4",
     "web/src/components/InfraStatusCard.tsx": "9d807aad6068807bb959c02a892c2c2877bab17f56f9e4395665154d283085c2",
