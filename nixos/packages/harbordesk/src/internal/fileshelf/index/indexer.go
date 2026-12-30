@@ -236,6 +236,8 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 	// zero SQLite writes during periodic scans.
 	type existingMeta struct {
 		name  string
+		ext   string
+		kind  string
 		size  int64
 		isDir bool
 		mtime int64
@@ -244,16 +246,16 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 	existing := make(map[string]existingMeta)
 	useInMemoryDiff := false
 	if reader := idx.searchDB.Reader(); reader != nil {
-		rows, err := reader.QueryContext(ctx, `SELECT rel_path, name, size, is_dir, mtime FROM file_entries WHERE mount_id = ?`, m.ID)
+		rows, err := reader.QueryContext(ctx, `SELECT rel_path, name, ext, kind, size, is_dir, mtime FROM file_entries WHERE mount_id = ?`, m.ID)
 		if err != nil {
 			return 0, err
 		}
 		overflow := false
 		for rows.Next() {
-			var relPath, name string
+			var relPath, name, ext, kind string
 			var size, mtime int64
 			var isDirInt int
-			if err := rows.Scan(&relPath, &name, &size, &isDirInt, &mtime); err != nil {
+			if err := rows.Scan(&relPath, &name, &ext, &kind, &size, &isDirInt, &mtime); err != nil {
 				_ = rows.Close()
 				return 0, err
 			}
@@ -263,6 +265,8 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 			}
 			existing[relPath] = existingMeta{
 				name:  name,
+				ext:   ext,
+				kind:  kind,
 				size:  size,
 				isDir: isDirInt == 1,
 				mtime: mtime,
@@ -311,7 +315,8 @@ func (idx *Indexer) reindexMountCount(ctx context.Context, m *store.Mount, onBat
 		if useInMemoryDiff {
 			if ex, ok := existing[rel]; ok {
 				delete(existing, rel)
-				if ex.name == name && ex.size == size && ex.isDir == isDir && ex.mtime == mtime {
+				kind, ext, _, _ := fsops.ClassifyFile(name, isDir)
+				if ex.name == name && ex.ext == ext && ex.kind == kind && ex.size == size && ex.isDir == isDir && ex.mtime == mtime {
 					if pendingProgress >= reindexBatchSize && onBatch != nil {
 						onBatch(pendingProgress)
 						pendingProgress = 0

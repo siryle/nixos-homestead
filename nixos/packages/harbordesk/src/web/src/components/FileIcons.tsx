@@ -1,5 +1,13 @@
-import { useEffect, useState } from 'react';
-import { Film, FileArchive, FileText, Music, Play } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import {
+  Film,
+  FileArchive,
+  FileSpreadsheet,
+  FileText,
+  Music,
+  Play,
+  Presentation,
+} from 'lucide-react';
 import type { DemoFile } from '../types';
 
 const EXT_COLORS: Record<string, string> = {
@@ -125,6 +133,7 @@ export function PhotoThumb({
 }: {
   className?: string;
 }) {
+  const gradId = `hdSky-${useId().replace(/:/g, '')}`;
   return (
     <div
       className={`${className} rounded-xl overflow-hidden bg-[var(--hover)] shadow-xs shrink-0`}
@@ -135,12 +144,12 @@ export function PhotoThumb({
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id="hdSky" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#3B82F6" />
             <stop offset="100%" stopColor="#BFDBFE" />
           </linearGradient>
         </defs>
-        <rect width="116" height="84" fill="url(#hdSky)" />
+        <rect width="116" height="84" fill={`url(#${gradId})`} />
         <circle cx="88" cy="22" r="9" fill="#FEF08A" />
         <path
           d="M0 70 L32 34 L58 58 L82 40 L116 70 L116 84 L0 84 Z"
@@ -218,6 +227,45 @@ export function FileGlyph({
           className="w-5 h-5 rounded object-cover shrink-0 border border-[var(--border)]"
         />
       );
+    }
+    if (kind === 'xlsx') {
+      return (
+        <FileSpreadsheet
+          className="w-5 h-5 shrink-0"
+          style={{ color: EXT_COLORS.XLSX }}
+        />
+      );
+    }
+    if (kind === 'pptx') {
+      return (
+        <Presentation
+          className="w-5 h-5 shrink-0"
+          style={{ color: EXT_COLORS.PPTX }}
+        />
+      );
+    }
+    const smExt = fileExtension(
+      name,
+      kind === 'docx'
+        ? 'DOCX'
+        : kind === 'pdf'
+          ? 'PDF'
+          : kind === 'dxf'
+            ? 'DXF'
+            : kind === 'vsdx'
+              ? 'VSDX'
+              : '',
+    );
+    const smColor =
+      smExt === 'DOCX' ||
+      smExt === 'PDF' ||
+      smExt === 'DXF' ||
+      smExt === 'VSDX' ||
+      smExt === 'VSDM'
+        ? EXT_COLORS[smExt]
+        : undefined;
+    if (smColor) {
+      return <FileText className="w-5 h-5 shrink-0" style={{ color: smColor }} />;
     }
     return <FileText className="w-5 h-5 text-[var(--fg-2)] shrink-0" />;
   }

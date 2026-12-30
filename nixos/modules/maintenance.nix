@@ -43,10 +43,12 @@ let
       ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
     fi
     if [ "$can_queue" -eq 1 ]; then
-      id="smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$"
       tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/smart-XXXXXX.json.tmp" 2>/dev/null || true)"
-      dest="$queue_dir/$id.json"
       if [ -n "$tmp" ]; then
+        suffix="''${tmp##*/}"
+        suffix="''${suffix#smart-}"
+        suffix="''${suffix%.json.tmp}"
+        dest="$queue_dir/smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$-$suffix.json"
         if ${pkgs.jq}/bin/jq -n \
           --arg event "smart" \
           --arg severity "$severity" \
@@ -102,7 +104,6 @@ let
 
     at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
     safe_unit="$(printf '%s' "$unit" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
-    id="unit-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$safe_unit-$$"
     title="系统服务异常：$unit"
     dedup_key="systemd:$unit"
 
@@ -119,10 +120,13 @@ let
     fi
 
     tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/unit-XXXXXX.json.tmp" 2>/dev/null || true)"
-    dest="$queue_dir/$id.json"
     if [ -z "$tmp" ]; then
       exit 0
     fi
+    suffix="''${tmp##*/}"
+    suffix="''${suffix#unit-}"
+    suffix="''${suffix%.json.tmp}"
+    dest="$queue_dir/unit-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$safe_unit-$$-$suffix.json"
 
     if ! ${pkgs.jq}/bin/jq -n \
       --arg event "systemd" \
@@ -179,6 +183,13 @@ let
       [ ];
 in
 {
+  assertions = [
+    {
+      assertion = lib.all (lib.hasSuffix ".service") cfg.unitAlerts.units;
+      message = "All entries in homestead.maintenance.unitAlerts.units must end with \".service\".";
+    }
+  ];
+
   nix.gc = {
     automatic = cfg.gc.enable;
     dates = cfg.gc.dates;

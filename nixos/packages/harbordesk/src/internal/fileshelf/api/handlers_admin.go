@@ -404,7 +404,7 @@ func (s *Server) handleAdmin115Dirs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var dirs []map[string]string
+	dirs := make([]map[string]string, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir {
 			dirs = append(dirs, map[string]string{"id": e.ID, "name": e.Name})

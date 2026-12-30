@@ -140,16 +140,9 @@ const EMPTY_JOB_FORM: JobFormState = {
   notifyOnFailure: true,
 };
 
-function splitLines(text: string): string[] {
+function splitList(text: string, allowComma = false): string[] {
   return text
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function splitSourcePaths(text: string): string[] {
-  return text
-    .split(/[\r\n,，]+/)
+    .split(allowComma ? /[\r\n,，]+/ : /\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -190,6 +183,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   const [restoring, setRestoring] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const optimisticJobsRef = useRef<
+    Map<string, { prevLastRunAt?: string; sawRunning: boolean; startedAt: number }>
+  >(new Map());
   const snapReqSeq = useRef(0);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [snapFiles, setSnapFiles] = useState<Array<{ name: string; type: string; path: string; size?: number }>>([]);
@@ -216,6 +212,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       ]);
       if (ac.signal.aborted) return;
       const errs: string[] = [];
+      const serverRunningIds = new Set<string>(
+        stRes.status === 'fulfilled' && Array.isArray(stRes.value?.runningJobIds)
+          ? stRes.value.runningJobIds
+          : [],
+      );
       if (stRes.status === 'fulfilled' && stRes.value) setStatus(stRes.value);
       else if (stRes.status === 'rejected') errs.push((stRes.reason as Error)?.message || '状态读取失败');
       if (jobsRes.status === 'fulfilled') {
@@ -224,9 +225,28 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         setRunningIds((prev) => {
           const next = { ...prev };
           let changed = false;
-          for (const j of list) {
-            if (!j.running && next[j.id] === false) {
-              delete next[j.id];
+          const byId = new Map(list.map((j) => [j.id, j]));
+          for (const [id, entry] of Array.from(optimisticJobsRef.current.entries())) {
+            const j = byId.get(id);
+            const serverRunning = Boolean(j?.running) || serverRunningIds.has(id);
+            if (serverRunning) {
+              entry.sawRunning = true;
+            } else if (
+              !j ||
+              entry.sawRunning ||
+              j.lastRunAt !== entry.prevLastRunAt ||
+              Date.now() - entry.startedAt > 15000
+            ) {
+              optimisticJobsRef.current.delete(id);
+              if (next[id]) {
+                delete next[id];
+                changed = true;
+              }
+            }
+          }
+          for (const id of Object.keys(next)) {
+            if (!optimisticJobsRef.current.has(id) && !serverRunningIds.has(id) && !byId.get(id)?.running) {
+              delete next[id];
               changed = true;
             }
           }
@@ -326,7 +346,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
   async function saveJob() {
     if (!jobModal || savingJob) return;
     const trimmedName = jobModal.name.trim();
-    const sources = splitLines(jobModal.sourcePathsText);
+    const sources = splitList(jobModal.sourcePathsText);
     const trimmedTarget = jobModal.target.trim();
     if (!trimmedName || sources.length === 0 || !trimmedTarget) {
       setJobModalError('请填写任务名称、源目录和目标位置');
@@ -343,7 +363,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         sourcePaths: sources,
         target: trimmedTarget,
         schedule: jobModal.schedule,
-        excludes: splitLines(jobModal.excludesText),
+        excludes: splitList(jobModal.excludesText),
         ...(jobModal.kind === 'restic' && jobModal.resticPassword
           ? { resticPassword: jobModal.resticPassword }
           : {}),
@@ -385,6 +405,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function runJobNow(job: DataBackupJob, dryRun = false) {
     if (runningIds[job.id] || job.running) return;
+    optimisticJobsRef.current.set(job.id, {
+      prevLastRunAt: job.lastRunAt,
+      sawRunning: false,
+      startedAt: Date.now(),
+    });
     setRunningIds((prev) => ({ ...prev, [job.id]: true }));
     try {
       const res = await request<{ task?: { id: string }; summary?: string }>(
@@ -396,6 +421,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         onToast(`已提交任务「${job.name}${dryRun ? '（演练）' : ''}」，可在操作中心查看进度`);
       } else {
         onToast(res.summary || `${job.name} 执行完成`);
+        optimisticJobsRef.current.delete(job.id);
         setRunningIds((prev) => {
           const next = { ...prev };
           delete next[job.id];
@@ -403,16 +429,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
         });
       }
       await loadAll();
-      if (res.task) {
-        // Clear optimistic marker once loadAll refreshes the authoritative server state.
-        setRunningIds((prev) => {
-          const next = { ...prev };
-          delete next[job.id];
-          return next;
-        });
-      }
     } catch (e) {
       onToast(`执行失败：${(e as Error).message}`);
+      optimisticJobsRef.current.delete(job.id);
       setRunningIds((prev) => {
         const next = { ...prev };
         delete next[job.id];
@@ -542,7 +561,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
 
   async function handleUsbBackup(dryRun = false) {
     if (!usbMount || usbBusy) return;
-    const sources = splitSourcePaths(usbSources);
+    const sources = splitList(usbSources, true);
     if (sources.length === 0) {
       onToast('请填写至少一个要备份的源目录');
       return;

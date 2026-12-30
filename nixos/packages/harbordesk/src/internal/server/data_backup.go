@@ -835,9 +835,104 @@ func (m *dataBackupManager) status(ctx context.Context) DataBackupStatus {
 	return st
 }
 
-// validateRcloneConfig is a misconfiguration guard (blocking type = local and
-// out-of-bounds alias local paths), not a full sandbox against arbitrary
-// composite/chained rclone backends that wrap local paths.
+func isRcloneRemoteRef(target string) bool {
+	if strings.HasPrefix(target, ":") {
+		return false
+	}
+	return reRcloneRemote.MatchString(target) && (strings.IndexByte(target, '/') < 0 || strings.IndexByte(target, ':') < strings.IndexByte(target, '/'))
+}
+
+func validateRcloneLocalRef(section, field, target, dataDir string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 不能为空", section, field)
+	}
+	if strings.HasPrefix(target, ":") {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 禁止使用连接串语法", section, field)
+	}
+	if isRcloneRemoteRef(target) {
+		return nil
+	}
+	if strings.ContainsAny(target, "\x00\r\n") {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 路径无效", section, field)
+	}
+	if !strings.HasPrefix(target, "/") {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 本地路径必须为绝对路径", section, field)
+	}
+	for _, seg := range strings.Split(target, "/") {
+		if seg == ".." {
+			return fmt.Errorf("rclone 配置 [%s] 的 %s 路径不能包含 '..'", section, field)
+		}
+	}
+	cleaned := path.Clean(target)
+	resolved, err := resolveBackupPathWithAncestor(cleaned)
+	if err != nil {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 路径解析失败：%w", section, field, err)
+	}
+	if isProtectedSystemPath(cleaned, dataDir) || isProtectedSystemPath(resolved, dataDir) {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 禁止指向 HarborDesk 系统或数据库目录", section, field)
+	}
+	okClean, okResolved := false, false
+	for _, prefix := range []string{"/srv/storage/", "/srv/pools/", "/mnt/"} {
+		if strings.HasPrefix(cleaned, prefix) {
+			okClean = true
+		}
+		if strings.HasPrefix(resolved, prefix) {
+			okResolved = true
+		}
+	}
+	if !okClean || !okResolved {
+		return fmt.Errorf("rclone 配置 [%s] 的 %s 本地路径必须位于 /srv/storage/、/srv/pools/ 或 /mnt/ 子目录下", section, field)
+	}
+	return nil
+}
+
+func splitRcloneUpstreams(raw string) []string {
+	var tokens []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			if cur.Len() > 0 {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+func stripUnionUpstreamMode(tok string) string {
+	for _, suffix := range []string{":ro", ":nc", ":ff"} {
+		if strings.HasSuffix(tok, suffix) {
+			return strings.TrimSuffix(tok, suffix)
+		}
+	}
+	return tok
+}
+
+// validateRcloneConfig is a misconfiguration guard (blocking type = local,
+// connection-string backends, and out-of-bounds local paths in alias or
+// composite/wrapper backends such as crypt, compress, chunker, cache, hasher,
+// union, and combine).
 func validateRcloneConfig(conf, dataDir string) error {
 	if strings.TrimSpace(conf) == "" {
 		return nil
@@ -845,6 +940,7 @@ func validateRcloneConfig(conf, dataDir string) error {
 	section := ""
 	rType := ""
 	remoteVal := ""
+	upstreamsVal := ""
 	checkSection := func() error {
 		if section == "" {
 			return nil
@@ -853,46 +949,36 @@ func validateRcloneConfig(conf, dataDir string) error {
 		if typ == "local" {
 			return fmt.Errorf("rclone 配置 [%s] 禁止使用 type = local（请直接使用本地路径作为源或目标）", section)
 		}
-		if typ == "alias" {
-			target := strings.TrimSpace(remoteVal)
-			if target == "" {
-				return fmt.Errorf("rclone 配置 [%s] 的 alias remote 不能为空", section)
-			}
-			// Check if alias points to a local path (no remote: prefix before any slash).
-			isRemote := reRcloneRemote.MatchString(target) && (strings.IndexByte(target, '/') < 0 || strings.IndexByte(target, ':') < strings.IndexByte(target, '/'))
-			if !isRemote {
-				if strings.ContainsAny(target, "\x00\r\n") {
-					return fmt.Errorf("rclone 配置 [%s] 的 alias 路径无效", section)
-				}
-				if !strings.HasPrefix(target, "/") {
-					return fmt.Errorf("rclone 配置 [%s] 的 alias 本地路径必须为绝对路径", section)
-				}
-				for _, seg := range strings.Split(target, "/") {
-					if seg == ".." {
-						return fmt.Errorf("rclone 配置 [%s] 的 alias 路径不能包含 '..'", section)
-					}
-				}
-				cleaned := path.Clean(target)
-				resolved, err := resolveBackupPathWithAncestor(cleaned)
-				if err != nil {
-					return fmt.Errorf("rclone 配置 [%s] 的 alias 路径解析失败：%w", section, err)
-				}
-				if isProtectedSystemPath(cleaned, dataDir) || isProtectedSystemPath(resolved, dataDir) {
-					return fmt.Errorf("rclone 配置 [%s] 的 alias 禁止指向 HarborDesk 系统或数据库目录", section)
-				}
-				okClean, okResolved := false, false
-				for _, prefix := range []string{"/srv/storage/", "/srv/pools/", "/mnt/"} {
-					if strings.HasPrefix(cleaned, prefix) {
-						okClean = true
-					}
-					if strings.HasPrefix(resolved, prefix) {
-						okResolved = true
-					}
-				}
-				if !okClean || !okResolved {
-					return fmt.Errorf("rclone 配置 [%s] 的 alias 本地路径必须位于 /srv/storage/、/srv/pools/ 或 /mnt/ 子目录下", section)
+		switch typ {
+		case "alias", "crypt", "compress", "chunker", "cache", "hasher", "symlink":
+			if typ == "alias" || strings.TrimSpace(remoteVal) != "" {
+				if err := validateRcloneLocalRef(section, typ+" remote", remoteVal, dataDir); err != nil {
+					return err
 				}
 			}
+		case "union":
+			for _, tok := range splitRcloneUpstreams(upstreamsVal) {
+				target := stripUnionUpstreamMode(tok)
+				if err := validateRcloneLocalRef(section, "union upstreams", target, dataDir); err != nil {
+					return err
+				}
+			}
+		case "combine":
+			for _, tok := range splitRcloneUpstreams(upstreamsVal) {
+				target := tok
+				if _, rhs, ok := strings.Cut(tok, "="); ok {
+					target = rhs
+				}
+				if err := validateRcloneLocalRef(section, "combine upstreams", target, dataDir); err != nil {
+					return err
+				}
+			}
+		}
+		if strings.HasPrefix(strings.TrimSpace(remoteVal), ":") {
+			return fmt.Errorf("rclone 配置 [%s] 的 remote 禁止使用连接串语法", section)
+		}
+		if strings.HasPrefix(strings.TrimSpace(upstreamsVal), ":") {
+			return fmt.Errorf("rclone 配置 [%s] 的 upstreams 禁止使用连接串语法", section)
 		}
 		return nil
 	}
@@ -908,6 +994,7 @@ func validateRcloneConfig(conf, dataDir string) error {
 			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 			rType = ""
 			remoteVal = ""
+			upstreamsVal = ""
 			continue
 		}
 		k, v, ok := strings.Cut(trimmed, "=")
@@ -919,6 +1006,8 @@ func validateRcloneConfig(conf, dataDir string) error {
 			rType = strings.TrimSpace(v)
 		case "remote":
 			remoteVal = strings.TrimSpace(v)
+		case "upstreams":
+			upstreamsVal = strings.TrimSpace(v)
 		}
 	}
 	return checkSection()
@@ -1524,6 +1613,15 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 	}
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
+	}
+	if strings.HasPrefix(job.Target, "/") {
+		current, err := m.captureVolumes(ctx, []string{job.Target})
+		if err != nil {
+			return "", err
+		}
+		if err := checkBackupVolumeIdentities(job.Volumes, current); err != nil {
+			return "", err
+		}
 	}
 	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {
@@ -2544,6 +2642,15 @@ func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (str
 	}
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
+	}
+	if strings.HasPrefix(job.Target, "/") {
+		current, err := m.captureVolumes(ctx, []string{job.Target})
+		if err != nil {
+			return "", err
+		}
+		if err := checkBackupVolumeIdentities(job.Volumes, current); err != nil {
+			return "", err
+		}
 	}
 	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
 	if err != nil {

@@ -52,7 +52,7 @@ jobs:
           # Flag PEM private key headers and common high-confidence token prefixes.
           # Use -e so patterns starting with '-' are never parsed as git-grep options.
           key_re='-----''BEGIN (RSA |OPENSSH |EC |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----'
-          tok_re='(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{32,})'
+          tok_re='(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xoxb-[A-Za-z0-9-]{20,}|gitea_[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{32,})'
           grep_rc=0
           git grep -nI -E -e "$key_re|$tok_re" -- . ':(exclude).gitea/workflows/ci.yml' ':(exclude)nixos/packages/harbordesk/src/.version-state.json' || grep_rc=$?
           if [ "$grep_rc" -eq 0 ]; then
@@ -89,6 +89,7 @@ jobs:
             exit 1
           fi
           npm ci
+          npm audit --omit=dev --audit-level=high
           npm run typecheck
           npm test
           npm run build
@@ -253,11 +254,27 @@ jobs:
                 };
                 modules = [ hw ./nixos/modules ];
               };
+              customSambaBlocked = nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                specialArgs = {
+                  host = baseHost // {
+                    samba = baseHost.samba // {
+                      shares = { bad = "custom/harbordesk"; };
+                    };
+                    harbordesk = baseHost.harbordesk // {
+                      dataDir = "/srv/storage/custom/harbordesk";
+                    };
+                  };
+                };
+                modules = [ hw ./nixos/modules ];
+              };
             in
             let
               upsPortSystem = upsOnly.config.power.ups.upsmon.monitor.ups.system;
               upsV6System = upsIpv6.config.power.ups.upsmon.monitor.ups.system;
               customExcludes = customSnapraid.config.services.snapraid.exclude;
+              customSyshelperRw = customSnapraid.config.systemd.services.harbordesk-syshelper.serviceConfig.ReadWritePaths;
+              customSambaBlockedOk = builtins.any (a: !a.assertion && nixpkgs.lib.hasInfix "dataDir" a.message) customSambaBlocked.config.assertions;
               wsddExtra = customSnapraid.config.services.samba-wsdd.extraOptions;
               extHdEnv = extended.config.systemd.services.harbordesk.environment;
               extAvahiHarbordesk = builtins.hasAttr "harbordesk" extended.config.services.avahi.extraServiceFiles;
@@ -266,6 +283,8 @@ jobs:
             assert upsPortSystem == "ups@10.10.10.2:3493";
             assert upsV6System == "ups@[fe80::1]";
             assert builtins.elem "/custom/harbordesk/" customExcludes;
+            assert builtins.elem "/srv/storage/custom/harbordesk" customSyshelperRw;
+            assert customSambaBlockedOk;
             assert builtins.elem "eno2" wsddExtra;
             assert extHdEnv.HARBORDESK_COOKIE_SECURE == "1";
             assert extHdEnv.HARBORDESK_TRUSTED_PROXIES == "10.0.0.1/32";
@@ -275,10 +294,11 @@ jobs:
               upsMode = extended.config.power.ups.mode;
               snapraid = extended.config.services.snapraid.enable;
               upsOnlyGroup = upsOnly.config.users.users.nutmon.extraGroups;
-              inherit upsPortSystem upsV6System extAvahiHarbordesk customAvahiHarbordesk;
+              inherit upsPortSystem upsV6System extAvahiHarbordesk customAvahiHarbordesk customSambaBlockedOk;
               cookieSecureEnv = extHdEnv.HARBORDESK_COOKIE_SECURE;
               trustedProxiesEnv = extHdEnv.HARBORDESK_TRUSTED_PROXIES;
               customDataDirExcluded = builtins.elem "/custom/harbordesk/" customExcludes;
+              customDataDirInSyshelperRw = builtins.elem "/srv/storage/custom/harbordesk" customSyshelperRw;
               wsddExtraOptions = wsddExtra;
             }
           '

@@ -835,13 +835,17 @@ export function EdgeChartCard({
   );
 }
 
-export function useMetricsHistory(hours: RangeHours) {
+export function useMetricsHistory(hours: RangeHours, enabled = true) {
   const [points, setPoints] = useState<MetricsHistoryPoint[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(enabled);
   const [error, setError] = useState<string>('');
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setError('');
@@ -861,7 +865,7 @@ export function useMetricsHistory(hours: RangeHours) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [hours, refreshTick]);
+  }, [hours, refreshTick, enabled]);
 
   const refresh = useCallback(() => setRefreshTick((n) => n + 1), []);
 
@@ -894,7 +898,7 @@ export function MetricsHistoryPanel({
   const hours = controlledHours ?? localHours;
   const setHours = onHoursChange ?? setLocalHours;
   const managedExternally = controlledPoints !== undefined;
-  const internal = useMetricsHistory(managedExternally ? 24 : hours);
+  const internal = useMetricsHistory(hours, !managedExternally);
   const points = managedExternally ? controlledPoints! : internal.points;
   const loading = managedExternally ? Boolean(controlledLoading) : internal.loading;
   const error = managedExternally ? (controlledError ?? '') : internal.error;

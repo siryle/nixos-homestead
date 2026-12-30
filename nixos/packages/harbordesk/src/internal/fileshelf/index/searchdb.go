@@ -11,7 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const walCheckpointThresholdBytes = 4 << 20 // 4 MiB
+const (
+	walCheckpointThresholdBytes = 4 << 20 // 4 MiB
+	metaKeyClassifierVersion    = "classifier_version"
+	currentClassifierVersion    = "2"
+)
 
 // SearchDB holds the disposable FTS5 search index in its own SQLite database
 // (cache/search-index.db) so large directory trees never bloat harbordesk.db or
@@ -137,6 +141,10 @@ END;
 CREATE INDEX IF NOT EXISTS idx_file_entries_dir_mtime_id ON file_entries(is_dir DESC, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_file_entries_mount_kind_dir_mtime_id ON file_entries(mount_id, kind, is_dir DESC, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_file_entries_mount_dir_size ON file_entries(mount_id, is_dir, size DESC);
+CREATE TABLE IF NOT EXISTS meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 `
 	if _, err := s.SQL.Exec(schema); err != nil {
 		return err
@@ -146,7 +154,37 @@ CREATE INDEX IF NOT EXISTS idx_file_entries_mount_dir_size ON file_entries(mount
 			return err
 		}
 	}
-	return nil
+	return s.migrateClassifierVersion()
+}
+
+func (s *SearchDB) migrateClassifierVersion() error {
+	var cur string
+	err := s.SQL.QueryRow(`SELECT value FROM meta WHERE key = ?`, metaKeyClassifierVersion).Scan(&cur)
+	if err == nil && cur == currentClassifierVersion {
+		return nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	tx, err := s.SQL.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`UPDATE file_entries SET kind = 'document' WHERE is_dir = 0 AND lower(ext) = 'docx' AND kind != 'document'`,
+		`UPDATE file_entries SET kind = 'spreadsheet' WHERE is_dir = 0 AND lower(ext) = 'xlsx' AND kind != 'spreadsheet'`,
+		`UPDATE file_entries SET kind = 'presentation' WHERE is_dir = 0 AND lower(ext) = 'pptx' AND kind != 'presentation'`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, metaKeyClassifierVersion, currentClassifierVersion); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SearchDB) hasColumn(table, col string) bool {

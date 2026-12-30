@@ -196,6 +196,7 @@ export function FilesView({
   const [trashConfirm, setTrashConfirm] = useState<string | null>(null);
   const [multiMode, setMultiMode] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
+  const [zipDownloading, setZipDownloading] = useState(false);
   const [deleteSelection, setDeleteSelection] = useState<DemoFile[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [quickLookId, setQuickLookId] = useState<string | null>(null);
@@ -443,14 +444,26 @@ export function FilesView({
   }, [contextMenu]);
 
   async function downloadZipPaths(mountId: string, paths: string[]) {
+    if (zipDownloading) return;
+    setZipDownloading(true);
     try {
       const response = await fetch('/api/files/zip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mountId: Number(mountId), paths }),
       });
-      if (!response.ok)
-        throw new Error((await response.json()).error || '打包下载失败');
+      if (!response.ok) {
+        let message = `打包下载失败（HTTP ${response.status}）`;
+        try {
+          const body = await response.json();
+          if (body && typeof body.error === 'string' && body.error) {
+            message = body.error;
+          }
+        } catch {
+          // Non-JSON error response; keep HTTP status fallback.
+        }
+        throw new Error(message);
+      }
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
@@ -459,6 +472,8 @@ export function FilesView({
       window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e) {
       onToast((e as Error).message);
+    } finally {
+      setZipDownloading(false);
     }
   }
 
@@ -1210,13 +1225,13 @@ export function FilesView({
             </span>
             <button
               type="button"
-              disabled={!checked.length}
+              disabled={!checked.length || zipDownloading}
               onClick={() =>
                 live ? void zipSelected() : onToast('演示模式不下载真实文件')
               }
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs disabled:opacity-40 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" /> 打包下载
+              <Download className="w-3.5 h-3.5" /> {zipDownloading ? '打包中…' : '打包下载'}
             </button>
             <button
               type="button"

@@ -559,9 +559,6 @@ let
       }
 
       case "$MODE" in
-        status|list|info)
-          # Read-only actions do not contend for the deployment mutex.
-          ;;
         pull|update|build|pull_build|pull_switch|update_switch|switch|set_channel_build|set_channel|rollback|switch-gen|gc)
           mkdir -p /run/lock
           exec 9>/run/lock/homestead-deploy.lock
@@ -625,11 +622,19 @@ let
           if [ ! -e "/nix/var/nix/profiles/system-''${TARGET_GEN}-link" ]; then
             fail 1 "系统世代 #$TARGET_GEN 不存在"
           fi
+          prev_gen="$(readlink /nix/var/nix/profiles/system 2>/dev/null || true)"
           echo "=== switch to generation #$TARGET_GEN ==="
           if ! nix-env -p /nix/var/nix/profiles/system --switch-generation "$TARGET_GEN"; then
             fail 1 "切换 profile 至世代 #$TARGET_GEN 失败"
           fi
           if ! /nix/var/nix/profiles/system/bin/switch-to-configuration switch; then
+            if [ -n "$prev_gen" ] && [[ "$prev_gen" =~ ^system-([0-9]+)-link$ ]]; then
+              echo "[WARN] 激活失败，正在恢复 profile 链接至世代 #''${BASH_REMATCH[1]}"
+              nix-env -p /nix/var/nix/profiles/system --switch-generation "''${BASH_REMATCH[1]}" || true
+            elif [ -n "$prev_gen" ] && [ -e "$prev_gen" ]; then
+              echo "[WARN] 激活失败，正在恢复 profile 链接至 $prev_gen"
+              nix-env -p /nix/var/nix/profiles/system --set "$prev_gen" || true
+            fi
             fail 1 "激活世代 #$TARGET_GEN 失败"
           fi
           RESULT_PATH="$(readlink -f /run/current-system)"
@@ -732,6 +737,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
         "-socket" socketPath
         "-group" adminName
         "-state-dir" stateDir
+        "-data-dir" dataPath
         "-protect-paths" protectPaths
         "-flake-root" flakeRoot
         "-flake-attr" flakeAttr

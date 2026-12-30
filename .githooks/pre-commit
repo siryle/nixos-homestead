@@ -21,10 +21,12 @@ if ! command -v node >/dev/null 2>&1; then
   exit 0
 fi
 
-# Avoid computing a hash from unstaged HarborDesk functional edits that aren't in this commit.
+# Avoid computing a hash from unstaged or untracked HarborDesk functional edits that aren't in this commit.
 unstaged="$(git diff --name-only -- "${hd_rel}/" || true)"
-if [ -n "${unstaged}" ]; then
-  unstaged_functional="$(
+untracked="$(git ls-files --others --exclude-standard -- "${hd_rel}/" || true)"
+dirty_candidates="$(printf '%s\n%s\n' "${unstaged}" "${untracked}" | sed '/^$/d' | sort -u || true)"
+if [ -n "${dirty_candidates}" ]; then
+  dirty_functional="$(
     HD_BUMP_SCRIPT="${bump_script}" HD_REL_PREFIX="${hd_rel}/" node --input-type=module -e '
       import fs from "node:fs";
       import { pathToFileURL } from "node:url";
@@ -36,13 +38,13 @@ if [ -n "${unstaged}" ]; then
         const rel = raw.startsWith(HD_REL_PREFIX) ? raw.slice(HD_REL_PREFIX.length) : raw;
         if (isFunctionalFile(rel)) console.log(raw);
       }
-    ' <<< "${unstaged}"
+    ' <<< "${dirty_candidates}"
   )"
-  if [ -n "${unstaged_functional}" ]; then
-    echo "[pre-commit] WARNING: unstaged functional changes exist under ${hd_rel}/; HarborDesk version bump check was SKIPPED!" >&2
-    echo "[pre-commit]          Unstaged functional files (first 5):" >&2
-    printf '%s\n' "${unstaged_functional}" | head -n 5 | sed 's/^/[pre-commit]            - /' >&2
-    echo "[pre-commit]          Stage/stash them or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
+  if [ -n "${dirty_functional}" ]; then
+    echo "[pre-commit] WARNING: unstaged or untracked functional changes exist under ${hd_rel}/; HarborDesk version bump check was SKIPPED!" >&2
+    echo "[pre-commit]          Affected functional files (first 5):" >&2
+    printf '%s\n' "${dirty_functional}" | sed -n '1,5p' | sed 's/^/[pre-commit]            - /' >&2
+    echo "[pre-commit]          Stage/stash/remove them or run: node ${hd_rel}/scripts/bump-version.mjs" >&2
     echo "[pre-commit]          (Skipping this check may cause CI version-consistency failure.)" >&2
     exit 0
   fi

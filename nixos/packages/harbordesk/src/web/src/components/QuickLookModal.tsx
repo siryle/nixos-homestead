@@ -292,12 +292,19 @@ export function QuickLookModal({
       )
         return;
       if (editing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        item.kind === 'pptx' &&
+        document.querySelector('[data-pptx-viewer]')
+      ) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && prev) onSelect(prev);
       if (e.key === 'ArrowRight' && next) onSelect(next);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editing, save, prev, next, onSelect]);
+  }, [editing, save, prev, next, onSelect, item.kind]);
 
   const Icon =
     item.kind === 'img'
@@ -975,15 +982,18 @@ export function QuickLookModal({
               )}
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const folderSegs = (item.folder ?? '')
+                    .split('/')
+                    .filter(Boolean)
+                    .map(encodeURIComponent);
+                  const fallbackWebdav = `/dav/${encodeURIComponent(item.mount)}/${folderSegs.length ? `${folderSegs.join('/')}/` : ''}${encodeURIComponent(item.name)}`;
                   void copyText(
-                    location.origin +
-                      (item.webdavUrl ??
-                        '/dav/' + item.mount + '/' + item.name),
+                    location.origin + (item.webdavUrl ?? fallbackWebdav),
                   )
                     .then(() => onToast('已复制 WebDAV 地址'))
-                    .catch(() => onToast('复制失败，请手动复制'))
-                }
+                    .catch(() => onToast('复制失败，请手动复制'));
+                }}
                 className="w-full inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--fg)] hover:bg-[var(--hover)] cursor-pointer transition-colors"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> 复制 WebDAV 地址

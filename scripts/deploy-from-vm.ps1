@@ -310,11 +310,21 @@ if ($VmKey -and -not (Test-Path -LiteralPath $VmKey)) {
 if ($ProdKey -and -not (Test-Path -LiteralPath $ProdKey)) {
     Write-WarnMsg "Production SSH key file not found: $ProdKey (proceeding without -i)"
 }
-if ((-not $VmKnownHosts) -or (-not (Test-Path -LiteralPath $VmKnownHosts))) {
-    Write-WarnMsg "VmKnownHosts is unset or missing; SSH to $VmTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -VmKnownHosts for strict host-key verification."
+if ($VmKnownHosts) {
+    if (-not (Test-Path -LiteralPath $VmKnownHosts)) {
+        throw "VM known_hosts file not found: $VmKnownHosts"
+    }
 }
-if ((-not $SkipProd) -and ((-not $ProdKnownHosts) -or (-not (Test-Path -LiteralPath $ProdKnownHosts)))) {
-    Write-WarnMsg "ProdKnownHosts is unset or missing; SSH to $ProdTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -ProdKnownHosts for strict host-key verification."
+else {
+    Write-WarnMsg "VmKnownHosts is unset; SSH to $VmTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -VmKnownHosts for strict host-key verification."
+}
+if ($ProdKnownHosts) {
+    if (-not (Test-Path -LiteralPath $ProdKnownHosts)) {
+        throw "Production known_hosts file not found: $ProdKnownHosts"
+    }
+}
+elseif (-not $SkipProd) {
+    Write-WarnMsg "ProdKnownHosts is unset; SSH to $ProdTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -ProdKnownHosts for strict host-key verification."
 }
 $VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
 $VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
@@ -432,6 +442,7 @@ PRESERVE_VM_HOMESERVER=$qPreserveFlag
 BUILD_ISO=$qBuildIsoFlag
 VM_REPO=$qVmRepoPath
 
+mkdir -p "`$WORK" && chmod 0700 "`$WORK"
 mkdir -p "`$WORK/src"
 tar -xzf "`$ARCHIVE" -C "`$WORK/src"
 
@@ -631,6 +642,7 @@ SKIP_LEGACY_DB_CHECK=$qSkipLegacyFlag
 AUTO_ROLLBACK=$qAutoRollbackFlag
 PREV_SYSTEM=$qPrevSystem
 SWITCH_ATTEMPTED=0
+GIT_MERGED=0
 
 if [[ ! "`$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
   echo "ERROR: Invalid TOPLEVEL path: `$TOPLEVEL" >&2
@@ -646,6 +658,7 @@ fi
 
 rollback_prod() {
   local rc="`${1:-1}"
+  trap - INT TERM
   if [ "`$AUTO_ROLLBACK" != "1" ]; then
     exit "`$rc"
   fi
@@ -668,6 +681,19 @@ rollback_prod() {
   fi
   exit "`$rc"
 }
+
+on_interrupt() {
+  local sig="`${1:-TERM}"
+  local rc=143
+  if [ "`$sig" = "INT" ]; then rc=130; fi
+  trap - INT TERM
+  if [ "`$AUTO_ROLLBACK" = "1" ] && { [ "`$SWITCH_ATTEMPTED" -eq 1 ] || [ "`$GIT_MERGED" -eq 1 ]; }; then
+    rollback_prod "`$rc"
+  fi
+  exit "`$rc"
+}
+trap 'on_interrupt INT' INT
+trap 'on_interrupt TERM' TERM
 
 if [ "`$MISSING_COUNT" -gt 0 ]; then
   echo "Importing `$MISSING_COUNT Nix store path(s)..."
@@ -703,12 +729,14 @@ if [ -d "`$PROD_REPO/.git" ]; then
   echo "Fast-forwarding `$PROD_REPO from bundle..."
   git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" fetch "`$PROD_TMP/repo.bundle" HEAD
   git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" merge --ff-only FETCH_HEAD
+  GIT_MERGED=1
 fi
 
 echo "Activating `$TOPLEVEL..."
 SWITCH_ATTEMPTED=1
 nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL" || rollback_prod `$?
 "`$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod `$?
+trap - INT TERM
 "@
         [System.IO.File]::WriteAllText($LocalApplySh, (Normalize-LF $ApplyScript), $Utf8NoBom)
         Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalApplySh, "${ProdTarget}:$ProdTmpDir/apply.sh")) -ErrorMessage "Failed to upload apply script to prod"
@@ -726,8 +754,22 @@ nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL" || rollback_prod `$?
         $qHdUnit = ConvertTo-BashSingleQuoted "$ToplevelPath/etc/systemd/system/harbordesk.service"
         $qMissingErr = ConvertTo-BashSingleQuoted "ERROR: harbordesk-check-release not found or not executable at $ToplevelPath/sw/bin/harbordesk-check-release while harbordesk.service is present; failing healthcheck!"
         $qSkipInfo = ConvertTo-BashSingleQuoted "INFO: harbordesk.service not present in $ToplevelPath; skipping HarborDesk healthcheck."
+        $checkRemoteCmd = "if [ -x $qCheckBin ]; then out=`$(mktemp); trap 'rm -f `"`$out`"' EXIT; if $qCheckBin >`"`$out`" 2>&1; then cat `"`$out`"; else rc=`$?; cat `"`$out`" >&2; if grep -qiE 'permission denied|operation not permitted' `"`$out`"; then exit 77; fi; exit `"`$rc`"; fi; elif [ -e $qHdUnit ]; then echo $qMissingErr >&2; exit 1; else echo $qSkipInfo; fi"
         try {
-            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "if [ -x $qCheckBin ]; then $qCheckBin; elif [ -e $qHdUnit ]; then echo $qMissingErr >&2; exit 1; else echo $qSkipInfo; fi")) -ErrorMessage "Production healthchecks failed"
+            & ssh @ProdSshArgs $ProdTarget $checkRemoteCmd
+            $checkRc = $LASTEXITCODE
+            if ($checkRc -eq 77) {
+                Write-Info "Non-sudo healthcheck hit permission denied (ProdUser '$ProdUser' may differ from admin.name); retrying harbordesk-check-release via sudo..."
+                if ($null -ne $SudoPassword) {
+                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' $qCheckBin")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Production healthchecks failed"
+                }
+                else {
+                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo $qCheckBin")) -ErrorMessage "Production healthchecks failed"
+                }
+            }
+            elseif ($checkRc -ne 0) {
+                throw "Production healthchecks failed (exit code $checkRc)"
+            }
         }
         catch {
             if ($AutoRollback -and $PrevSystem -match '^/nix/store/[A-Za-z0-9._+-]+$') {

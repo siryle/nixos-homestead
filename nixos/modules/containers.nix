@@ -500,8 +500,14 @@ in
       NoNewPrivileges = true;
       PrivateTmp = true;
       ProtectHome = true;
+      ProtectHostname = true;
+      ProtectClock = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
       LockPersonality = true;
       RestrictRealtime = true;
+      RestrictSUIDSGID = true;
       SystemCallArchitectures = "native";
     };
   };

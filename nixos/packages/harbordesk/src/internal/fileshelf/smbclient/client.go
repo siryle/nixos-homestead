@@ -432,6 +432,11 @@ func (c *Conn) StreamZip(w io.Writer, relPaths []string) error {
 
 	var add func(rel, arcPrefix string) error
 	add = func(rel, arcPrefix string) error {
+		if c.ctx != nil {
+			if err := c.ctx.Err(); err != nil {
+				return err
+			}
+		}
 		fi, err := c.Stat(rel)
 		if err != nil {
 			return err
@@ -453,6 +458,11 @@ func (c *Conn) StreamZip(w io.Writer, relPaths []string) error {
 				return err
 			}
 			for _, e := range entries {
+				if c.ctx != nil {
+					if err := c.ctx.Err(); err != nil {
+						return err
+					}
+				}
 				if strings.EqualFold(e.Name(), fsops.TrashDirName) || e.Name() == "." || e.Name() == ".." || e.Mode()&os.ModeSymlink != 0 {
 					continue
 				}
@@ -489,6 +499,11 @@ func (c *Conn) StreamZip(w io.Writer, relPaths []string) error {
 	}
 
 	for _, rel := range relPaths {
+		if c.ctx != nil {
+			if err := c.ctx.Err(); err != nil {
+				return err
+			}
+		}
 		clean := fsops.NormalizeRel(rel)
 		base := path.Base(clean)
 		if clean == "" {

@@ -109,9 +109,23 @@ function normalizeZipPath(baseDir: string, target: string): string {
   return stack.join('/');
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const err = new Error('已取消解析');
+  err.name = 'AbortError';
+  throw err;
+}
+
 function parseXml(text: string): Document {
   const parser = new DOMParser();
-  return parser.parseFromString(text, 'application/xml');
+  const doc = parser.parseFromString(text, 'application/xml');
+  const parserError =
+    doc.getElementsByTagName('parsererror').length > 0 ||
+    doc.getElementsByTagNameNS('*', 'parsererror').length > 0;
+  if (parserError) {
+    throw new Error('表格 XML 格式损坏，无法解析');
+  }
+  return doc;
 }
 
 function getChildrenByLocalName(el: Element | Document, name: string): Element[] {
@@ -180,25 +194,26 @@ function resolveColor(colorEl: Element | null, themeColors: string[]): string | 
   return undefined;
 }
 
+const DEFAULT_THEME_COLORS = [
+  '#FFFFFF', '#000000', '#EEECE1', '#1F497D',
+  '#4F81BD', '#C0504D', '#9BBB59', '#8064A2',
+  '#4BACC6', '#F79646', '#0000FF', '#800080',
+];
+
 function parseThemeColors(xml: string): string[] {
   // Default Office theme order: lt1(0), dk1(1), lt2(2), dk2(3), accent1..6(4..9), hlink(10), folHlink(11)
-  const fallback = [
-    '#FFFFFF', '#000000', '#EEECE1', '#1F497D',
-    '#4F81BD', '#C0504D', '#9BBB59', '#8064A2',
-    '#4BACC6', '#F79646', '#0000FF', '#800080',
-  ];
   const doc = parseXml(xml);
   const clrScheme = Array.from(doc.getElementsByTagName('*')).find((el) => el.localName === 'clrScheme');
-  if (!clrScheme) return fallback;
+  if (!clrScheme) return [...DEFAULT_THEME_COLORS];
   const keys = ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'];
   return keys.map((key, i) => {
     const node = getFirstChildByLocalName(clrScheme, key);
-    if (!node) return fallback[i];
+    if (!node) return DEFAULT_THEME_COLORS[i];
     const srgb = getFirstChildByLocalName(node, 'srgbClr');
     if (srgb && getAttr(srgb, 'val')) return `#${getAttr(srgb, 'val')!.slice(-6)}`;
     const sys = getFirstChildByLocalName(node, 'sysClr');
     if (sys && getAttr(sys, 'lastClr')) return `#${getAttr(sys, 'lastClr')!.slice(-6)}`;
-    return fallback[i];
+    return DEFAULT_THEME_COLORS[i];
   });
 }
 
@@ -225,6 +240,16 @@ interface ParsedStyleTable {
   cellXfs: Array<{ numFmtId: number; style: XlsxCellStyle }>;
 }
 
+function isBoolStyleEnabled(el: Element | null, isUnderline = false): boolean {
+  if (!el) return false;
+  const val = getAttr(el, 'val');
+  if (val === null) return true;
+  const lower = val.trim().toLowerCase();
+  if (lower === '0' || lower === 'false') return false;
+  if (isUnderline && lower === 'none') return false;
+  return true;
+}
+
 function parseStyles(xml: string, themeColors: string[]): ParsedStyleTable {
   const doc = parseXml(xml);
   const root = doc.documentElement;
@@ -245,10 +270,10 @@ function parseStyles(xml: string, themeColors: string[]): ParsedStyleTable {
       const sz = getFirstChildByLocalName(f, 'sz');
       const szVal = sz ? Number(getAttr(sz, 'val')) : undefined;
       fonts.push({
-        bold: Boolean(getFirstChildByLocalName(f, 'b')),
-        italic: Boolean(getFirstChildByLocalName(f, 'i')),
-        underline: Boolean(getFirstChildByLocalName(f, 'u')),
-        strike: Boolean(getFirstChildByLocalName(f, 'strike')),
+        bold: isBoolStyleEnabled(getFirstChildByLocalName(f, 'b')),
+        italic: isBoolStyleEnabled(getFirstChildByLocalName(f, 'i')),
+        underline: isBoolStyleEnabled(getFirstChildByLocalName(f, 'u'), true),
+        strike: isBoolStyleEnabled(getFirstChildByLocalName(f, 'strike')),
         fontSize: szVal && Number.isFinite(szVal) ? Math.max(10, Math.min(28, szVal)) : undefined,
         fontColor: resolveColor(getFirstChildByLocalName(f, 'color'), themeColors),
       });
@@ -315,21 +340,36 @@ function parseStyles(xml: string, themeColors: string[]): ParsedStyleTable {
   return { numFmts, cellXfs };
 }
 
-function isDateFormat(numFmtId: number, customCode?: string): boolean {
-  if (BUILTIN_DATE_FMTS.has(numFmtId)) return true;
-  if (!customCode) return false;
-  // Strip quoted literals, escaped chars, and [bracketed] conditions/colors before inspecting tokens.
-  const stripped = customCode
+function stripFormatLiterals(code: string): string {
+  return code
     .split(';')[0]
     .replace(/"[^"]*"/g, '')
     .replace(/\\./g, '')
     .replace(/\[[^\]]*\]/g, '')
     .toLowerCase();
-  return /[ymdh]/.test(stripped) || /s/.test(stripped);
+}
+
+function isDateFormat(numFmtId: number, customCode?: string): boolean {
+  if (BUILTIN_DATE_FMTS.has(numFmtId)) return true;
+  if (!customCode) return false;
+  const firstSection = customCode.split(';')[0];
+  const hasElapsedTime = /\[(?:h+|m+|s+)\]/i.test(firstSection);
+  const stripped = stripFormatLiterals(customCode);
+  const withoutFracSec = stripped.replace(/s\.0+/g, 's');
+  // Numeric formats such as "0.00 USD", "0.00 m", "0.00 hPa" must not be treated as dates.
+  if (/[0#]/.test(withoutFracSec)) return false;
+  if (hasElapsedTime) return true;
+  return /(?:^|[^a-z])(?:y{1,4}|m{1,5}|d{1,4}|h{1,2}|s{1,2}|am\/pm|a\/p)(?:[^a-z]|$)/.test(
+    withoutFracSec,
+  );
 }
 
 function formatExcelDate(serial: number, date1904: boolean, customCode?: string, numFmtId = 14): string {
-  const days = date1904 ? serial + 1462 : serial;
+  if (!date1904 && Math.floor(serial) === 60) {
+    return '1900-02-29';
+  }
+  const adjustedSerial = !date1904 && serial >= 1 && serial < 60 ? serial + 1 : serial;
+  const days = date1904 ? adjustedSerial + 1462 : adjustedSerial;
   // Excel 1900 epoch quirk treats 1900 as a leap year; subtracting 25569 yields Unix days.
   const utcMs = Math.round((days - 25569) * 86400 * 1000);
   if (!Number.isFinite(utcMs)) return String(serial);
@@ -341,9 +381,20 @@ function formatExcelDate(serial: number, date1904: boolean, customCode?: string,
   const hh = pad(d.getUTCHours());
   const mm = pad(d.getUTCMinutes());
   const ss = pad(d.getUTCSeconds());
-  const lower = (customCode ?? '').toLowerCase();
-  const hasTime = (numFmtId >= 18 && numFmtId <= 22) || numFmtId === 45 || numFmtId === 46 || numFmtId === 47 || /h|s/.test(lower);
-  const onlyTime = (numFmtId >= 18 && numFmtId <= 21) || numFmtId === 45 || numFmtId === 46 || numFmtId === 47 || (!/[yd]/.test(lower) && /h/.test(lower));
+  const stripped = customCode ? stripFormatLiterals(customCode) : '';
+  const hasTime =
+    (numFmtId >= 18 && numFmtId <= 22) ||
+    numFmtId === 45 ||
+    numFmtId === 46 ||
+    numFmtId === 47 ||
+    /(?:^|[^a-z])(?:h{1,2}|s{1,2})(?:[^a-z]|$)/.test(stripped);
+  const onlyTime =
+    (numFmtId >= 18 && numFmtId <= 21) ||
+    numFmtId === 45 ||
+    numFmtId === 46 ||
+    numFmtId === 47 ||
+    (!/(?:^|[^a-z])(?:y{1,4}|d{1,4})(?:[^a-z]|$)/.test(stripped) &&
+      /(?:^|[^a-z])h{1,2}(?:[^a-z]|$)/.test(stripped));
   if (onlyTime) return `${hh}:${mm}:${ss}`;
   if (hasTime && (d.getUTCHours() || d.getUTCMinutes() || d.getUTCSeconds())) {
     return `${y}-${m}-${day} ${hh}:${mm}`;
@@ -355,8 +406,9 @@ function formatNumericValue(val: number, numFmtId: number, customCode?: string):
   if (!Number.isFinite(val)) return String(val);
   if (numFmtId === 9) return `${Math.round(val * 100)}%`;
   if (numFmtId === 10) return `${(val * 100).toFixed(2)}%`;
-  if (customCode && customCode.includes('%')) {
-    const decimals = /\.([0#]+)/.exec(customCode)?.[1].length ?? 0;
+  const stripped = customCode ? stripFormatLiterals(customCode) : '';
+  if (stripped.includes('%')) {
+    const decimals = /\.([0#]+)/.exec(stripped)?.[1].length ?? 0;
     return `${(val * 100).toFixed(Math.min(6, decimals))}%`;
   }
   if (numFmtId === 3 || numFmtId === 37 || numFmtId === 38) {
@@ -393,27 +445,110 @@ async function readZipEntryText(
   zip: JSZip,
   zipPath: string,
   budget: { remaining: number },
+  signal?: AbortSignal,
 ): Promise<string | null> {
+  throwIfAborted(signal);
   const entry = zip.file(zipPath);
   if (!entry) return null;
   const maxBytes = Math.min(XLSX_MAX_XML_BYTES, budget.remaining);
   if (maxBytes <= 0) {
     throw new Error('表格 XML 解压体积超过安全上限，请下载后打开');
   }
-  const bytes = await entry.async('uint8array');
-  if (bytes.byteLength > maxBytes) {
+  const declaredSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
+    ?.uncompressedSize;
+  if (typeof declaredSize === 'number' && Number.isFinite(declaredSize) && declaredSize > maxBytes) {
     throw new Error('表格 XML 解压体积超过安全上限，请下载后打开');
   }
+
+  const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let settled = false;
+    type InternalStream = {
+      on(event: 'data', cb: (chunk: Uint8Array) => void): InternalStream;
+      on(event: 'error', cb: (err: unknown) => void): InternalStream;
+      on(event: 'end', cb: () => void): InternalStream;
+      resume(): InternalStream;
+      pause(): InternalStream;
+    };
+    const stream = (
+      entry as unknown as { internalStream(type: 'uint8array'): InternalStream }
+    ).internalStream('uint8array');
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        stream.pause();
+      } catch {
+        // ignore pause failure
+      }
+      reject(err);
+    };
+    const onAbort = () => {
+      const err = new Error('已取消解析');
+      err.name = 'AbortError';
+      fail(err);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    stream
+      .on('data', (chunk: Uint8Array) => {
+        if (settled) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          cleanup();
+          fail(new Error('表格 XML 解压体积超过安全上限，请下载后打开'));
+          return;
+        }
+        chunks.push(chunk);
+      })
+      .on('error', (err: unknown) => {
+        cleanup();
+        fail(err instanceof Error ? err : new Error(String(err)));
+      })
+      .on('end', () => {
+        cleanup();
+        if (settled) return;
+        settled = true;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        resolve(merged);
+      })
+      .resume();
+  });
+
   budget.remaining -= bytes.byteLength;
   return new TextDecoder('utf-8').decode(bytes);
 }
 
-export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<XlsxWorkbook> {
-  const zip = await JSZip.loadAsync(buffer);
+export async function parseXlsxBuffer(
+  buffer: ArrayBuffer,
+  signal?: AbortSignal,
+): Promise<XlsxWorkbook> {
+  throwIfAborted(signal);
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(buffer);
+  } catch {
+    throw new Error('无法读取 Excel 文件：文件已损坏或不是有效的 .xlsx 压缩包');
+  }
   const budget = { remaining: XLSX_MAX_TOTAL_XML_BYTES };
   const warnings: string[] = [];
 
-  const wbXml = await readZipEntryText(zip, 'xl/workbook.xml', budget);
+  const wbXml = await readZipEntryText(zip, 'xl/workbook.xml', budget, signal);
   if (!wbXml) {
     throw new Error('不是有效的 .xlsx 文件（缺少 xl/workbook.xml）');
   }
@@ -421,24 +556,26 @@ export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<XlsxWorkbook
   const wbPr = getFirstChildByLocalName(wbDoc.documentElement, 'workbookPr');
   const date1904 = wbPr ? getAttr(wbPr, 'date1904') === '1' || getAttr(wbPr, 'date1904') === 'true' : false;
 
-  const relsXml = await readZipEntryText(zip, 'xl/_rels/workbook.xml.rels', budget);
+  const relsXml = await readZipEntryText(zip, 'xl/_rels/workbook.xml.rels', budget, signal);
   const relMap = new Map<string, string>();
   if (relsXml) {
     const relsDoc = parseXml(relsXml);
     for (const rel of getChildrenByLocalName(relsDoc.documentElement, 'Relationship')) {
+      const targetMode = getAttr(rel, 'TargetMode');
+      if (targetMode && targetMode.toLowerCase() === 'external') continue;
       const id = getAttr(rel, 'Id');
       const target = getAttr(rel, 'Target');
       if (id && target) relMap.set(id, normalizeZipPath('xl/', target));
     }
   }
 
-  const themeXml = await readZipEntryText(zip, 'xl/theme/theme1.xml', budget);
-  const themeColors = themeXml ? parseThemeColors(themeXml) : parseThemeColors('<a:clrScheme/>');
+  const themeXml = await readZipEntryText(zip, 'xl/theme/theme1.xml', budget, signal);
+  const themeColors = themeXml ? parseThemeColors(themeXml) : [...DEFAULT_THEME_COLORS];
 
-  const stylesXml = await readZipEntryText(zip, 'xl/styles.xml', budget);
+  const stylesXml = await readZipEntryText(zip, 'xl/styles.xml', budget, signal);
   const styles = stylesXml ? parseStyles(stylesXml, themeColors) : { numFmts: new Map(), cellXfs: [] };
 
-  const sstXml = await readZipEntryText(zip, 'xl/sharedStrings.xml', budget);
+  const sstXml = await readZipEntryText(zip, 'xl/sharedStrings.xml', budget, signal);
   const sharedStrings = sstXml ? parseSharedStrings(sstXml) : [];
 
   const sheetsEl = getFirstChildByLocalName(wbDoc.documentElement, 'sheets');
@@ -446,12 +583,14 @@ export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<XlsxWorkbook
   const sheets: XlsxSheet[] = [];
 
   for (let si = 0; si < sheetNodes.length; si++) {
+    throwIfAborted(signal);
     const sNode = sheetNodes[si];
     const sheetName = getAttr(sNode, 'name') || `Sheet${si + 1}`;
     const rId = sNode.getAttribute('r:id') ?? sNode.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+    if (rId && !relMap.has(rId)) continue;
     const targetPath = (rId && relMap.get(rId)) || `xl/worksheets/sheet${si + 1}.xml`;
 
-    const sheetXml = await readZipEntryText(zip, targetPath, budget);
+    const sheetXml = await readZipEntryText(zip, targetPath, budget, signal);
     if (!sheetXml) continue;
 
     const doc = parseXml(sheetXml);
@@ -480,7 +619,9 @@ export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<XlsxWorkbook
 
     const sheetData = getFirstChildByLocalName(root, 'sheetData');
     if (sheetData) {
+      let rowLoopIdx = 0;
       for (const rowEl of getChildrenByLocalName(sheetData, 'row')) {
+        if ((rowLoopIdx++ & 127) === 0) throwIfAborted(signal);
         const rAttr = getAttr(rowEl, 'r');
         const rIdx = rAttr ? Number(rAttr) - 1 : totalRows;
         if (!Number.isFinite(rIdx) || rIdx < 0) continue;
@@ -644,7 +785,17 @@ export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<XlsxWorkbook
 }
 
 export function sheetToCsv(sheet: XlsxSheet): string {
-  const esc = (v: string) => {
+  const esc = (cell: XlsxCell | undefined) => {
+    let v = cell?.text ?? '';
+    if (/^[\t\r ]*[=+\-@]/.test(v)) {
+      const isSafeNegativeNumber =
+        cell?.type === 'number' &&
+        cell.rawValue != null &&
+        /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(String(cell.rawValue));
+      if (!isSafeNegativeNumber) {
+        v = `'${v}`;
+      }
+    }
     if (/[",\r\n]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
     return v;
   };
@@ -653,7 +804,7 @@ export function sheetToCsv(sheet: XlsxSheet): string {
     const row: string[] = [];
     for (let c = 0; c < sheet.colCount; c++) {
       const cell = sheet.cells.get(`${r}:${c}`);
-      row.push(esc(cell?.text ?? ''));
+      row.push(esc(cell));
     }
     lines.push(row.join(','));
   }

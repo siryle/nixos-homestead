@@ -54,8 +54,70 @@ let
     exit 1
   '';
 
+  validIPv4Octet = "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+  validIPv4 = "${validIPv4Octet}(\\.${validIPv4Octet}){3}";
+  validIPv4Prefix = "([0-9]|[12][0-9]|3[0-2])";
+  validIPv6Prefix = "([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])";
+  ipv6Group = "[0-9A-Fa-f]{1,4}";
+  isValidIPv6Addr = addr:
+    let
+      parts = lib.splitString "::" addr;
+      nParts = builtins.length parts;
+      validGroups = gs:
+        lib.all (g: builtins.match ipv6Group g != null) gs;
+      validGroupOrTail = gs:
+        let len = builtins.length gs; in
+        if len == 0 then true
+        else if builtins.match validIPv4 (lib.last gs) != null then
+          validGroups (lib.init gs)
+        else
+          validGroups gs;
+      tailIsV4 = s:
+        let gs = lib.splitString ":" s;
+        in gs != [ ] && builtins.match validIPv4 (lib.last gs) != null;
+      groupWeight = s:
+        if s == "" then 0
+        else
+          let gs = lib.splitString ":" s;
+          in builtins.length gs + (if tailIsV4 s then 1 else 0);
+    in
+    addr != ""
+    && !(lib.hasInfix ":::" addr)
+    && (
+      if nParts == 1 then
+        let gs = lib.splitString ":" addr;
+        in validGroupOrTail gs && (groupWeight addr) == 8
+      else if nParts == 2 then
+        let
+          left = builtins.elemAt parts 0;
+          right = builtins.elemAt parts 1;
+          leftGs = if left == "" then [ ] else lib.splitString ":" left;
+          rightGs = if right == "" then [ ] else lib.splitString ":" right;
+        in
+        !(lib.hasPrefix ":" left)
+        && !(lib.hasSuffix ":" left)
+        && !(lib.hasPrefix ":" right)
+        && !(lib.hasSuffix ":" right)
+        && validGroups leftGs
+        && validGroupOrTail rightGs
+        && (groupWeight left + groupWeight right) < 8
+      else
+        false
+    );
   validTrustedProxy = token:
-    builtins.match "[A-Fa-f0-9:.]+(/[0-9]{1,3})?" token != null;
+    let
+      split = lib.splitString "/" token;
+      n = builtins.length split;
+      addr = builtins.elemAt split 0;
+      prefix = if n == 2 then builtins.elemAt split 1 else "";
+    in
+    if n == 1 then
+      (builtins.match validIPv4 addr != null) || isValidIPv6Addr addr
+    else if n == 2 then
+      ((builtins.match validIPv4 addr != null) && (builtins.match validIPv4Prefix prefix != null))
+      || (isValidIPv6Addr addr && (builtins.match validIPv6Prefix prefix != null))
+    else
+      false;
   trustedProxiesValid =
     trustedProxies == ""
     || lib.all validTrustedProxy (lib.splitString "," trustedProxies);

@@ -13,6 +13,7 @@ export default defineConfig({
           'react-vendor': ['react', 'react-dom', 'react-dom/client', 'scheduler'],
           markdown: ['marked', 'dompurify'],
           yaml: ['yaml'],
+          jszip: ['jszip'],
           codemirror: ['@codemirror/state', '@codemirror/view', '@codemirror/language'],
           xterm: ['@xterm/xterm', '@xterm/addon-fit'],
         },

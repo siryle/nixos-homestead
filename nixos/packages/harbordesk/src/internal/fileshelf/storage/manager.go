@@ -22,6 +22,12 @@ import (
 	"harbordesk/internal/fileshelf/pan115"
 	"harbordesk/internal/fileshelf/smbclient"
 	"harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/httpx"
+)
+
+const (
+	maxConcurrentProxyStreams = 16
+	maxProxyFileBytes         = int64(4) << 30 // 4 GiB cap for proxied streams/files
 )
 
 // DownloadTarget represents how a file should be served to an HTTP client.
@@ -43,10 +49,50 @@ type DownloadTarget struct {
 type Manager struct {
 	pagesMu      sync.Mutex
 	pages        []dirSnapshot
+	proxySem     chan struct{}
 	Pan115       *pan115.Client
 	Pan115QR     *pan115.QRManager
 	ProxyHTTP    *http.Client
 	UploadTmpDir string
+}
+
+type proxyReadCloser struct {
+	io.Reader
+	body    io.Closer
+	release func()
+	once    sync.Once
+}
+
+func (p *proxyReadCloser) Close() error {
+	err := p.body.Close()
+	if p.release != nil {
+		p.once.Do(p.release)
+	}
+	return err
+}
+
+func (m *Manager) acquireProxySlot(ctx context.Context) (func(), error) {
+	if m.proxySem == nil {
+		return func() {}, nil
+	}
+	select {
+	case m.proxySem <- struct{}{}:
+		return func() { <-m.proxySem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *Manager) tryAcquireProxySlot() (func(), bool) {
+	if m.proxySem == nil {
+		return func() {}, true
+	}
+	select {
+	case m.proxySem <- struct{}{}:
+		return func() { <-m.proxySem }, true
+	default:
+		return nil, false
+	}
 }
 
 func (m *Manager) newProxyRequest(ctx context.Context, method string, target *DownloadTarget) (*http.Request, error) {
@@ -66,43 +112,85 @@ func (m *Manager) newProxyRequest(ctx context.Context, method string, target *Do
 	return req, nil
 }
 
+// OpenDownloadStream opens a readable stream for any resolved DownloadTarget.
+// Callers are responsible for closing the returned ReadCloser.
+func (m *Manager) OpenDownloadStream(ctx context.Context, target *DownloadTarget) (io.ReadCloser, error) {
+	if target == nil {
+		return nil, errors.New("无效的下载目标")
+	}
+	switch {
+	case target.Stream != nil:
+		return target.Stream, nil
+	case target.LocalPath != "":
+		return os.Open(target.LocalPath)
+	case target.ProxyURL != "":
+		return m.openProxyFile(ctx, target)
+	default:
+		return nil, errors.New("无法读取目标文件流")
+	}
+}
+
 // Full-file reads must never accept a partial response or an error document.
 func (m *Manager) openProxyFile(ctx context.Context, target *DownloadTarget) (io.ReadCloser, error) {
+	if target == nil || target.ProxyURL == "" {
+		return nil, errors.New("缺少代理下载地址")
+	}
+	if target.Size > maxProxyFileBytes {
+		return nil, fmt.Errorf("文件超过代理读取上限（%d GB）", maxProxyFileBytes>>30)
+	}
+	release, err := m.acquireProxySlot(ctx)
+	if err != nil {
+		return nil, err
+	}
 	req, err := m.newProxyRequest(ctx, http.MethodGet, target)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	resp, err := m.ProxyHTTP.Do(req)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "" {
 		resp.Body.Close()
+		release()
 		return nil, fmt.Errorf("115 文件下载失败（HTTP %d）", resp.StatusCode)
+	}
+	if resp.ContentLength > maxProxyFileBytes {
+		resp.Body.Close()
+		release()
+		return nil, fmt.Errorf("文件超过代理读取上限（%d GB）", maxProxyFileBytes>>30)
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength != target.Size {
 		resp.Body.Close()
+		release()
 		return nil, errors.New("115 文件大小与目录记录不符，请刷新后重试")
 	}
-	return resp.Body, nil
+	limit := maxProxyFileBytes + 1
+	if target.Size >= 0 && target.Size < maxProxyFileBytes {
+		limit = target.Size + 1
+	}
+	return &proxyReadCloser{
+		Reader:  io.LimitReader(resp.Body, limit),
+		body:    resp.Body,
+		release: release,
+	}, nil
 }
 
 func NewManager() *Manager {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
-	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr := httpx.NewSafeTransport(30 * time.Second)
 	return &Manager{
+		proxySem: make(chan struct{}, maxConcurrentProxyStreams),
 		Pan115:   pan115.NewClient(),
 		Pan115QR: pan115.NewQRManager(),
 		ProxyHTTP: &http.Client{
 			Transport: tr,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return http.ErrUseLastResponse
-				}
+			CheckRedirect: httpx.SafeRedirectCheck(5, func(req *http.Request) error {
 				req.Header.Del("Cookie")
+				req.Header.Del("Authorization")
 				return nil
-			},
+			}),
 		},
 	}
 }
@@ -534,6 +622,12 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 				req.Header.Set(h, v)
 			}
 		}
+		release, ok := m.tryAcquireProxySlot()
+		if !ok {
+			http.Error(w, "代理并发已达上限，请稍后重试", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
 		resp, err := m.ProxyHTTP.Do(req)
 		if err != nil {
 			http.Error(w, "上游代理连接失败: "+err.Error(), http.StatusBadGateway)
@@ -549,6 +643,10 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 				return
 			}
 		}
+		if resp.ContentLength > maxProxyFileBytes {
+			http.Error(w, "文件超过代理传输上限", http.StatusBadGateway)
+			return
+		}
 		for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 			if v := resp.Header.Get(h); v != "" {
 				w.Header().Set(h, v)
@@ -557,7 +655,7 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 		SetDownloadHeaders(w, target.Name, resp.Header.Get("Content-Type"), download)
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, resp.Body)
+			_, _ = io.Copy(w, io.LimitReader(resp.Body, maxProxyFileBytes))
 		}
 	}
 }

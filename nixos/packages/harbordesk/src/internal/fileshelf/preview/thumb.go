@@ -31,7 +31,10 @@ type Service struct {
 	videoSem   chan struct{}
 }
 
-const maxThumbnailPixels = int64(40_000_000)
+const (
+	maxThumbnailPixels   = int64(40_000_000)
+	thumbGenerateTimeout = 15 * time.Second
+)
 
 func New(cacheDir string) *Service {
 	_ = os.MkdirAll(cacheDir, 0o755)
@@ -60,14 +63,19 @@ func (s *Service) FFmpegAvailable() bool {
 	return s.ffmpegPath != ""
 }
 
-func (s *Service) cached(key string, size int64, modTime time.Time, generate func(string) error) (string, error) {
+func (s *Service) cached(ctx context.Context, key string, size int64, modTime time.Time, generate func(context.Context, string) error) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", key, size, modTime.UnixNano())))
 	out := filepath.Join(s.cacheDir, hex.EncodeToString(h[:16])+".jpg")
 	_, err, _ := s.flight.Do(out, func() (any, error) {
 		if _, err := os.Stat(out); err == nil {
 			return nil, nil
 		}
-		return nil, generate(out)
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), thumbGenerateTimeout)
+		defer cancel()
+		return nil, generate(workCtx, out)
 	})
 	return out, err
 }
@@ -79,13 +87,13 @@ func (s *Service) GetImageThumbnail(key string, size int64, modTime time.Time, l
 
 // GetImageThumbnailContext fetches remote bytes only on a cache miss while respecting ctx.
 func (s *Service) GetImageThumbnailContext(ctx context.Context, key string, size int64, modTime time.Time, load func() ([]byte, error)) (string, error) {
-	return s.cached(key, size, modTime, func(out string) error {
-		release, err := acquireSem(ctx, s.imgSem)
+	return s.cached(ctx, key, size, modTime, func(workCtx context.Context, out string) error {
+		release, err := acquireSem(workCtx, s.imgSem)
 		if err != nil {
 			return err
 		}
 		defer release()
-		if err := ctx.Err(); err != nil {
+		if err := workCtx.Err(); err != nil {
 			return err
 		}
 		raw, err := load()
@@ -101,10 +109,10 @@ func (s *Service) GetThumbnail(ctx context.Context, fullPath, kind string) (stri
 	if err != nil {
 		return "", err
 	}
-	return s.cached(fullPath, info.Size(), info.ModTime(), func(out string) error {
+	return s.cached(ctx, fullPath, info.Size(), info.ModTime(), func(workCtx context.Context, out string) error {
 		switch kind {
 		case "image":
-			release, err := acquireSem(ctx, s.imgSem)
+			release, err := acquireSem(workCtx, s.imgSem)
 			if err != nil {
 				return err
 			}
@@ -119,12 +127,12 @@ func (s *Service) GetThumbnail(ctx context.Context, fullPath, kind string) (stri
 			if s.ffmpegPath == "" {
 				return errors.New("ffmpeg not available")
 			}
-			release, err := acquireSem(ctx, s.videoSem)
+			release, err := acquireSem(workCtx, s.videoSem)
 			if err != nil {
 				return err
 			}
 			defer release()
-			return s.generateVideoThumb(ctx, fullPath, out)
+			return s.generateVideoThumb(workCtx, fullPath, out)
 		default:
 			return errors.New("thumbnail unsupported")
 		}

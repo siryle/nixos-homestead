@@ -671,7 +671,7 @@ export default function App() {
         return snap.mounts[0]?.id ?? '';
       });
       if (warnings.length > 0) {
-        showToast(warnings[0]);
+        showToast(warnings.join('；'));
       }
     },
     [showToast],

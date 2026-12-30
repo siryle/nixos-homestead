@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -125,6 +126,15 @@ func defaultExecUpsc(ctx context.Context, target string) (string, error) {
 	return stdout.String(), nil
 }
 
+func isValidUPSHost(host string) bool {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := host[1 : len(host)-1]
+		ip := net.ParseIP(inner)
+		return ip != nil && ip.To4() == nil && strings.Contains(inner, ":")
+	}
+	return !strings.HasPrefix(host, "-") && reUPSHost.MatchString(host)
+}
+
 func validateUPSSettings(in UPSSettings) (UPSSettings, error) {
 	st := in
 	st.UPSName = strings.TrimSpace(st.UPSName)
@@ -138,7 +148,7 @@ func validateUPSSettings(in UPSSettings) (UPSSettings, error) {
 	if st.Host == "" {
 		st.Host = "127.0.0.1"
 	}
-	if !reUPSHost.MatchString(st.Host) || strings.HasPrefix(st.Host, "-") {
+	if !isValidUPSHost(st.Host) {
 		return in, errors.New("NUT 服务器地址格式无效")
 	}
 	if st.Port == 0 {

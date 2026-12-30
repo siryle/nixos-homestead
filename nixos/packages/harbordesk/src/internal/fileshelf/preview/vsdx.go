@@ -22,6 +22,7 @@ const (
 	maxVSDXThumbnail     = 2 << 20
 	maxVSDXPages         = 60
 	maxVSDXShapesPerPage = 3000
+	maxVSDXDepth         = 32
 	vsdxDPI              = 96.0
 )
 
@@ -278,10 +279,10 @@ func ParseVSDX(data []byte) (*VSDXDocument, error) {
 		shapes := make([]VSDXShape, 0, len(pageContent.Shapes))
 		truncated := false
 		for _, node := range pageContent.Shapes {
-			collectShapes(node, masters, heightIn, 0, 0, 0, 1, 1, &shapes, &truncated)
+			collectShapes(node, masters, heightIn, 0, 0, 0, 1, 1, 0, &shapes, &truncated)
 		}
 		if truncated {
-			doc.Warnings = append(doc.Warnings, fmt.Sprintf("页面 %q 图形超过 %d 个，已截断", name, maxVSDXShapesPerPage))
+			doc.Warnings = append(doc.Warnings, fmt.Sprintf("页面 %q 图形超过 %d 个或嵌套层级超过 %d，已截断", name, maxVSDXShapesPerPage, maxVSDXDepth))
 		}
 		doc.Pages = append(doc.Pages, VSDXPage{
 			ID:     p.ID,
@@ -395,10 +396,11 @@ func collectShapes(
 	pageHeightIn float64,
 	originX, originY, parentAngle float64,
 	scaleX, scaleY float64,
+	depth int,
 	out *[]VSDXShape,
 	truncated *bool,
 ) {
-	if len(*out) >= maxVSDXShapesPerPage {
+	if depth > maxVSDXDepth || len(*out) >= maxVSDXShapesPerPage {
 		*truncated = true
 		return
 	}
@@ -562,7 +564,7 @@ func collectShapes(
 			}
 		}
 		for _, sub := range node.Sub {
-			collectShapes(sub, masters, pageHeightIn, worldX, worldY, angle, sx, sy, out, truncated)
+			collectShapes(sub, masters, pageHeightIn, worldX, worldY, angle, sx, sy, depth+1, out, truncated)
 		}
 	}
 }
@@ -856,7 +858,7 @@ func resolveColor(raw, fallback string) string {
 	if raw == "" {
 		return fallback
 	}
-	if strings.HasPrefix(raw, "#") && (len(raw) == 7 || len(raw) == 4) {
+	if strings.HasPrefix(raw, "#") && (len(raw) == 7 || len(raw) == 4) && isHex(raw[1:]) {
 		return raw
 	}
 	if idx, err := strconv.Atoi(raw); err == nil {

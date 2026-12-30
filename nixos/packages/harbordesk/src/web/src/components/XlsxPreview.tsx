@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -10,12 +12,20 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { fetchOfficeArrayBuffer } from '../lib/officeFetch';
+import { computeVirtualWindow } from '../lib/useVirtualList';
 import {
   colIndexToLetter,
   parseXlsxBuffer,
   sheetToCsv,
   type XlsxWorkbook,
 } from '../lib/xlsx';
+
+const XLSX_VIRTUAL_THRESHOLD = 150;
+const XLSX_BASE_ROW_HEIGHT = 26;
+
+function sanitizeFileNamePart(raw: string): string {
+  return raw.replace(/[\\/:*?"<>|]/g, '_').trim() || 'sheet';
+}
 
 interface XlsxPreviewProps {
   url: string;
@@ -29,6 +39,19 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
   const [sheetIdx, setSheetIdx] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setActiveMatchIdx(0);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -37,11 +60,14 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
     setWorkbook(null);
     setSheetIdx(0);
     setSearch('');
+    setDebouncedSearch('');
+    setActiveMatchIdx(0);
     setZoom(100);
+    setScrollTop(0);
     void fetchOfficeArrayBuffer(url, controller.signal)
       .then((buf) => {
         if (controller.signal.aborted) return;
-        return parseXlsxBuffer(buf);
+        return parseXlsxBuffer(buf, controller.signal);
       })
       .then((wb) => {
         if (controller.signal.aborted || !wb) return;
@@ -66,16 +92,76 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
   }, [url]);
 
   const activeSheet = workbook?.sheets[sheetIdx] ?? workbook?.sheets[0] ?? null;
-  const query = search.trim().toLowerCase();
+  const query = debouncedSearch.trim().toLowerCase();
 
-  const matchCount = useMemo(() => {
-    if (!activeSheet || !query) return 0;
-    let count = 0;
-    for (const cell of activeSheet.cells.values()) {
-      if (cell.text && cell.text.toLowerCase().includes(query)) count++;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    setScrollTop(0);
+    if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+    const onScroll = () => setScrollTop(el.scrollTop);
+    el.addEventListener('scroll', onScroll, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+      });
+      ro.observe(el);
     }
-    return count;
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [activeSheet]);
+
+  const matches = useMemo(() => {
+    if (!activeSheet || !query) return [] as Array<{ row: number; col: number; key: string }>;
+    const list: Array<{ row: number; col: number; key: string }> = [];
+    for (const cell of activeSheet.cells.values()) {
+      if (cell.text && cell.text.toLowerCase().includes(query)) {
+        list.push({ row: cell.row, col: cell.col, key: `${cell.row}:${cell.col}` });
+      }
+    }
+    list.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+    return list;
   }, [activeSheet, query]);
+
+  const matchSet = useMemo(() => new Set(matches.map((m) => m.key)), [matches]);
+  const safeActiveMatchIdx = matches.length > 0 ? activeMatchIdx % matches.length : 0;
+  const activeMatchKey = matches.length > 0 ? matches[safeActiveMatchIdx].key : null;
+
+  const mergeRowRanges = useMemo(() => {
+    if (!activeSheet) return [] as Array<{ start: number; end: number }>;
+    const ranges: Array<{ start: number; end: number }> = [];
+    for (const cell of activeSheet.cells.values()) {
+      if (cell.rowSpan && cell.rowSpan > 1) {
+        ranges.push({ start: cell.row, end: cell.row + cell.rowSpan - 1 });
+      }
+    }
+    return ranges;
+  }, [activeSheet]);
+
+  const estRowHeight = Math.max(20, Math.round(XLSX_BASE_ROW_HEIGHT * (zoom / 100)));
+
+  const jumpToMatch = (idx: number) => {
+    if (!matches.length || !activeSheet) return;
+    const nextIdx = (idx + matches.length) % matches.length;
+    setActiveMatchIdx(nextIdx);
+    const target = matches[nextIdx];
+    const el = scrollRef.current;
+    if (el) {
+      const targetTop = Math.max(0, target.row * estRowHeight - el.clientHeight / 3);
+      if (activeSheet.rowCount > XLSX_VIRTUAL_THRESHOLD) {
+        el.scrollTop = targetTop;
+        setScrollTop(targetTop);
+      }
+      requestAnimationFrame(() => {
+        const td = el.querySelector<HTMLElement>(`td[data-cell-key="${target.key}"]`);
+        td?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
+    }
+  };
 
   const handleExportCsv = () => {
     if (!activeSheet) return;
@@ -84,10 +170,11 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
     const dlUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = dlUrl;
-    const base = name.replace(/\.xlsx$/i, '');
-    a.download = `${base}-${activeSheet.name}.csv`;
+    const base = sanitizeFileNamePart(name.replace(/\.xlsx$/i, ''));
+    const sheetPart = sanitizeFileNamePart(activeSheet.name);
+    a.download = `${base}-${sheetPart}.csv`;
     a.click();
-    setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 60000);
   };
 
   if (loading) {
@@ -116,7 +203,41 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
   }
 
   const colIndices = Array.from({ length: activeSheet.colCount }, (_, i) => i);
-  const rowIndices = Array.from({ length: activeSheet.rowCount }, (_, i) => i);
+  const rawWin = computeVirtualWindow({
+    totalCount: activeSheet.rowCount,
+    rowHeight: estRowHeight,
+    scrollTop,
+    viewportHeight,
+    overscan: 12,
+    threshold: XLSX_VIRTUAL_THRESHOLD,
+    headerOffset: 28,
+  });
+  let startRow = rawWin.startIndex;
+  let endRow = rawWin.endIndex;
+  if (rawWin.virtualized && mergeRowRanges.length > 0) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const mr of mergeRowRanges) {
+        if (mr.start < startRow && mr.end >= startRow) {
+          startRow = mr.start;
+          changed = true;
+        }
+        if (mr.start < endRow && mr.end >= endRow) {
+          endRow = Math.min(activeSheet.rowCount, mr.end + 1);
+          changed = true;
+        }
+      }
+    }
+  }
+  const paddingTop = rawWin.virtualized ? startRow * estRowHeight : 0;
+  const paddingBottom = rawWin.virtualized
+    ? Math.max(0, (activeSheet.rowCount - endRow) * estRowHeight)
+    : 0;
+  const rowIndices = Array.from(
+    { length: Math.max(0, endRow - startRow) },
+    (_, i) => startRow + i,
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col rounded-[14px] border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
@@ -153,9 +274,31 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
             )}
           </label>
           {query && (
-            <span className="text-[11px] font-mono-num text-[var(--fg-2)]">
-              {matchCount} 处匹配
-            </span>
+            <div className="inline-flex items-center gap-0.5">
+              <span className="text-[11px] font-mono-num text-[var(--fg-2)] px-1">
+                {matches.length > 0 ? `${safeActiveMatchIdx + 1} / ${matches.length}` : '0 处匹配'}
+              </span>
+              {matches.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="上一个匹配"
+                    onClick={() => jumpToMatch(safeActiveMatchIdx - 1)}
+                    className="w-6 h-6 rounded-md grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] cursor-pointer"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="下一个匹配"
+                    onClick={() => jumpToMatch(safeActiveMatchIdx + 1)}
+                    className="w-6 h-6 rounded-md grid place-items-center text-[var(--fg-2)] hover:bg-[var(--hover)] cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
           )}
           <button
             type="button"
@@ -201,7 +344,7 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
       )}
 
       {/* Spreadsheet Grid */}
-      <div className="flex-1 min-h-0 overflow-auto bg-white text-slate-900">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto bg-white text-slate-900">
         <table
           className="border-collapse table-fixed"
           style={{ fontSize: `${Math.round(12 * (zoom / 100))}px` }}
@@ -232,6 +375,11 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
             </tr>
           </thead>
           <tbody>
+            {paddingTop > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={activeSheet.colCount + 1} style={{ height: `${paddingTop}px`, padding: 0, border: 0 }} />
+              </tr>
+            )}
             {rowIndices.map((r) => {
               const rowH = activeSheet.rowHeights[r];
               return (
@@ -252,9 +400,8 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
                     const cell = activeSheet.cells.get(key);
                     const st = cell?.style;
                     const text = cell?.text ?? '';
-                    const isMatch = Boolean(
-                      query && text && text.toLowerCase().includes(query),
-                    );
+                    const isMatch = Boolean(query && matchSet.has(key));
+                    const isActiveMatch = key === activeMatchKey;
                     const defaultAlign =
                       cell?.type === 'number' || cell?.type === 'date'
                         ? 'right'
@@ -270,6 +417,7 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
                     return (
                       <td
                         key={c}
+                        data-cell-key={key}
                         rowSpan={cell?.rowSpan}
                         colSpan={cell?.colSpan}
                         title={
@@ -281,9 +429,11 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
                           st?.wrapText ? 'whitespace-pre-wrap break-words' : 'whitespace-nowrap'
                         }`}
                         style={{
-                          backgroundColor: isMatch
-                            ? '#fef08a'
-                            : st?.bgColor || '#ffffff',
+                          backgroundColor: isActiveMatch
+                            ? '#fdba74'
+                            : isMatch
+                              ? '#fef08a'
+                              : st?.bgColor || '#ffffff',
                           color:
                             cell?.type === 'error'
                               ? '#dc2626'
@@ -309,6 +459,11 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
                 </tr>
               );
             })}
+            {paddingBottom > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={activeSheet.colCount + 1} style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

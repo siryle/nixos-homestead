@@ -2,8 +2,8 @@
 
 基于 **NixOS 26.11** 的自托管家庭 NAS 项目：系统与服务配置全部纳入 Git 管理，应用数据独立保留在数据盘。
 
-- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-86-link`，基线提交 `a87beda`）
-- **管理工作台**：HarborDesk `v1.4.9`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
+- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-88-link`，基线提交 `9aa64ce`）
+- **管理工作台**：HarborDesk `v1.5.1`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
 - **目标硬件**：`x86_64`、16 GB 内存、UEFI，系统盘与数据盘物理隔离
 
 ## 核心能力
@@ -14,6 +14,7 @@
 | 数据盘与防误写 | 主盘 `/srv/storage`（1.8T XFS）与副盘 `/srv/data-ssd` 按 UUID 挂载并支持热插拔；缺盘时自动停止依赖服务，防止写入系统盘 |
 | 文件共享（Samba） | 默认共享 `data`、`media`、`public`，强制 SMB3 + 加密 + 管理员认证；内置 Avahi / WSDD 局域网发现与 30 天 `vfs_recycle` 回收站 |
 | 外接与已有分区 | 支持只读/读写挂载已有 NTFS、exFAT、FAT、EXT、XFS、单设备 Btrfs 及 USB 设备，提供信任自动挂载与安全弹出 |
+| 文件预览（Office） | 懒加载客户端预览 `.docx`（`docx-preview`）、`.xlsx`（`jszip` + 自研解析）与 `.pptx`（`pptxtojson` + `jszip`）；经 `?proxy=1` 读取（上限 32 MiB）并经 `DOMPurify` 清洗，不含旧版二进制 `.doc`/`.xls`/`.ppt` |
 | 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su` |
 | 防火墙联动 | 自动管理同网桥发布端口、宿主机网络容器端口、macvlan 互通，以及全部 Docker 桥接容器访问宿主机 HTTP/SMB（`docker.allowBridgeHostAccess = true`） |
 | 数据保护与 UPS | 独立桌面应用 **数据备份**（内置 **Restic** 加密版本快照、**Rclone** 云端同步与 **USB 一键备份**，`data-backup.nix`，任务接入操作中心）与独立桌面应用 **UPS 保护**（**NUT UPS** 实时监控、告警与自动安全关机，`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |

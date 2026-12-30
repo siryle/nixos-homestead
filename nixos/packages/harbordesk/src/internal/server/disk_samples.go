@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"harbordesk/internal/syshelper"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -101,17 +103,51 @@ func (s *Server) recordDisks(ctx context.Context) {
 		s.recordDisksFail()
 	}
 }
+func parseDiskTrendsCutoff(r *http.Request, now time.Time) int64 {
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("hours")); raw != "" {
+		if h, err := strconv.Atoi(raw); err == nil {
+			maxHours := metricsHistoryRetentionSec / 3600
+			if h < 1 {
+				h = 1
+			} else if h > maxHours {
+				h = maxHours
+			}
+			return now.Unix() - int64(h)*3600
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("days")); raw != "" {
+		if d, err := strconv.Atoi(raw); err == nil {
+			maxDays := metricsHistoryRetentionSec / 86400
+			if d < 1 {
+				d = 1
+			} else if d > maxDays {
+				d = maxDays
+			}
+			return now.Unix() - int64(d)*86400
+		}
+	}
+	return 0
+}
+
 func (s *Server) diskTrends(r *http.Request) (any, error) {
 	var ov syshelper.DiskOverview
 	if e := s.hostMgr().helper.Call(r.Context(), "disks.overview", s.hostActor(r), nil, &ov); e != nil {
 		return nil, e
 	}
+	cutoff := parseDiskTrendsCutoff(r, time.Now())
 	type point struct {
 		At     int64           `json:"at"`
 		Sample json.RawMessage `json:"sample"`
 	}
 	queryIdentity := func(identity string) ([]point, error) {
-		rows, e := s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", identity)
+		var rows *sql.Rows
+		var e error
+		if cutoff > 0 {
+			rows, e = s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? AND ts >= ? ORDER BY ts", identity, cutoff)
+		} else {
+			rows, e = s.fsDB.Reader().QueryContext(r.Context(), "SELECT ts,sample FROM disk_samples WHERE identity=? ORDER BY ts", identity)
+		}
 		if e != nil {
 			return nil, e
 		}

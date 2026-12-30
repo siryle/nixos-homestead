@@ -3,7 +3,6 @@ package api
 import (
 	"archive/tar"
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -19,10 +18,13 @@ import (
 )
 
 const (
-	maxArchiveListEntries = 500
-	maxArchiveScanBytes   = 128 << 20 // 128 MiB cap on scanned archive/decompressed stream bytes
-	maxArchiveHeaderCount = 100000    // sanity ceiling against zero-byte entry DoS
+	maxArchiveListEntries      = 500
+	maxArchiveScanBytes        = 128 << 20 // 128 MiB cap on scanned archive/decompressed stream bytes
+	maxArchiveHeaderCount      = 100000    // sanity ceiling against zero-byte entry DoS
+	maxConcurrentRemoteArchive = 2
 )
+
+var remoteArchiveSem = make(chan struct{}, maxConcurrentRemoteArchive)
 
 // ArchiveEntry describes a single header entry inside a previewed archive.
 type ArchiveEntry struct {
@@ -241,18 +243,75 @@ func (s *Server) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 			entries, totalEntries, totalSize, truncated, err = listTarGzEntries(f)
 		}
 	} else {
-		raw, sz, _, readErr := s.Storage.ReadText(r.Context(), m, cleanRel, maxArchiveScanBytes)
-		if readErr != nil {
-			writeError(w, http.StatusBadRequest, readErr.Error())
+		select {
+		case remoteArchiveSem <- struct{}{}:
+			defer func() { <-remoteArchiveSem }()
+		case <-r.Context().Done():
+			writeError(w, http.StatusRequestTimeout, "请求已取消")
 			return
 		}
-		switch format {
-		case "zip":
-			entries, totalEntries, totalSize, truncated, err = listZipEntries(bytes.NewReader(raw), sz)
-		case "tar":
-			entries, totalEntries, totalSize, truncated, err = listTarEntries(bytes.NewReader(raw))
-		case "tar.gz":
-			entries, totalEntries, totalSize, truncated, err = listTarGzEntries(bytes.NewReader(raw))
+		target, resolveErr := s.Storage.ResolveDownload(r.Context(), m, cleanRel, r.UserAgent(), true)
+		if resolveErr != nil {
+			writeError(w, http.StatusBadRequest, resolveErr.Error())
+			return
+		}
+		if format == "zip" {
+			if ra, ok := target.Stream.(io.ReaderAt); ok && target.Size >= 0 {
+				defer target.Stream.Close()
+				entries, totalEntries, totalSize, truncated, err = listZipEntries(ra, target.Size)
+			} else {
+				if target.Size > maxArchiveScanBytes {
+					if target.Stream != nil {
+						_ = target.Stream.Close()
+					}
+					writeError(w, http.StatusBadRequest, "压缩包超过远程预览大小上限（128 MB）")
+					return
+				}
+				rc, openErr := s.Storage.OpenDownloadStream(r.Context(), target)
+				if openErr != nil {
+					writeError(w, http.StatusBadRequest, openErr.Error())
+					return
+				}
+				defer rc.Close()
+				tmpBase := s.Cfg.UploadTmpDir
+				if tmpBase != "" {
+					if mkErr := os.MkdirAll(tmpBase, 0o750); mkErr != nil {
+						writeError(w, http.StatusInternalServerError, "无法创建临时缓存目录")
+						return
+					}
+				}
+				tmp, tmpErr := os.CreateTemp(tmpBase, "fileshelf-archive-*.zip")
+				if tmpErr != nil {
+					writeError(w, http.StatusInternalServerError, "无法创建临时文件")
+					return
+				}
+				tmpPath := tmp.Name()
+				defer os.Remove(tmpPath)
+				defer tmp.Close()
+				written, copyErr := io.Copy(tmp, io.LimitReader(rc, maxArchiveScanBytes+1))
+				if copyErr != nil {
+					writeError(w, http.StatusBadRequest, "读取远程压缩包失败")
+					return
+				}
+				if written > maxArchiveScanBytes {
+					writeError(w, http.StatusBadRequest, "压缩包超过远程预览大小上限（128 MB）")
+					return
+				}
+				entries, totalEntries, totalSize, truncated, err = listZipEntries(tmp, written)
+			}
+		} else {
+			rc, openErr := s.Storage.OpenDownloadStream(r.Context(), target)
+			if openErr != nil {
+				writeError(w, http.StatusBadRequest, openErr.Error())
+				return
+			}
+			defer rc.Close()
+			switch format {
+			case "tar":
+				entries, totalEntries, totalSize, truncated, err = listTarEntries(rc)
+			case "tar.gz":
+				entries, totalEntries, totalSize, truncated, err = listTarGzEntries(rc)
+			}
 		}
 	}
 

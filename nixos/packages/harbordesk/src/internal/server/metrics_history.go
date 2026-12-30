@@ -907,7 +907,11 @@ func (s *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if pt.At/interval == last.At/interval {
-				points[len(points)-1] = pt
+				// For 7d/30d aggregated buckets (interval > 60), never overwrite a DB
+				// AVG(...) bucket with a single raw in-memory sample.
+				if interval == 60 {
+					points[len(points)-1] = pt
+				}
 			} else {
 				points = append(points, pt)
 			}

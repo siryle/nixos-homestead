@@ -172,7 +172,7 @@ func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var out []store.TrashItem
+	out := make([]store.TrashItem, 0, len(all))
 	mounts := make(map[int64]*store.Mount)
 	if u.Role != "admin" {
 		list, err := s.DB.ListMounts()

@@ -86,7 +86,10 @@ let
           --argjson resolve "$is_resolve" \
           '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:$resolve}' > "$tmp"; then
           chmod 0660 "$tmp" || true
-          mv -f "$tmp" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-$$.json"
+          suffix="''${tmp##*/}"
+          suffix="''${suffix#.ups-}"
+          suffix="''${suffix%.tmp}"
+          mv -f "$tmp" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-$$-$suffix.json"
         else
           rm -f "$tmp"
         fi
@@ -103,7 +106,10 @@ let
               --arg dedup "ups:battery" \
               '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:true}' > "$tmp_bat"; then
               chmod 0660 "$tmp_bat" || true
-              mv -f "$tmp_bat" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-bat-$$.json"
+              bat_suffix="''${tmp_bat##*/}"
+              bat_suffix="''${bat_suffix#.ups-bat-}"
+              bat_suffix="''${bat_suffix%.tmp}"
+              mv -f "$tmp_bat" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-bat-$$-$bat_suffix.json"
             else
               rm -f "$tmp_bat"
             fi

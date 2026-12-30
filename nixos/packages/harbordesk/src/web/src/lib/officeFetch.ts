@@ -59,9 +59,22 @@ export async function fetchOfficeArrayBuffer(
   return merged.buffer;
 }
 
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|tiff);base64,[A-Za-z0-9+/=\s]+$/i;
+
+const ALLOWED_INLINE_STYLE_PROPS = new Set([
+  'color',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'text-decoration',
+  'text-align',
+  'font-family',
+]);
+
 export function isSafeDataImageUrl(url: string | undefined | null): boolean {
   if (!url) return false;
-  return /^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml|x-icon|tiff);base64,/i.test(url.trim());
+  return SAFE_DATA_IMAGE_RE.test(url.trim());
 }
 
 export function isSafeHref(url: string | undefined | null): boolean {
@@ -69,8 +82,10 @@ export function isSafeHref(url: string | undefined | null): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('#')) return true;
+  if (trimmed.startsWith('//')) return false;
+  if (!/^(?:https?|mailto):/i.test(trimmed)) return false;
   try {
-    const parsed = new URL(trimmed, 'http://localhost');
+    const parsed = new URL(trimmed);
     return (
       parsed.protocol === 'http:' ||
       parsed.protocol === 'https:' ||
@@ -81,13 +96,99 @@ export function isSafeHref(url: string | undefined | null): boolean {
   }
 }
 
-export function sanitizeOfficeHtml(html: string): string {
-  const clean = DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'style', 'link', 'meta', 'base'],
-    FORBID_ATTR: ['srcdoc', 'formaction'],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|#|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,)/i,
+export function sanitizeInlineStyle(styleValue: string): string {
+  const safeDecls: string[] = [];
+  for (const part of styleValue.split(';')) {
+    const colonIdx = part.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = part.slice(0, colonIdx).trim().toLowerCase();
+    const val = part.slice(colonIdx + 1).trim();
+    if (!ALLOWED_INLINE_STYLE_PROPS.has(prop) || !val) continue;
+    if (
+      /[\\<>{}@]|\/\*|\*\/|url\s*\(|expression\s*\(|javascript:|vbscript:|data:|position|z-index|\bfixed\b|\babsolute\b|\bsticky\b/i.test(
+        val,
+      )
+    ) {
+      continue;
+    }
+    safeDecls.push(`${prop}: ${val}`);
+  }
+  return safeDecls.join('; ');
+}
+
+function sanitizeCssText(css: string): string {
+  if (!css) return '';
+  let out = css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\/g, '')
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/vbscript:/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/data:image\/svg\+xml/gi, '');
+
+  const neutralizeUrls = (input: string) =>
+    input.replace(/url\s*\(\s*([^)]*)\s*\)/gi, (_match, rawArg: string) => {
+      const cleaned = rawArg.trim().replace(/^['"]|['"]$/g, '').trim();
+      if (isSafeDataImageUrl(cleaned)) {
+        return `url("${cleaned.replace(/\s+/g, '')}")`;
+      }
+      return 'none';
+    });
+
+  out = out.replace(/@font-face\s*\{[^}]*\}/gi, (block) => {
+    const hasUnsafeUrl = /url\s*\(\s*([^)]*)\s*\)/gi.test(block);
+    if (!hasUnsafeUrl) return block;
+    let safe = true;
+    block.replace(/url\s*\(\s*([^)]*)\s*\)/gi, (_m, rawArg: string) => {
+      const cleaned = rawArg.trim().replace(/^['"]|['"]$/g, '').trim();
+      if (!isSafeDataImageUrl(cleaned)) safe = false;
+      return '';
+    });
+    return safe ? neutralizeUrls(block) : '';
   });
+
+  return neutralizeUrls(out);
+}
+
+export function sanitizeOfficeHtml(html: string): string {
+  const hook = (_node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) => {
+    if (data.attrName.toLowerCase() === 'style') {
+      const filtered = sanitizeInlineStyle(data.attrValue);
+      if (filtered) {
+        data.attrValue = filtered;
+      } else {
+        data.keepAttr = false;
+      }
+    }
+  };
+  let clean = '';
+  DOMPurify.addHook('uponSanitizeAttribute', hook);
+  try {
+    clean = DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: [
+        'script',
+        'iframe',
+        'object',
+        'embed',
+        'form',
+        'input',
+        'button',
+        'textarea',
+        'select',
+        'style',
+        'link',
+        'meta',
+        'base',
+      ],
+      FORBID_ATTR: ['srcdoc', 'formaction', 'srcset', 'background'],
+      ALLOWED_URI_REGEXP:
+        /^(?:(?:https?|mailto):|#|data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|tiff);base64,[A-Za-z0-9+/=\s]+$)/i,
+    });
+  } finally {
+    DOMPurify.removeHook('uponSanitizeAttribute');
+  }
   if (typeof document === 'undefined') return clean;
   const tpl = document.createElement('template');
   tpl.innerHTML = clean;
@@ -99,7 +200,9 @@ export function sanitizeOfficeHtml(html: string): string {
   });
   tpl.content.querySelectorAll('a[href]').forEach((el) => {
     const href = el.getAttribute('href') ?? '';
-    if (/^https?:/i.test(href.trim())) {
+    if (!isSafeHref(href)) {
+      el.removeAttribute('href');
+    } else if (/^https?:/i.test(href.trim())) {
       el.setAttribute('target', '_blank');
       el.setAttribute('rel', 'noopener noreferrer');
     }
@@ -109,44 +212,61 @@ export function sanitizeOfficeHtml(html: string): string {
 
 export function sanitizeRenderedDocxContainer(root: HTMLElement, styleEl?: HTMLElement | null): void {
   // Strip dangerous tags in rendered DOM.
-  root.querySelectorAll('script, iframe, object, embed, form, meta, base, link, applet').forEach((el) => {
-    el.remove();
-  });
+  root
+    .querySelectorAll('script, iframe, object, embed, form, meta, base, link, applet')
+    .forEach((el) => {
+      el.remove();
+    });
 
-  // Strip event handlers, neutralize unsafe hrefs, and block external tracking images.
+  // Strip event handlers, neutralize unsafe hrefs/xlink:hrefs, and block external tracking resources.
   root.querySelectorAll('*').forEach((el) => {
+    const tag = el.tagName.toLowerCase();
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+      if (
+        name.startsWith('on') ||
+        name === 'srcdoc' ||
+        name === 'formaction' ||
+        name === 'srcset' ||
+        name === 'background' ||
+        name === 'data'
+      ) {
         el.removeAttribute(attr.name);
         continue;
       }
       if (name === 'href' || name === 'xlink:href') {
-        if (!isSafeHref(attr.value)) {
+        if (tag === 'image' || tag === 'feimage') {
+          if (!isSafeDataImageUrl(attr.value)) {
+            el.removeAttribute(attr.name);
+          }
+        } else if (!isSafeHref(attr.value)) {
           el.removeAttribute(attr.name);
         } else if (/^https?:/i.test(attr.value.trim())) {
           el.setAttribute('target', '_blank');
           el.setAttribute('rel', 'noopener noreferrer');
         }
+        continue;
       }
       if (name === 'src' || name === 'poster') {
         const val = attr.value.trim();
-        const isSafeLocal =
-          isSafeDataImageUrl(val) || val.startsWith('blob:');
+        const isSafeLocal = isSafeDataImageUrl(val) || val.startsWith('blob:');
         if (!isSafeLocal) {
           el.removeAttribute(attr.name);
         }
+        continue;
       }
-      if (name === 'style' && /url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:)/i.test(attr.value)) {
-        el.setAttribute(
-          'style',
-          attr.value.replace(/url\s*\([^)]*\)/gi, 'none'),
-        );
+      if (name === 'style') {
+        const cleaned = sanitizeCssText(attr.value).trim();
+        if (!cleaned) {
+          el.removeAttribute(attr.name);
+        } else if (cleaned !== attr.value) {
+          el.setAttribute('style', cleaned);
+        }
       }
     }
   });
 
-  // Neutralize remote URLs / @import / expressions in generated <style> elements.
+  // Neutralize remote URLs / @import / @font-face / escapes / expressions in generated <style> elements.
   const styleNodes: Element[] = [];
   if (styleEl) {
     styleNodes.push(...Array.from(styleEl.querySelectorAll('style')));
@@ -156,10 +276,7 @@ export function sanitizeRenderedDocxContainer(root: HTMLElement, styleEl?: HTMLE
   for (const s of styleNodes) {
     const css = s.textContent ?? '';
     if (!css) continue;
-    const cleaned = css
-      .replace(/@import[^;]*;?/gi, '')
-      .replace(/expression\s*\([^)]*\)/gi, '')
-      .replace(/url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:|vbscript:)[^)]*\)/gi, 'none');
+    const cleaned = sanitizeCssText(css);
     if (cleaned !== css) {
       s.textContent = cleaned;
     }

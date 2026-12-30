@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   ChevronLeft,
@@ -42,15 +42,66 @@ interface ParsedDeck {
   size: { width: number; height: number };
 }
 
+function isSafeCssColor(color?: string | null): boolean {
+  if (!color) return false;
+  const trimmed = color.trim();
+  if (!trimmed) return false;
+  if (/url\s*\(|;|['"\\<>{}]|expression\s*\(|javascript:|vbscript:/i.test(trimmed)) {
+    return false;
+  }
+  return /^(?:#[0-9a-f]{3,8}|rgba?\([\d.,%\s/]+\)|hsla?\([\d.,%\s/a-z]+\)|[a-z]+)$/i.test(
+    trimmed,
+  );
+}
+
+function sanitizeBaseElementHtml(el: BaseElement): void {
+  if (el.type === 'text' || el.type === 'shape') {
+    if (el.content) el.content = sanitizeOfficeHtml(el.content);
+  } else if (el.type === 'table') {
+    for (const row of el.data) {
+      for (const cell of row) {
+        if (cell.text) cell.text = sanitizeOfficeHtml(cell.text);
+      }
+    }
+  } else if (el.type === 'diagram') {
+    for (const child of el.elements) {
+      if (child.content) child.content = sanitizeOfficeHtml(child.content);
+    }
+  }
+}
+
+function sanitizeDeckSlides(slides: Slide[]): Slide[] {
+  for (const slide of slides) {
+    for (const list of [slide.layoutElements, slide.elements]) {
+      if (!list) continue;
+      for (const el of list) {
+        if (el.type === 'group') {
+          for (const child of (el as Group).elements) {
+            sanitizeBaseElementHtml(child);
+          }
+        } else {
+          sanitizeBaseElementHtml(el);
+        }
+      }
+    }
+  }
+  return slides;
+}
+
 function fillToCss(fill?: Fill): React.CSSProperties {
   if (!fill) return {};
-  if (fill.type === 'color' && fill.value) {
-    return { backgroundColor: fill.value };
+  if (fill.type === 'color' && isSafeCssColor(fill.value)) {
+    return { backgroundColor: fill.value.trim() };
   }
   if (fill.type === 'gradient' && fill.value?.colors?.length) {
     const stops = fill.value.colors
-      .map((c) => `${c.color} ${c.pos ?? ''}`.trim())
+      .filter((c) => isSafeCssColor(c.color))
+      .map((c) => {
+        const pos = c.pos && /^[\d.%\spx-]+$/.test(c.pos.trim()) ? c.pos.trim() : '';
+        return `${c.color.trim()} ${pos}`.trim();
+      })
       .join(', ');
+    if (!stops) return {};
     if (fill.value.path === 'circle' || fill.value.path === 'rect') {
       return { backgroundImage: `radial-gradient(${stops})` };
     }
@@ -58,8 +109,9 @@ function fillToCss(fill?: Fill): React.CSSProperties {
     return { backgroundImage: `linear-gradient(${deg}deg, ${stops})` };
   }
   if (fill.type === 'image' && fill.value?.base64 && isSafeDataImageUrl(fill.value.base64)) {
+    const safeUrl = fill.value.base64.trim().replace(/\s+/g, '');
     return {
-      backgroundImage: `url("${fill.value.base64}")`,
+      backgroundImage: `url("${safeUrl}")`,
       backgroundSize: 'cover',
       backgroundPosition: 'center',
       opacity: typeof fill.value.opacity === 'number' ? fill.value.opacity : 1,
@@ -87,8 +139,8 @@ function renderBorderCss(
   type?: 'solid' | 'dashed' | 'dotted',
   color?: string,
 ): string | undefined {
-  if (!width || !color || color === 'none') return undefined;
-  return `${width}px ${type || 'solid'} ${color}`;
+  if (!width || !color || color === 'none' || !isSafeCssColor(color)) return undefined;
+  return `${width}px ${type || 'solid'} ${color.trim()}`;
 }
 
 function renderTextNode(
@@ -96,7 +148,7 @@ function renderTextNode(
   key: string,
   scaleFactor = 1,
 ) {
-  const cleanHtml = el.content ? sanitizeOfficeHtml(el.content) : '';
+  const cleanHtml = el.content ?? '';
   const padL = (el.textInset?.l ?? 4) * scaleFactor;
   const padR = (el.textInset?.r ?? 4) * scaleFactor;
   const padT = (el.textInset?.t ?? 2) * scaleFactor;
@@ -120,9 +172,10 @@ function renderTextNode(
     width: el.width,
     height: el.height,
     transform: elementTransform(el.rotate, el.isFlipH, el.isFlipV),
-    boxShadow: el.shadow
-      ? `${el.shadow.h}px ${el.shadow.v}px ${el.shadow.blur}px ${el.shadow.color}`
-      : undefined,
+    boxShadow:
+      el.shadow && isSafeCssColor(el.shadow.color)
+        ? `${el.shadow.h}px ${el.shadow.v}px ${el.shadow.blur}px ${el.shadow.color.trim()}`
+        : undefined,
   };
 
   if (isSvgShape) {
@@ -131,9 +184,10 @@ function renderTextNode(
     const fillColor =
       s.strokeOnly
         ? 'none'
-        : s.fill?.type === 'color'
-          ? s.fill.value || 'none'
+        : s.fill?.type === 'color' && isSafeCssColor(s.fill.value)
+          ? s.fill.value.trim()
           : 'none';
+    const strokeColor = isSafeCssColor(s.borderColor) ? s.borderColor.trim() : 'none';
     return (
       <div key={key} style={baseStyle}>
         <svg
@@ -146,7 +200,7 @@ function renderTextNode(
           <path
             d={s.path}
             fill={fillColor}
-            stroke={s.borderColor || 'none'}
+            stroke={strokeColor}
             strokeWidth={s.borderWidth || 0}
             strokeDasharray={s.borderStrokeDasharray || undefined}
           />
@@ -156,18 +210,10 @@ function renderTextNode(
     );
   }
 
-  const node = (
-    <div
-      key={key}
-      style={{
-        ...baseStyle,
-        ...fillToCss(el.fill),
-        border: renderBorderCss(el.borderWidth, el.borderType, el.borderColor),
-      }}
-    >
-      {content}
-    </div>
-  );
+  const boxStyle: React.CSSProperties = {
+    ...fillToCss(el.fill),
+    border: renderBorderCss(el.borderWidth, el.borderType, el.borderColor),
+  };
 
   if (el.link && isSafeHref(el.link)) {
     return (
@@ -176,13 +222,23 @@ function renderTextNode(
         href={el.link}
         target="_blank"
         rel="noopener noreferrer"
-        style={{ display: 'contents' }}
+        style={{
+          ...baseStyle,
+          ...boxStyle,
+          display: 'block',
+          textDecoration: 'none',
+          color: 'inherit',
+        }}
       >
-        {node}
+        {content}
       </a>
     );
   }
-  return node;
+  return (
+    <div key={key} style={{ ...baseStyle, ...boxStyle }}>
+      {content}
+    </div>
+  );
 }
 
 function renderImageNode(el: PptxImage, key: string) {
@@ -241,15 +297,15 @@ function renderTableNode(el: Table, key: string) {
             >
               {row.map((cell, ci) => {
                 if (cell.hMerge === 0 || cell.vMerge === 0) return null;
-                const clean = cell.text ? sanitizeOfficeHtml(cell.text) : '';
+                const clean = cell.text ?? '';
                 return (
                   <td
                     key={ci}
                     rowSpan={cell.rowSpan}
                     colSpan={cell.colSpan}
                     style={{
-                      backgroundColor: cell.fillColor || 'transparent',
-                      color: cell.fontColor || '#1e293b',
+                      backgroundColor: isSafeCssColor(cell.fillColor) ? cell.fillColor!.trim() : 'transparent',
+                      color: isSafeCssColor(cell.fontColor) ? cell.fontColor!.trim() : '#1e293b',
                       fontWeight: cell.fontBold ? 700 : 400,
                       verticalAlign:
                         cell.vAlign === 'mid' || cell.vAlign === 'middle'
@@ -430,7 +486,7 @@ function renderElement(el: PptxElement, key: string) {
   return renderBaseElement(el, key);
 }
 
-function SlideCanvas({
+const SlideCanvas = memo(function SlideCanvas({
   slide,
   width,
   height,
@@ -474,6 +530,59 @@ function SlideCanvas({
       </div>
     </div>
   );
+});
+
+function LazySlideThumb({
+  slide,
+  width,
+  height,
+  scale,
+  rootRef,
+}: {
+  slide: Slide;
+  width: number;
+  height: number;
+  scale: number;
+  rootRef: React.RefObject<HTMLElement | null>;
+}) {
+  const holderRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === 'undefined',
+  );
+
+  useEffect(() => {
+    if (visible || typeof IntersectionObserver === 'undefined') return;
+    const el = holderRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { root: rootRef.current, rootMargin: '120px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible, rootRef]);
+
+  return (
+    <div
+      ref={holderRef}
+      style={{
+        width: `${width * scale}px`,
+        height: `${height * scale}px`,
+      }}
+      className="w-full overflow-hidden rounded border border-[var(--border)] bg-white pointer-events-none"
+    >
+      {visible ? (
+        <SlideCanvas slide={slide} width={width} height={height} scale={scale} />
+      ) : (
+        <div className="w-full h-full bg-slate-100" />
+      )}
+    </div>
+  );
 }
 
 export function PptxPreview({ url, name }: PptxPreviewProps) {
@@ -490,6 +599,8 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
   const [manualZoom, setManualZoom] = useState<number | null>(null);
   const [stageSize, setStageSize] = useState({ width: 960, height: 540 });
   const stageRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -516,7 +627,7 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
           throw new Error('未在演示文稿中找到幻灯片');
         }
         setDeck({
-          slides: parsed.slides,
+          slides: sanitizeDeckSlides(parsed.slides),
           size: {
             width: parsed.size?.width || 960,
             height: parsed.size?.height || 540,
@@ -537,6 +648,12 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
       });
     return () => controller.abort();
   }, [url]);
+
+  useEffect(() => {
+    if (deck && !loading) {
+      viewerRef.current?.focus({ preventScroll: true });
+    }
+  }, [deck, loading]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -595,17 +712,26 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
 
   return (
     <div
+      ref={viewerRef}
       tabIndex={0}
       data-pptx-viewer="true"
       onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft' && slideIdx > 0) {
+        if ((e.key === 'ArrowLeft' || e.key === 'PageUp') && slideIdx > 0) {
           e.preventDefault();
           e.stopPropagation();
           setSlideIdx((i) => Math.max(0, i - 1));
-        } else if (e.key === 'ArrowRight' && slideIdx < total - 1) {
+        } else if ((e.key === 'ArrowRight' || e.key === 'PageDown') && slideIdx < total - 1) {
           e.preventDefault();
           e.stopPropagation();
           setSlideIdx((i) => Math.min(total - 1, i + 1));
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlideIdx(0);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlideIdx(total - 1);
         }
       }}
       className="flex-1 min-h-0 flex flex-col rounded-[14px] border border-[var(--border)] overflow-hidden bg-[var(--surface)] outline-none"
@@ -671,6 +797,9 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
+          <span className="text-[11px] font-mono-num text-[var(--fg-2)] w-11 text-center">
+            {Math.round(effectiveScale * 100)}%
+          </span>
           <button
             type="button"
             aria-label="放大幻灯片"
@@ -691,34 +820,51 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
         {sidebarOpen && (
-          <aside className="w-44 shrink-0 border-r border-[var(--border)] bg-[var(--surface-2)]/60 overflow-y-auto p-2 space-y-2">
-            {deck.slides.map((s, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => setSlideIdx(idx)}
-                className={`w-full flex flex-col gap-1 p-1.5 rounded-lg border cursor-pointer transition-colors ${
-                  idx === slideIdx
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-transparent hover:bg-[var(--hover)]'
-                }`}
-              >
-                <div className="w-full overflow-hidden rounded border border-[var(--border)] bg-white pointer-events-none">
-                  <SlideCanvas
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setSidebarOpen(false)}
+              className="md:hidden absolute inset-0 z-10 bg-black/35"
+            />
+            <aside
+              ref={sidebarRef}
+              className="absolute inset-y-0 left-0 z-20 w-44 shrink-0 border-r border-[var(--border)] bg-[var(--surface)] md:bg-[var(--surface-2)]/60 overflow-y-auto p-2 space-y-2 shadow-xl md:static md:shadow-none"
+            >
+              {deck.slides.map((s, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setSlideIdx(idx);
+                    if (
+                      typeof window !== 'undefined' &&
+                      !window.matchMedia('(min-width: 768px)').matches
+                    ) {
+                      setSidebarOpen(false);
+                    }
+                  }}
+                  className={`w-full flex flex-col gap-1 p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                    idx === slideIdx
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-transparent hover:bg-[var(--hover)]'
+                  }`}
+                >
+                  <LazySlideThumb
                     slide={s}
                     width={deck.size.width}
                     height={deck.size.height}
                     scale={thumbScale}
+                    rootRef={sidebarRef}
                   />
-                </div>
-                <span className="text-[10.5px] font-mono-num text-[var(--fg-2)] text-left">
-                  第 {idx + 1} 页
-                </span>
-              </button>
-            ))}
-          </aside>
+                  <span className="text-[10.5px] font-mono-num text-[var(--fg-2)] text-left">
+                    第 {idx + 1} 页
+                  </span>
+                </button>
+              ))}
+            </aside>
+          </>
         )}
 
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">

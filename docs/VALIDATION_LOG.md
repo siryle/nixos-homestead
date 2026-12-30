@@ -9,6 +9,8 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-30 | `9aa64ce` / `system-88-link` / HarborDesk `v1.5.1` | 生产 `10.10.10.10` + VMware | 新增懒加载客户端 `.docx` / `.xlsx` / `.pptx` 预览（`docx-preview`、`jszip`、`pptxtojson`；`?proxy=1` 读取、32 MiB 上限、`DOMPurify` 清洗，旧版 `.doc`/`.xls`/`.ppt` 除外）并补齐 `officePreview.test.mjs`；离线 ISO 仍为 `v1.3.6` / `da7b4a7` |
+| 2026-12-30 | `c4d77fc` | 本地 + VMware | 完成 `v1.4.9` 全栈审计修复（Range 续传计数、收集上传空间守卫、`rows.Err()`、备份 WaitGroup、按序列号磁盘监控、NixOS 模块/CI/pre-commit 加固与 `track2AuditV149` 回归测试） |
 | 2026-12-29 | `a87beda` / `system-86-link` / HarborDesk `v1.4.9` | 生产 `10.10.10.10` + VMware | 图表 `ResizeObserver` 回调 ref 修复、`NetworkView` 合并为 3 页签（接口与流量、路由与诊断、容器网络）、`InfraStatusCard` 精简为 3 卡片、`ResourceView` 5 页签与 SQLite 网络/磁盘 I/O 历史上线；离线 ISO 仍为 `v1.3.6` / `da7b4a7` |
 | 2026-12-29 | `63f4ee9` | 本地 + 生产 | 图表坐标轴外置并裁剪前导空值；移除 `https-proxy.nix` 与内置 DDNS 客户端 |
 | 2026-12-29 | `34cfd3a` | 本地 + 生产 | SQLite `system_metrics_history` 增加网络 Rx/Tx 与磁盘 I/O 历史采集、旧表迁移与计数器重置保护 |

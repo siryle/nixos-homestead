@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
+
+	"harbordesk/internal/httpx"
 )
 
 const (
@@ -80,17 +82,27 @@ type Client struct {
 }
 
 func NewClient() *Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
+	tr := httpx.NewSafeTransport(35 * time.Second)
 	return &Client{
-		httpClient: &http.Client{Timeout: 35 * time.Second, Transport: tr},
-		webBase:    webAPIBase,
-		proBase:    proAPIBase,
-		myBase:     myAPIBase,
-		limiter:    rate.NewLimiter(rate.Every(250*time.Millisecond), 1),
-		inFlight:   make(chan struct{}, 2),
-		urlCache:   make(map[string]cachedURL),
-		dirCache:   make(map[string]cachedDir),
+		httpClient: &http.Client{
+			Timeout:   35 * time.Second,
+			Transport: tr,
+			CheckRedirect: httpx.SafeRedirectCheck(5, func(req *http.Request) error {
+				if prev := req.Response; prev != nil && prev.Request != nil && prev.Request.URL != nil {
+					if !strings.EqualFold(req.URL.Scheme, prev.Request.URL.Scheme) || !strings.EqualFold(req.URL.Host, prev.Request.URL.Host) {
+						req.Header.Del("Cookie")
+					}
+				}
+				return nil
+			}),
+		},
+		webBase:  webAPIBase,
+		proBase:  proAPIBase,
+		myBase:   myAPIBase,
+		limiter:  rate.NewLimiter(rate.Every(250*time.Millisecond), 1),
+		inFlight: make(chan struct{}, 2),
+		urlCache: make(map[string]cachedURL),
+		dirCache: make(map[string]cachedDir),
 	}
 }
 
@@ -541,6 +553,44 @@ func (c *Client) ResolvePath(ctx context.Context, cookie, rootCID, relPath strin
 	return matched, nil
 }
 
+// normalizeUACacheKey buckets User-Agent strings into a small fixed set of client
+// families so callers cannot churn the 1024-entry urlCache with arbitrary UA noise.
+func normalizeUACacheKey(ua string) string {
+	lower := strings.ToLower(strings.TrimSpace(ua))
+	switch {
+	case lower == "", strings.Contains(lower, "fileshelf"):
+		return "fileshelf"
+	case strings.Contains(lower, "edg/"), strings.Contains(lower, "edge/"):
+		return "edge"
+	case strings.Contains(lower, "chrome/"), strings.Contains(lower, "crios/"):
+		return "chrome"
+	case strings.Contains(lower, "firefox/"), strings.Contains(lower, "fxios/"):
+		return "firefox"
+	case strings.Contains(lower, "safari/"):
+		return "safari"
+	case strings.Contains(lower, "vlc"):
+		return "vlc"
+	case strings.Contains(lower, "mpv"):
+		return "mpv"
+	case strings.Contains(lower, "iina"):
+		return "iina"
+	case strings.Contains(lower, "kodi"):
+		return "kodi"
+	case strings.Contains(lower, "curl/"):
+		return "curl"
+	case strings.Contains(lower, "wget/"):
+		return "wget"
+	case strings.Contains(lower, "android"):
+		return "android"
+	case strings.Contains(lower, "iphone"), strings.Contains(lower, "ipad"), strings.Contains(lower, "darwin"):
+		return "ios"
+	case strings.Contains(lower, "mozilla"):
+		return "mozilla"
+	default:
+		return "other"
+	}
+}
+
 // ResolveDirectDownload resolves a 115 download URL bound to the caller's User-Agent,
 // matching JavStrm's encrypted Android download endpoint + singleflight TTL cache.
 func (c *Client) ResolveDirectDownload(ctx context.Context, cookie, pickCode, userAgent string) (DirectDownload, error) {
@@ -550,7 +600,7 @@ func (c *Client) ResolveDirectDownload(ctx context.Context, cookie, pickCode, us
 	if strings.TrimSpace(userAgent) == "" {
 		userAgent = defaultUserAgent
 	}
-	cacheKey := accountCacheKey(cookie) + "|" + pickCode + "|" + userAgent
+	cacheKey := accountCacheKey(cookie) + "|" + pickCode + "|" + normalizeUACacheKey(userAgent)
 	c.urlMu.Lock()
 	if ce, ok := c.urlCache[cacheKey]; ok && time.Now().Before(ce.expires) {
 		dl := ce.dl

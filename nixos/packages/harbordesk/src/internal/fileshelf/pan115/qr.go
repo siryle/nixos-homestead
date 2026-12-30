@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"harbordesk/internal/httpx"
 )
 
 const (
@@ -51,10 +53,13 @@ type QRManager struct {
 }
 
 func NewQRManager() *QRManager {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
+	tr := httpx.NewSafeTransport(20 * time.Second)
 	return &QRManager{
-		http:     &http.Client{Timeout: 20 * time.Second, Transport: tr},
+		http: &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     tr,
+			CheckRedirect: httpx.SafeRedirectCheck(5, nil),
+		},
 		qrURL:    qrBaseURL,
 		sessions: make(map[string]*QRSession),
 	}

@@ -143,9 +143,15 @@ for cmd in git ssh scp tar gzip comm sort sha256sum; do
   fi
 done
 
-if [ -n "$SUDO_PASSWORD_FILE" ] && [ ! -f "$SUDO_PASSWORD_FILE" ]; then
-  echo "ERROR: Sudo password file not found: $SUDO_PASSWORD_FILE" >&2
-  exit 1
+if [ -n "$SUDO_PASSWORD_FILE" ]; then
+  if [ ! -f "$SUDO_PASSWORD_FILE" ]; then
+    echo "ERROR: Sudo password file not found: $SUDO_PASSWORD_FILE" >&2
+    exit 1
+  fi
+  if [ -z "$(head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r')" ]; then
+    echo "ERROR: Sudo password file is empty: $SUDO_PASSWORD_FILE" >&2
+    exit 1
+  fi
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -187,11 +193,21 @@ fi
 if [ -n "$PROD_KEY" ] && [ ! -f "$PROD_KEY" ]; then
   echo "WARNING: Production SSH key file not found: ${PROD_KEY} (proceeding without -i)" >&2
 fi
-if [ -z "$VM_KNOWN_HOSTS" ] || [ ! -f "$VM_KNOWN_HOSTS" ]; then
-  echo "WARNING: VM_KNOWN_HOSTS is unset or missing; SSH to ${VM_TARGET} will use StrictHostKeyChecking=accept-new (TOFU). Pass --vm-known-hosts for strict host-key verification." >&2
+if [ -n "$VM_KNOWN_HOSTS" ]; then
+  if [ ! -f "$VM_KNOWN_HOSTS" ]; then
+    echo "ERROR: VM known_hosts file not found: ${VM_KNOWN_HOSTS}" >&2
+    exit 1
+  fi
+else
+  echo "WARNING: VM_KNOWN_HOSTS is unset; SSH to ${VM_TARGET} will use StrictHostKeyChecking=accept-new (TOFU). Pass --vm-known-hosts for strict host-key verification." >&2
 fi
-if [ "$SKIP_PROD" -eq 0 ] && { [ -z "$PROD_KNOWN_HOSTS" ] || [ ! -f "$PROD_KNOWN_HOSTS" ]; }; then
-  echo "WARNING: PROD_KNOWN_HOSTS is unset or missing; SSH to ${PROD_TARGET} will use StrictHostKeyChecking=accept-new (TOFU). Pass --prod-known-hosts for strict host-key verification." >&2
+if [ -n "$PROD_KNOWN_HOSTS" ]; then
+  if [ ! -f "$PROD_KNOWN_HOSTS" ]; then
+    echo "ERROR: Production known_hosts file not found: ${PROD_KNOWN_HOSTS}" >&2
+    exit 1
+  fi
+elif [ "$SKIP_PROD" -eq 0 ]; then
+  echo "WARNING: PROD_KNOWN_HOSTS is unset; SSH to ${PROD_TARGET} will use StrictHostKeyChecking=accept-new (TOFU). Pass --prod-known-hosts for strict host-key verification." >&2
 fi
 
 build_ssh_opts "$VM_KEY" "$VM_KNOWN_HOSTS" 5
@@ -329,10 +345,12 @@ case "$BUILDER_MODE" in
     ;;
   wsl-nix)
     BUILDER_DIR_CREATED=1
+    wsl -e bash -c "mkdir -p $(sq "$BUILDER_WORK") && chmod 0700 $(sq "$BUILDER_WORK")"
     ARCHIVE_FOR_BUILDER="$(wsl -e wslpath -a "$LOCAL_ARCHIVE" | tr -d '\r')"
     ;;
   local-nix)
     BUILDER_DIR_CREATED=1
+    mkdir -p "$BUILDER_WORK" && chmod 0700 "$BUILDER_WORK"
     ARCHIVE_FOR_BUILDER="$LOCAL_ARCHIVE"
     ;;
 esac
@@ -527,6 +545,7 @@ SKIP_LEGACY_DB_CHECK=$(sq "$SKIP_LEGACY_DB_CHECK")
 AUTO_ROLLBACK=$(sq "$AUTO_ROLLBACK")
 PREV_SYSTEM=$(sq "$PREV_SYSTEM")
 SWITCH_ATTEMPTED=0
+GIT_MERGED=0
 
 if [[ ! "\$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
   echo "ERROR: Invalid TOPLEVEL path: \$TOPLEVEL" >&2
@@ -542,6 +561,7 @@ fi
 
 rollback_prod() {
   local rc="\${1:-1}"
+  trap - INT TERM
   if [ "\$AUTO_ROLLBACK" != "1" ]; then
     exit "\$rc"
   fi
@@ -564,6 +584,19 @@ rollback_prod() {
   fi
   exit "\$rc"
 }
+
+on_interrupt() {
+  local sig="\${1:-TERM}"
+  local rc=143
+  if [ "\$sig" = "INT" ]; then rc=130; fi
+  trap - INT TERM
+  if [ "\$AUTO_ROLLBACK" = "1" ] && { [ "\$SWITCH_ATTEMPTED" -eq 1 ] || [ "\$GIT_MERGED" -eq 1 ]; }; then
+    rollback_prod "\$rc"
+  fi
+  exit "\$rc"
+}
+trap 'on_interrupt INT' INT
+trap 'on_interrupt TERM' TERM
 
 if [ "\$MISSING_COUNT" -gt 0 ]; then
   echo "Importing \$MISSING_COUNT Nix store path(s)..."
@@ -599,12 +632,14 @@ if [ -d "\$PROD_REPO/.git" ]; then
   echo "Fast-forwarding \$PROD_REPO from bundle..."
   git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" fetch "\$PROD_TMP/repo.bundle" HEAD
   git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" merge --ff-only FETCH_HEAD
+  GIT_MERGED=1
 fi
 
 echo "Activating \$TOPLEVEL..."
 SWITCH_ATTEMPTED=1
 nix-env -p /nix/var/nix/profiles/system --set "\$TOPLEVEL" || rollback_prod \$?
 "\$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod \$?
+trap - INT TERM
 EOF
   scp "${PROD_SSH_OPTS[@]}" "$LOCAL_APPLY_SH" "${PROD_TARGET}:${PROD_TMP}/apply.sh"
 
@@ -617,7 +652,18 @@ EOF
   log_step "7. Running HarborDesk healthchecks on production"
   CHECK_BIN="${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release"
   HD_UNIT="${TOPLEVEL_PATH}/etc/systemd/system/harbordesk.service"
-  if ! ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x $(sq "$CHECK_BIN") ]; then $(sq "$CHECK_BIN"); elif [ -e $(sq "$HD_UNIT") ]; then echo $(sq "ERROR: harbordesk-check-release not found or not executable at ${CHECK_BIN} while harbordesk.service is present; failing healthcheck!") >&2; exit 1; else echo $(sq "INFO: harbordesk.service not present in ${TOPLEVEL_PATH}; skipping HarborDesk healthcheck."); fi"; then
+  CHECK_RC=0
+  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x $(sq "$CHECK_BIN") ]; then out=\$(mktemp); trap 'rm -f \"\$out\"' EXIT; if $(sq "$CHECK_BIN") >\"\$out\" 2>&1; then cat \"\$out\"; else rc=\$?; cat \"\$out\" >&2; if grep -qiE 'permission denied|operation not permitted' \"\$out\"; then exit 77; fi; exit \"\$rc\"; fi; elif [ -e $(sq "$HD_UNIT") ]; then echo $(sq "ERROR: harbordesk-check-release not found or not executable at ${CHECK_BIN} while harbordesk.service is present; failing healthcheck!") >&2; exit 1; else echo $(sq "INFO: harbordesk.service not present in ${TOPLEVEL_PATH}; skipping HarborDesk healthcheck."); fi" || CHECK_RC=$?
+  if [ "$CHECK_RC" -eq 77 ]; then
+    echo "    Non-sudo healthcheck hit permission denied (ProdUser '${PROD_USER}' may differ from admin.name); retrying harbordesk-check-release via sudo..."
+    CHECK_RC=0
+    if [ -n "$SUDO_PASSWORD_FILE" ]; then
+      head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' $(sq "$CHECK_BIN")" || CHECK_RC=$?
+    else
+      ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo $(sq "$CHECK_BIN")" || CHECK_RC=$?
+    fi
+  fi
+  if [ "$CHECK_RC" -ne 0 ]; then
     if [ "$AUTO_ROLLBACK" -eq 1 ] && [[ "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
       echo "WARNING: Healthchecks failed; rolling back production to ${PREV_SYSTEM} (and restoring Git HEAD if changed)..." >&2
       LOCAL_ROLLBACK_SH="${LOCAL_TMP}/rollback.sh"

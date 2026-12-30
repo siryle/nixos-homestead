@@ -195,6 +195,10 @@ export function runAutoBump(root = defaultRoot, options = {}) {
   const snapshot = computeFunctionalSnapshot(root);
   const statePath = path.join(root, VERSION_FILES.state);
 
+  if (check && !init && !fs.existsSync(statePath)) {
+    return { action: 'missing-state', version: current, previous: current, changed: [] };
+  }
+
   if (init || !fs.existsSync(statePath)) {
     writeVersion(root, current);
     fs.writeFileSync(
@@ -239,6 +243,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   });
   if (result.action === 'initialized') {
     console.log(`[version] Baseline recorded at v${result.version}`);
+  } else if (result.action === 'missing-state') {
+    console.error(
+      `[version] Missing state file ${VERSION_FILES.state}; run with --init to initialize baseline.`,
+    );
+    process.exitCode = 1;
   } else if (result.action === 'unchanged') {
     console.log(`[version] No functional changes; staying at v${result.version}`);
   } else if (result.action === 'would-bump') {

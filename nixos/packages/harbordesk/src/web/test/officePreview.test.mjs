@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import esbuild from 'esbuild';
 import { JSDOM } from 'jsdom';
 import JSZip from 'jszip';
 
 const here = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const webRoot = resolve(here, '..');
+const webRequire = createRequire(resolve(webRoot, 'package.json'));
 
 async function loadTsModule(relPath) {
   const result = await esbuild.build({
@@ -17,10 +20,26 @@ async function loadTsModule(relPath) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    packages: 'external',
     write: false,
+    plugins: [
+      {
+        name: 'resolve-node-modules-as-file-url',
+        setup(build) {
+          build.onResolve({ filter: /^[^./]/ }, (args) => {
+            if (args.kind === 'entry-point' || /^[A-Za-z]:[\\/]/.test(args.path)) {
+              return null;
+            }
+            if (args.path.startsWith('node:') || args.path.startsWith('file:')) {
+              return { path: args.path, external: true };
+            }
+            const resolved = webRequire.resolve(args.path);
+            return { path: pathToFileURL(resolved).href, external: true };
+          });
+        },
+      },
+    ],
   });
-  const tmpFile = resolve(here, `.tmp-office-${randomBytes(6).toString('hex')}.mjs`);
+  const tmpFile = resolve(tmpdir(), `hd-office-test-${randomBytes(6).toString('hex')}.mjs`);
   writeFileSync(tmpFile, result.outputFiles[0].text, 'utf8');
   try {
     return await import(pathToFileURL(tmpFile).href);
@@ -151,34 +170,71 @@ test('officeFetch appends proxy=1 and sanitizes unsafe HTML/DOM', async () => {
   );
 
   assert.equal(mod.isSafeDataImageUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(mod.isSafeDataImageUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(mod.isSafeDataImageUrl('data:image/png;base64,iVBOR!@#$'), false);
+  assert.equal(mod.isSafeDataImageUrl('data:image/png;base64,'), false);
   assert.equal(mod.isSafeDataImageUrl('https://evil.example/pixel.png'), false);
-  assert.equal(mod.isSafeHref('https://example.com'), true);
-  assert.equal(mod.isSafeHref('javascript:alert(1)'), false);
 
-  const dirty = '<p onclick="alert(1)">Hello<script>evil()</script><img src="https://track.example/a.png" onerror="x()"><a href="javascript:alert(2)">bad</a></p>';
+  assert.equal(mod.isSafeHref('https://example.com'), true);
+  assert.equal(mod.isSafeHref('http://example.com/a'), true);
+  assert.equal(mod.isSafeHref('mailto:test@example.com'), true);
+  assert.equal(mod.isSafeHref('#section-1'), true);
+  assert.equal(mod.isSafeHref('javascript:alert(1)'), false);
+  assert.equal(mod.isSafeHref('vbscript:msgbox(1)'), false);
+  assert.equal(mod.isSafeHref('//evil.example/phish'), false);
+  assert.equal(mod.isSafeHref('/relative/path'), false);
+  assert.equal(mod.isSafeHref('relative/path.html'), false);
+
+  const dirty =
+    '<p onclick="alert(1)" style="position:fixed;z-index:999;background:url(https://evil.example/x.png);color:#2563EB;font-size:14px">Hello<script>evil()</script><img src="https://track.example/a.png" onerror="x()"><img src="data:image/svg+xml;base64,PHN2Zz4="><a href="javascript:alert(2)">bad</a><a href="//evil.example">proto-rel</a></p>';
   const clean = mod.sanitizeOfficeHtml(dirty);
   assert.doesNotMatch(clean, /<script/i);
   assert.doesNotMatch(clean, /onclick/i);
   assert.doesNotMatch(clean, /onerror/i);
   assert.doesNotMatch(clean, /javascript:/i);
   assert.doesNotMatch(clean, /track\.example/i);
+  assert.doesNotMatch(clean, /evil\.example/i);
+  assert.doesNotMatch(clean, /svg\+xml/i);
+  assert.doesNotMatch(clean, /position\s*:/i);
+  assert.doesNotMatch(clean, /z-index\s*:/i);
+  assert.doesNotMatch(clean, /url\s*\(/i);
+  assert.match(clean, /color:\s*#2563EB/i);
+
+  const allBadStyle = mod.sanitizeOfficeHtml(
+    '<div style="position:absolute;background:url(javascript:alert(1));font-family:expression(alert(1))">x</div>',
+  );
+  assert.doesNotMatch(allBadStyle, /style=/i);
 
   const container = dom.window.document.createElement('div');
   container.innerHTML =
-    '<section><script>bad()</script><a href="https://example.com" onclick="x()">ok</a><a href="javascript:bad()">no</a><img src="https://evil.example/t.png"><img src="data:image/png;base64,AAA"></section>';
+    '<section><script>bad()</script><a href="https://example.com" onclick="x()">ok</a><a href="javascript:bad()">no</a><a href="//evil.example/r">rel</a><img src="https://evil.example/t.png" srcset="https://evil.example/2x.png" background="https://evil.example/b.png"><img src="data:image/png;base64,AAA"><svg><image xlink:href="https://evil.example/svg.png"/><image xlink:href="data:image/svg+xml;base64,PHN2Zz4="/><image xlink:href="data:image/png;base64,BBB"/></svg><object data="https://evil.example/o.swf"></object><div style="background:url(https://evil.example/in.png);color:#111;content:\'\\61\' ; background-image:vbscript:foo;mask:url(data:image/svg+xml;base64,PHN2Zz4=)">styled</div></section>';
   const styleWrap = dom.window.document.createElement('div');
-  styleWrap.innerHTML = '<style>@import url("https://evil.example/s.css"); .a { background: url(https://evil.example/bg.png); }</style>';
+  styleWrap.innerHTML =
+    '<style>@import url("https://evil.example/s.css"); @font-face { font-family: BadFont; src: url("https://evil.example/f.woff2"); } .a { background: url(https://evil.example/bg.png); color: #000; mask: url(data:image/svg+xml;base64,PHN2Zz4=); content: "\\75rl(x)"; }</style>';
   mod.sanitizeRenderedDocxContainer(container, styleWrap);
 
   assert.equal(container.querySelector('script'), null);
+  assert.equal(container.querySelector('object'), null);
   const links = container.querySelectorAll('a');
   assert.equal(links[0].getAttribute('onclick'), null);
   assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer');
   assert.equal(links[1].getAttribute('href'), null);
+  assert.equal(links[2].getAttribute('href'), null);
   const imgs = container.querySelectorAll('img');
   assert.equal(imgs[0].getAttribute('src'), null);
+  assert.equal(imgs[0].getAttribute('srcset'), null);
+  assert.equal(imgs[0].getAttribute('background'), null);
   assert.equal(imgs[1].getAttribute('src'), 'data:image/png;base64,AAA');
-  assert.doesNotMatch(styleWrap.querySelector('style').textContent, /evil\.example/i);
+  const svgImages = container.querySelectorAll('image');
+  assert.equal(svgImages[0].getAttribute('xlink:href'), null);
+  assert.equal(svgImages[1].getAttribute('xlink:href'), null);
+  assert.equal(svgImages[2].getAttribute('xlink:href'), 'data:image/png;base64,BBB');
+  const inlineStyled = container.querySelector('div');
+  assert.doesNotMatch(inlineStyled.getAttribute('style') ?? '', /evil\.example|vbscript|svg\+xml|\\/i);
+  assert.match(inlineStyled.getAttribute('style') ?? '', /color:#111/i);
+  const cssText = styleWrap.querySelector('style').textContent;
+  assert.doesNotMatch(cssText, /evil\.example|@import|BadFont|svg\+xml|\\/i);
+  assert.match(cssText, /color:\s*#000/i);
 });
 
 test('parseXlsxBuffer parses sheets, shared/rich strings, merges, styles, dates, formulas, and CSV', async () => {
@@ -211,7 +267,154 @@ test('parseXlsxBuffer parses sheets, shared/rich strings, merges, styles, dates,
   assert.equal(wb.sheets[1].cells.get('0:0').text, 'TRUE');
 });
 
-test('fileMeta labels and QuickLookModal wiring cover docx, xlsx, pptx only (no legacy binary)', async () => {
+test('parseXlsxBuffer handles style val=0, unit formats, 1900 dates, CSV formula injection, external rels, bad XML/ZIP, abort, and zip-bomb guard', async () => {
+  setupDom();
+  const { parseXlsxBuffer, sheetToCsv } = await loadTsModule('src/lib/xlsx.ts');
+
+  const zip = new JSZip();
+  zip.file(
+    'xl/workbook.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <workbookPr date1904="0"/>
+  <sheets>
+    <sheet name="Edge" sheetId="1" r:id="rId1"/>
+    <sheet name="ExtSheet" sheetId="2" r:id="rIdExt"/>
+  </sheets>
+</workbook>`,
+  );
+  zip.file(
+    'xl/_rels/workbook.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rIdExt" Target="https://evil.example/sheet.xml" TargetMode="External"/>
+</Relationships>`,
+  );
+  zip.file(
+    'xl/styles.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="3">
+    <numFmt numFmtId="164" formatCode="0.00 USD"/>
+    <numFmt numFmtId="165" formatCode="0.00 m"/>
+    <numFmt numFmtId="166" formatCode="0.00 hPa"/>
+  </numFmts>
+  <fonts count="2">
+    <font><sz val="11"/></font>
+    <font><b val="0"/><i val="0"/><u val="none"/><strike val="0"/><sz val="11"/></font>
+  </fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/></border></borders>
+  <cellXfs count="6">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="165" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="166" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0"/>
+  </cellXfs>
+</styleSheet>`,
+  );
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr" s="1"><is><t>NotBold</t></is></c>
+      <c r="B1" s="2"><v>12.5</v></c>
+      <c r="C1" s="3"><v>3.2</v></c>
+      <c r="D1" s="4"><v>1013.25</v></c>
+    </row>
+    <row r="2">
+      <c r="A2" s="5"><v>1</v></c>
+      <c r="B2" s="5"><v>59</v></c>
+      <c r="C2" s="5"><v>60</v></c>
+      <c r="D2" s="5"><v>61</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>=SUM(A1:A2)</t></is></c>
+      <c r="B3" t="inlineStr"><is><t>+cmd</t></is></c>
+      <c r="C3" t="inlineStr"><is><t>-string</t></is></c>
+      <c r="D3"><v>-42.5</v></c>
+      <c r="E3" t="inlineStr"><is><t>@calc</t></is></c>
+      <c r="F3" t="inlineStr"><is><t>	=tab</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>`,
+  );
+  // Also include sheet2.xml on disk to verify TargetMode="External" skips it.
+  zip.file(
+    'xl/worksheets/sheet2.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`,
+  );
+
+  const buf = await zip.generateAsync({ type: 'arraybuffer' });
+  const wb = await parseXlsxBuffer(buf);
+  assert.equal(wb.sheets.length, 1);
+
+  const s = wb.sheets[0];
+  const a1 = s.cells.get('0:0');
+  assert.equal(a1.style.bold, false);
+  assert.equal(a1.style.italic, false);
+  assert.equal(a1.style.underline, false);
+  assert.equal(a1.style.strike, false);
+
+  assert.equal(s.cells.get('0:1').type, 'number');
+  assert.equal(s.cells.get('0:2').type, 'number');
+  assert.equal(s.cells.get('0:3').type, 'number');
+
+  assert.equal(s.cells.get('1:0').text, '1900-01-01');
+  assert.equal(s.cells.get('1:1').text, '1900-02-28');
+  assert.equal(s.cells.get('1:2').text, '1900-02-29');
+  assert.equal(s.cells.get('1:3').text, '1900-03-01');
+
+  const csvLines = sheetToCsv(s).replace(/^\ufeff/, '').split('\r\n');
+  assert.equal(csvLines[2], "'=SUM(A1:A2),'+cmd,'-string,-42.5,'@calc,'\t=tab");
+
+  // Corrupted / non-ZIP throws clear Chinese message.
+  await assert.rejects(
+    () => parseXlsxBuffer(new TextEncoder().encode('not-a-zip').buffer),
+    /已损坏|不是有效的/,
+  );
+
+  // Malformed XML throws clear Chinese message.
+  const badXmlZip = new JSZip();
+  badXmlZip.file('xl/workbook.xml', '<workbook><unclosed>');
+  const badXmlBuf = await badXmlZip.generateAsync({ type: 'arraybuffer' });
+  await assert.rejects(
+    () => parseXlsxBuffer(badXmlBuf),
+    /XML 格式损坏/,
+  );
+
+  // AbortSignal cancels cleanly.
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => parseXlsxBuffer(buf, ac.signal),
+    (err) => err && err.name === 'AbortError',
+  );
+
+  // Zip-bomb streaming byte limit rejects oversized sharedStrings.xml.
+  const bombZip = new JSZip();
+  bombZip.file(
+    'xl/workbook.xml',
+    `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S1" sheetId="1"/></sheets></workbook>`,
+  );
+  // 25 MB of zeros compresses tiny in deflate, exceeding the 24 MB single-XML limit.
+  const hugeContent = 'a'.repeat(25 * 1024 * 1024);
+  bombZip.file('xl/sharedStrings.xml', hugeContent, { compression: 'DEFLATE' });
+  const bombBuf = await bombZip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+  await assert.rejects(
+    () => parseXlsxBuffer(bombBuf),
+    /超过安全上限/,
+  );
+});
+
+test('fileMeta labels, QuickLookModal, and PublicShareView wiring cover docx, xlsx, pptx, dxf', async () => {
   const { fileTypeLabel } = await loadTsModule('src/lib/fileMeta.ts');
   assert.equal(fileTypeLabel({ kind: 'docx', name: 'a.docx' }), 'Word 文档');
   assert.equal(fileTypeLabel({ kind: 'xlsx', name: 'b.xlsx' }), 'Excel 表格');
@@ -222,6 +425,13 @@ test('fileMeta labels and QuickLookModal wiring cover docx, xlsx, pptx only (no 
   assert.match(quickLook, /XlsxPreview/);
   assert.match(quickLook, /PptxPreview/);
   assert.match(quickLook, /\[data-pptx-viewer\]/);
+  assert.match(quickLook, /item\.kind === 'pptx'/);
+
+  const publicShare = readFileSync(resolve(webRoot, 'src/components/PublicShareView.tsx'), 'utf8');
+  assert.match(publicShare, /DocxPreview/);
+  assert.match(publicShare, /XlsxPreview/);
+  assert.match(publicShare, /PptxPreview/);
+  assert.match(publicShare, /DxfPreview/);
 
   const adapter = readFileSync(resolve(webRoot, 'src/liveAdapter.ts'), 'utf8');
   assert.match(adapter, /\.docx.*kind: 'docx'/);

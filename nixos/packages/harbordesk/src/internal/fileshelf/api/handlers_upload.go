@@ -119,6 +119,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if err := fsops.ExtractArchive(ctx, full, destDir, update); err != nil {
+				_ = os.RemoveAll(destDir)
 				return err
 			}
 		} else {

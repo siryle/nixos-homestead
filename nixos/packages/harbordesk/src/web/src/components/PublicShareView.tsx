@@ -1,7 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, FileText, Folder } from 'lucide-react';
 import { request } from '../api';
 import { renderMarkdownSafe } from '../lib/markdown';
+
+const DocxPreview = lazy(() =>
+  import('./DocxPreview').then((m) => ({ default: m.DocxPreview })),
+);
+const XlsxPreview = lazy(() =>
+  import('./XlsxPreview').then((m) => ({ default: m.XlsxPreview })),
+);
+const PptxPreview = lazy(() =>
+  import('./PptxPreview').then((m) => ({ default: m.PptxPreview })),
+);
+const DxfPreview = lazy(() =>
+  import('./DxfPreview').then((m) => ({ default: m.DxfPreview })),
+);
 
 type ShareInfo = {
   share: { collect?:boolean; maxDownloads?:number; name: string; isDir: boolean; allowDownload: boolean };
@@ -300,6 +313,54 @@ export function PublicShareView({ token }: { token: string }) {
                       title={preview.name}
                       className="w-full h-[75vh] border-0 bg-white block"
                     />
+                  </div>
+                ) : preview.kind === 'docx' || /\.docx$/i.test(preview.name) ? (
+                  <div className="h-[75vh] min-h-[420px] flex flex-col">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                          正在加载 Word 预览器…
+                        </div>
+                      }
+                    >
+                      <DocxPreview url={raw(preview)} name={preview.name} />
+                    </Suspense>
+                  </div>
+                ) : preview.kind === 'xlsx' || /\.xlsx$/i.test(preview.name) ? (
+                  <div className="h-[75vh] min-h-[420px] flex flex-col">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                          正在加载 Excel 预览器…
+                        </div>
+                      }
+                    >
+                      <XlsxPreview url={raw(preview)} name={preview.name} />
+                    </Suspense>
+                  </div>
+                ) : preview.kind === 'pptx' || /\.pptx$/i.test(preview.name) ? (
+                  <div className="h-[75vh] min-h-[420px] flex flex-col">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                          正在加载 PowerPoint 预览器…
+                        </div>
+                      }
+                    >
+                      <PptxPreview url={raw(preview)} name={preview.name} />
+                    </Suspense>
+                  </div>
+                ) : preview.kind === 'dxf' || /\.dxf$/i.test(preview.name) ? (
+                  <div className="h-[75vh] min-h-[420px] flex flex-col">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 grid place-items-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--fg-2)]">
+                          正在加载 CAD 预览器…
+                        </div>
+                      }
+                    >
+                      <DxfPreview url={raw(preview)} name={preview.name} />
+                    </Suspense>
                   </div>
                 ) : preview.kind === 'audio' ? (
                   <audio controls src={raw(preview)} />

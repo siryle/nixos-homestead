@@ -155,6 +155,8 @@ sudo cat /srv/storage/system/harbordesk/syshelper/nixos-job.json
 
 | 日期 | 提交 / 世代 | 关键变化 |
 | --- | --- | --- |
+| 2026-12-30 | `9aa64ce` / `system-88-link` | 新增懒加载客户端 `.docx` / `.xlsx` / `.pptx` 预览（`docx-preview`、`jszip`、`pptxtojson`；上限 32 MiB，旧版 `.doc`/`.xls`/`.ppt` 除外），HarborDesk `v1.5.1`（离线 ISO 仍为 `v1.3.6` / `da7b4a7`） |
+| 2026-12-30 | `c4d77fc` | 修复 `v1.4.9` 全栈审计问题（Range 续传计数、收集上传空间守卫、`rows.Err()` 与备份 WaitGroup 生命周期、按序列号采集磁盘健康、NixOS 模块/CI/pre-commit 加固并补充 `track2AuditV149` 测试） |
 | 2026-12-29 | `a87beda` / `system-86-link` | 修复图表 `ResizeObserver` 回调 ref 绑定并合并 `NetworkView` 为 3 页签（接口与流量、路由与诊断、容器网络），HarborDesk `v1.4.9`（离线 ISO 仍为 `v1.3.6` / `da7b4a7`） |
 | 2026-12-29 | `63f4ee9` | 图表坐标轴外置并裁剪前导空值；移除 `https-proxy.nix` 与内置 DDNS，`InfraStatusCard` 精简为 3 卡片（数据备份、UPS 保护、SnapRAID） |
 | 2026-12-29 | `34cfd3a` | 新增 SQLite `system_metrics_history` 网络 Rx/Tx 与磁盘 I/O 历史采集与迁移，`ResourceView`（5 页签）与图表全面升级 |

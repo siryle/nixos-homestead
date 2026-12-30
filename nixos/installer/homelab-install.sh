@@ -996,6 +996,8 @@ if [[ -n "$RECOVER" ]]; then
   log "=== Recovery Extension Modules to Manually Verify ==="
   log "   Snapshot from backup: ${RECOVERY_EXT_SUMMARY:-unavailable}"
   log "   - harbordesk.flakeAttr / harbordesk.cookieSecure / harbordesk.dataDir"
+  log "   - harbordesk.trustedProxies / harbordesk.defaultMounts"
+  log "   - docker.allowBridgeHostAccess"
   log "   - hardware.lecooEcHwmon (kernel module compatibility)"
   log "   - dataBackup (Restic / Rclone repositories & runtime credentials)"
   log "   - ups (mode, device/host, and runtime passwordFile)"

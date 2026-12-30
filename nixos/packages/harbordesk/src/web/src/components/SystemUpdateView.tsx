@@ -125,7 +125,13 @@ export function SystemUpdateView({ onToast, onOpenApp }: SystemUpdateViewProps) 
   const [diffBusy, setDiffBusy] = useState(false);
 
   const [gcOpen, setGcOpen] = useState(false);
-  const [gcDays, setGcDays] = useState(30);
+  const [gcDaysInput, setGcDaysInput] = useState('30');
+  const clampGcDays = (raw: string) => {
+    const parsed = Number(raw);
+    if (!raw.trim() || !Number.isFinite(parsed)) return 30;
+    return Math.max(1, Math.min(365, Math.round(parsed)));
+  };
+  const gcDays = clampGcDays(gcDaysInput);
 
   const [channelOpen, setChannelOpen] = useState(false);
   const [targetChannel, setTargetChannel] = useState('nixos-26.11');
@@ -278,15 +284,17 @@ export function SystemUpdateView({ onToast, onOpenApp }: SystemUpdateViewProps) 
   }
 
   async function submitGC() {
+    const days = clampGcDays(gcDaysInput);
+    setGcDaysInput(String(days));
     setBusy(true);
     setModalError('');
     try {
-      const job = await startSystemGC(gcDays, confirmText);
+      const job = await startSystemGC(days, confirmText);
       setOverview((prev) => (prev ? { ...prev, job } : prev));
       setGcOpen(false);
       setConfirmText('');
       setModalError('');
-      onToast(`已启动旧世代清理（保留 ${gcDays} 天）`);
+      onToast(`已启动旧世代清理（保留 ${days} 天）`);
     } catch (e) {
       setModalError((e as Error).message);
     } finally {
@@ -854,8 +862,9 @@ export function SystemUpdateView({ onToast, onOpenApp }: SystemUpdateViewProps) 
                 min={1}
                 max={365}
                 className={`${fieldClass} h-9 font-mono-num`}
-                value={gcDays}
-                onChange={(e) => setGcDays(Math.max(1, Math.min(365, Number(e.target.value) || 30)))}
+                value={gcDaysInput}
+                onChange={(e) => setGcDaysInput(e.target.value)}
+                onBlur={() => setGcDaysInput(String(clampGcDays(gcDaysInput)))}
               />
             </label>
             <label className="flex flex-col gap-1.5">
