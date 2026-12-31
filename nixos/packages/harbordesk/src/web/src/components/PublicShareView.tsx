@@ -15,6 +15,9 @@ const PptxPreview = lazy(() =>
 const DxfPreview = lazy(() =>
   import('./DxfPreview').then((m) => ({ default: m.DxfPreview })),
 );
+const AudioPlayer = lazy(() =>
+  import('./AudioPlayer').then((m) => ({ default: m.AudioPlayer })),
+);
 
 type ShareInfo = {
   share: { collect?: boolean; maxDownloads?: number; name: string; isDir: boolean; allowDownload: boolean };
@@ -380,7 +383,29 @@ export function PublicShareView({ token }: { token: string }) {
                     </Suspense>
                   </div>
                 ) : preview.kind === 'audio' ? (
-                  <audio controls src={raw(preview)} />
+                  <Suspense
+                    fallback={
+                      <div className="py-12 text-center text-xs text-[var(--fg-2)]">
+                        正在加载音频播放器…
+                      </div>
+                    }
+                  >
+                    <AudioPlayer
+                      item={{
+                        id: preview.relPath || preview.name,
+                        mount: 'share',
+                        name: preview.name,
+                        kind: 'audio',
+                        cat: 'audio',
+                        size: '',
+                        mtime: '',
+                        perm: '',
+                        folder: '',
+                        rawUrl: raw(preview),
+                      }}
+                      srcUrl={raw(preview)}
+                    />
+                  </Suspense>
                 ) : preview.kind === 'code' ||
                   isSharedMarkdown ||
                   /^(txt|json|ya?ml|conf|log)$/i.test(previewExt) ? (

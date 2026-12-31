@@ -136,7 +136,7 @@ func ClassifyFile(name string, isDir bool) (kind string, ext string, mimeType st
 		return "image", ext, mimeType, rawExt != "svg" && rawExt != "ico" && rawExt != "avif"
 	case "mp4", "mkv", "mov", "webm", "avi", "m4v", "m2ts", "flv":
 		return "video", ext, mimeType, true
-	case "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus":
+	case "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape", "cue", "wv", "tta", "dsf", "dff":
 		return "audio", ext, mimeType, false
 	case "pdf":
 		return "pdf", ext, "application/pdf", false

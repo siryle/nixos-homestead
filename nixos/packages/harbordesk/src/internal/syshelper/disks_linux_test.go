@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestActiveMountsReturnsErrorWhenFindmntFails(t *testing.T) {
@@ -134,5 +136,45 @@ func TestExternalUSBAutoMountAndNTFSFallback(t *testing.T) {
 	}
 	if name := defaultMediaName(MediaVolume{ID: "abcdef012345", Label: " My/USB ", External: true}); name != "My-USB" {
 		t.Fatalf("unexpected defaultMediaName: %q", name)
+	}
+}
+
+func TestEnsureNTFSWritableRepairAndHibernationGuard(t *testing.T) {
+	// 1. Clean NTFS passes immediately without calling ntfsfix.
+	var calls []string
+	err := ensureNTFSWritable(t.Context(), "/dev/sdb1", func(_ context.Context, _ time.Duration, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name)
+		return nil, nil
+	})
+	if err != nil || len(calls) != 1 || calls[0] != "ntfs-3g.probe" {
+		t.Fatalf("expected clean probe only, err=%v calls=%v", err, calls)
+	}
+
+	// 2. Dirty NTFS triggers ntfsfix -d then re-probes and succeeds for rw mount.
+	calls = nil
+	probeCount := 0
+	err = ensureNTFSWritable(t.Context(), "/dev/sdb1", func(_ context.Context, _ time.Duration, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "ntfs-3g.probe" {
+			probeCount++
+			if probeCount == 1 {
+				return []byte("The disk contains an unclean file system"), errors.New("exit status 15")
+			}
+			return nil, nil
+		}
+		return []byte("NTFS partition was processed successfully"), nil
+	})
+	if err != nil || len(calls) != 3 || calls[1] != "ntfsfix -d /dev/sdb1" {
+		t.Fatalf("expected ntfsfix -d repair and rw pass, err=%v calls=%v", err, calls)
+	}
+
+	// 3. Windows hibernated NTFS NEVER runs ntfsfix and returns clear hibernation error.
+	calls = nil
+	err = ensureNTFSWritable(t.Context(), "/dev/sdb1", func(_ context.Context, _ time.Duration, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name)
+		return []byte("Windows is hibernated, refused to mount"), errors.New("exit status 14")
+	})
+	if err == nil || !strings.Contains(err.Error(), "休眠") || len(calls) != 1 {
+		t.Fatalf("expected hibernation guard without ntfsfix, err=%v calls=%v", err, calls)
 	}
 }

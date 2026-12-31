@@ -324,6 +324,72 @@ func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
 	s.Storage.ServeDownload(w, r, target, download)
 }
 
+func (s *Server) handlePlayableAudio(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+
+	m, full, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if !preview.NeedsAudioTranscode(cleanRel) {
+		target, err := s.Storage.ResolveDownload(r.Context(), m, cleanRel, r.UserAgent(), false)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+		s.Storage.ServeDownload(w, r, target, false)
+		return
+	}
+
+	var flacPath string
+	var err error
+	if m.Kind == store.MountKindLocal {
+		flacPath, err = s.Preview.GetPlayableAudio(r.Context(), full)
+	} else {
+		const maxRemoteAudio = 512 << 20
+		info, statErr := s.Storage.Stat(r.Context(), m, cleanRel)
+		if statErr != nil {
+			writeError(w, http.StatusNotFound, statErr.Error())
+			return
+		}
+		if info.Size > maxRemoteAudio {
+			writeError(w, http.StatusRequestEntityTooLarge, "远程挂载的无损音频超过 512 MiB，请下载后播放")
+			return
+		}
+		key := fmt.Sprintf("remote:%d:%s:%s", m.ID, m.Path, cleanRel)
+		flacPath, err = s.Preview.GetPlayableAudioFromSource(r.Context(), key, info.Size, info.ModTime, func(workCtx context.Context) (string, func(), error) {
+			raw, _, _, rErr := s.Storage.ReadText(workCtx, m, cleanRel, maxRemoteAudio)
+			if rErr != nil {
+				return "", nil, rErr
+			}
+			ext := filepath.Ext(cleanRel)
+			tmp, tErr := os.CreateTemp("", "hd-audio-src-*"+ext)
+			if tErr != nil {
+				return "", nil, tErr
+			}
+			name := tmp.Name()
+			if _, wErr := tmp.Write(raw); wErr != nil {
+				_ = tmp.Close()
+				_ = os.Remove(name)
+				return "", nil, wErr
+			}
+			_ = tmp.Close()
+			return name, func() { _ = os.Remove(name) }, nil
+		})
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	w.Header().Set("Content-Type", "audio/flac")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeFile(w, r, flacPath)
+}
+
 func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	mountID := parseMountID(r.URL.Query().Get("mountId"))
 	relPath := r.URL.Query().Get("path")

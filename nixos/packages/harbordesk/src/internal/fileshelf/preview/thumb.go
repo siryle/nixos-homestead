@@ -29,6 +29,7 @@ type Service struct {
 	ffmpegPath string
 	imgSem     chan struct{}
 	videoSem   chan struct{}
+	audioSem   chan struct{}
 }
 
 const (
@@ -44,6 +45,7 @@ func New(cacheDir string) *Service {
 		ffmpegPath: ff,
 		imgSem:     make(chan struct{}, 2),
 		videoSem:   make(chan struct{}, 1),
+		audioSem:   make(chan struct{}, 2),
 	}
 }
 

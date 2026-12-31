@@ -64,7 +64,7 @@ function fileKind(
     return { kind: 'img', cat: 'img' };
   if (/\.(mp4|mkv|webm|mov|avi|flv|m4v)$/.test(lower))
     return { kind: 'vid', cat: 'vid' };
-  if (/\.(mp3|m4a|aac|flac|wav|ogg|opus|wma)$/.test(lower))
+  if (/\.(mp3|m4a|aac|flac|wav|ogg|opus|wma|ape|cue|wv|tta|dsf|dff)$/.test(lower))
     return { kind: 'audio', cat: 'audio' };
   if (lower.endsWith('.pdf')) return { kind: 'pdf', cat: 'pdf' };
   if (lower.endsWith('.dxf')) return { kind: 'dxf', cat: 'code' };

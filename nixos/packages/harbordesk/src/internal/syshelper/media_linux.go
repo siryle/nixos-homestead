@@ -310,6 +310,37 @@ func prepareVolumeDir(mp string) error {
 	return nil
 }
 
+type toolRunner func(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error)
+
+// ensureNTFSWritable verifies an NTFS volume is safe for rw mount.
+// ntfs-3g.probe exit codes: 14 = Windows hibernated (never touch),
+// 15 = unclean unmount / dirty flag (safe to clear with `ntfsfix -d`).
+func ensureNTFSWritable(ctx context.Context, device string, run toolRunner) error {
+	out, err := run(ctx, 10*time.Second, "ntfs-3g.probe", "--readwrite", device)
+	if err == nil {
+		return nil
+	}
+	var exit *exec.ExitError
+	isHibernated := errors.As(err, &exit) && exit.ExitCode() == 14
+	isDirty := errors.As(err, &exit) && exit.ExitCode() == 15
+	if !isHibernated && !isDirty {
+		low := strings.ToLower(string(out) + " " + err.Error())
+		isHibernated = strings.Contains(low, "hibernat") || strings.Contains(low, "fast restart")
+		isDirty = !isHibernated && (strings.Contains(low, "unclean") || strings.Contains(low, "dirty"))
+	}
+	if isDirty && !isHibernated {
+		if _, fixErr := run(ctx, 20*time.Second, "ntfsfix", "-d", device); fixErr == nil {
+			if _, reErr := run(ctx, 10*time.Second, "ntfs-3g.probe", "--readwrite", device); reErr == nil {
+				return nil
+			}
+		}
+	}
+	if isHibernated {
+		return errors.New("NTFS 处于 Windows 休眠或快速启动锁定状态。请尝试只读挂载，或在 Windows 中关闭快速启动后完全关机")
+	}
+	return errors.New("NTFS 未通过写入检查。请尝试只读挂载，或在 Windows 中检查磁盘后安全弹出")
+}
+
 func (s *Service) attachVolume(ctx context.Context, v MediaVolume) error {
 	if v.Reason != "" || v.Offline || v.Mounted {
 		return errors.New("该分区当前不可挂载")
@@ -318,8 +349,8 @@ func (s *Service) attachVolume(ctx context.Context, v MediaVolume) error {
 		return err
 	}
 	if v.FS == "ntfs" && v.Writable {
-		if _, err := runTool(ctx, 10*time.Second, "ntfs-3g.probe", "--readwrite", v.Device); err != nil {
-			return errors.New("NTFS 未通过写入检查。请尝试只读挂载，或在 Windows 中关闭快速启动、检查磁盘后完全关机")
+		if err := ensureNTFSWritable(ctx, v.Device, runTool); err != nil {
+			return err
 		}
 	}
 	if v.FS == "btrfs" {
@@ -555,7 +586,7 @@ func (s *Service) autoMount(ctx context.Context, volumes []MediaVolume, boot boo
 			if roErr := attach(ctx, roVol); roErr == nil {
 				v.Writable = false
 				v.Mounted = true
-				v.Warning = "NTFS 检测到未安全关闭，已自动以只读方式挂载"
+				v.Warning = "NTFS 处于休眠锁定或异常状态，已自动以只读方式挂载"
 				next[v.Instance] = maxMediaAttempts
 				continue
 			}

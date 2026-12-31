@@ -57,6 +57,9 @@ const XlsxPreview = lazy(() =>
 const PptxPreview = lazy(() =>
   import('./PptxPreview').then((m) => ({ default: m.PptxPreview })),
 );
+const AudioPlayer = lazy(() =>
+  import('./AudioPlayer').then((m) => ({ default: m.AudioPlayer })),
+);
 
 interface ArchiveEntry {
   name: string;
@@ -294,8 +297,8 @@ export function QuickLookModal({
       if (editing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
-        item.kind === 'pptx' &&
-        document.querySelector('[data-pptx-viewer]')
+        ((item.kind === 'pptx' && document.querySelector('[data-pptx-viewer]')) ||
+          (item.kind === 'audio' && document.querySelector('[data-audio-player]')))
       ) {
         return;
       }
@@ -808,9 +811,20 @@ export function QuickLookModal({
               </div>
             </div>
           ) : item.kind === 'audio' && item.rawUrl ? (
-            <div className="flex-1 grid place-items-center">
-              <audio controls src={item.rawUrl} className="max-w-full" />
-            </div>
+            <Suspense
+              fallback={
+                <div className="flex-1 grid place-items-center text-xs text-[var(--fg-2)]">
+                  正在加载音频播放器…
+                </div>
+              }
+            >
+              <AudioPlayer
+                item={item}
+                srcUrl={item.rawUrl}
+                siblings={siblings}
+                onSelectSibling={onSelect}
+              />
+            </Suspense>
           ) : item.kind === 'img' ? (
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0 flex overflow-auto p-4">

@@ -486,15 +486,10 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
           </button>
         </>
       ) : (
-        <>
-          <div className="flex items-center gap-1.5 font-medium text-[var(--fg-2)]">
-            <Usb className="w-3.5 h-3.5 text-[var(--fg-3)]" />
-            <span>等待 USB 接入</span>
-          </div>
-          <p className="text-[10px] text-[var(--fg-3)] leading-relaxed">
-            插入 USB 硬盘或 U 盘后自动挂载，无需手动挂载。
-          </p>
-        </>
+        <div className="flex items-center gap-1.5 font-medium text-[var(--fg-3)]">
+          <Usb className="w-3.5 h-3.5" />
+          <span>未连接 USB 设备</span>
+        </div>
       )}
     </div>
   );
@@ -591,9 +586,6 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                   </div>
                   <div className="space-y-1">
                     <h2 className="text-sm font-semibold">还没有配置 USB 拷贝任务</h2>
-                    <p className="text-xs text-[var(--fg-3)] max-w-md mx-auto">
-                      插入 USB 磁盘后会自动挂载，无需手动操作。创建任务后可选择「同步删除（镜像一致）」或「单向更新（不删目标）」，并配置忽略规则。
-                    </p>
                   </div>
                   <div>
                     <button
@@ -849,7 +841,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                       </span>
                     </div>
                     <p className="text-[11.5px] text-[var(--fg-2)] leading-relaxed">
-                      拷贝新增与更新文件，并<strong>删除目标目录中源目录不存在的多余文件</strong>（<span className="font-mono">rclone sync</span>），使目标与源完全一致。
+                      保持目标与源目录一致，删除目标中多余文件。
                     </p>
                   </button>
 
@@ -879,47 +871,35 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                       </span>
                     </div>
                     <p className="text-[11.5px] text-[var(--fg-2)] leading-relaxed">
-                      仅将源目录新增或更新的文件拷贝到目标目录（<span className="font-mono">rclone copy</span>），<strong>保留目标目录已有其他文件</strong>，绝不执行删除。
+                      仅拷贝新增或变更文件，保留目标目录已有文件。
                     </p>
                   </button>
                 </div>
 
                 {form.syncMode === 'sync' ? (
-                  <div className="rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-3.5 py-2.5 text-[11.5px] text-[var(--fg)] space-y-2">
-                    <div>
-                      <strong>同步删除提醒：</strong>会删除目标目录中多余文件，建议首次执行前先使用「演练预演」核对清单；完成后自动执行 <span className="font-mono">sync</span> 落盘，exFAT/FAT32 自动适配 2 秒时间窗口。
-                    </div>
-                    <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.deleteExcluded}
-                        onChange={(e) => setForm((p) => ({ ...p, deleteExcluded: e.target.checked }))}
-                      />
-                      <span>同时删除目标目录中命中忽略规则的旧文件（<span className="font-mono">--delete-excluded</span>）</span>
-                    </label>
-                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-[var(--fg-2)] cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={form.deleteExcluded}
+                      onChange={(e) => setForm((p) => ({ ...p, deleteExcluded: e.target.checked }))}
+                    />
+                    <span>同时删除目标目录中命中忽略规则的旧文件</span>
+                  </label>
                 ) : (
-                  <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3.5 py-3 text-xs space-y-2">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <span className="font-semibold text-[var(--fg)]">同名文件覆盖策略</span>
-                      <select
-                        aria-label="同名文件覆盖策略"
-                        className={`${fieldClass} sm:w-64`}
-                        value={form.conflictPolicy}
-                        onChange={(e) =>
-                          setForm((p) => ({ ...p, conflictPolicy: e.target.value as ConflictPolicy }))
-                        }
-                      >
-                        <option value="overwrite">覆盖变更文件（默认 · 以源为准）</option>
-                        <option value="newer">仅源端较新时覆盖（--update）</option>
-                        <option value="skip">跳过已有同名文件（--ignore-existing）</option>
-                      </select>
-                    </div>
-                    <p className="text-[11px] text-[var(--fg-2)]">
-                      {form.conflictPolicy === 'overwrite' && '大小或修改时间一致的同名文件自动跳过；有变化则以源目录为准覆盖替换。'}
-                      {form.conflictPolicy === 'newer' && '若目标目录已有同名文件且修改时间比源目录更新，将保留目标文件不被旧文件覆盖。'}
-                      {form.conflictPolicy === 'skip' && '仅拷贝目标目录不存在的新文件，所有已存在的同名文件一律跳过不覆盖。'}
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 text-xs">
+                    <span className="font-semibold text-[var(--fg-2)]">同名文件策略</span>
+                    <select
+                      aria-label="同名文件覆盖策略"
+                      className={`${fieldClass} sm:w-64`}
+                      value={form.conflictPolicy}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, conflictPolicy: e.target.value as ConflictPolicy }))
+                      }
+                    >
+                      <option value="overwrite">覆盖变更文件（默认）</option>
+                      <option value="newer">仅源端较新时覆盖</option>
+                      <option value="skip">跳过已有同名文件</option>
+                    </select>
                   </div>
                 )}
               </div>
@@ -927,7 +907,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
               {/* Ignore rules */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-[var(--fg-2)]" htmlFor="usb-copy-excludes">
-                  忽略规则（每行一条 glob 规则，匹配的文件或目录不参与拷贝）
+                  忽略规则（每行一条）
                 </label>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {EXCLUDE_PRESETS.map((preset) => {
@@ -980,13 +960,9 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
           {/* TAB 3: Connected USB Devices */}
           {tab === 'devices' && (
             <div className="space-y-3">
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-xs text-[var(--fg-2)] flex items-center justify-between gap-2 flex-wrap">
-                <span>外接 USB 存储已启用即插即用自动挂载（NTFS 脏卷自动降级只读保护），弹出前自动刷盘并校验文件与拷贝任务占用。</span>
-              </div>
-
               {diskGroups.length === 0 ? (
                 <div className="hd-card rounded-[14px] py-10 text-center text-xs text-[var(--fg-3)]">
-                  当前未检测到外接 USB 存储设备，插入设备后将在 3 秒内自动挂载。
+                  当前未检测到外接 USB 存储设备
                 </div>
               ) : (
                 diskGroups.map(([diskKey, parts]) => {

@@ -4,6 +4,7 @@ import {
   Clock,
   Cloud,
   HardDriveDownload,
+  History,
   Play,
   Plus,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
 import { request } from '../api';
 import { formatDuration, formatTime } from '../lib/format';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
+import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { ScheduleField } from './ScheduleField';
@@ -156,8 +158,17 @@ function splitList(text: string, allowComma = false): string[] {
     .filter(Boolean);
 }
 
-export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void }) {
+type BackupTab = 'jobs' | 'usb' | 'history';
+
+export function DataBackupPanel({
+  onToast,
+  layout = 'panel',
+}: {
+  onToast: (msg: string) => void;
+  layout?: 'panel' | 'window';
+}) {
   const visible = useWindowVisible();
+  const [tab, setTab] = useState<BackupTab>('jobs');
   const [status, setStatus] = useState<DataBackupStatus | null>(null);
   const [jobs, setJobs] = useState<DataBackupJob[]>([]);
   const [history, setHistory] = useState<DataBackupRunRecord[]>([]);
@@ -630,10 +641,229 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     (rec) => !rec.dryRun && ['rclone', 'restic', 'usb'].includes(rec.kind) && rec.status !== 'canceled',
   );
   const successes = backups.filter((rec) => rec.status === 'ok').length;
+  const overdueCount = jobs.filter((j) => j.overdue).length;
+  const isWindow = layout === 'window';
+  const showJobs = !isWindow || tab === 'jobs';
+  const showUsb = !isWindow || tab === 'usb';
+  const showHistory = !isWindow || tab === 'history';
 
-  return (
+  const windowTitle: Record<BackupTab, string> = {
+    jobs: '用户数据备份',
+    usb: 'USB 一键备份',
+    history: '备份与验证记录',
+  };
+
+  const mainContent = (
     <div className="space-y-4 text-xs">
+      {error && (
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-[var(--danger)]">
+          加载备份任务失败：{error}
+        </div>
+      )}
+
       {/* User Data Backup Overview & Jobs */}
+      {showJobs && (
+        isWindow ? (
+          <div className="space-y-3">
+            {jobs.length === 0 ? (
+              <div className="hd-card rounded-[14px] p-8 text-center space-y-3">
+                <div className="mx-auto w-11 h-11 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
+                  <Archive className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-sm font-semibold">尚未配置数据备份任务</h2>
+                  <p className="text-xs text-[var(--fg-3)] max-w-md mx-auto">
+                    支持 Restic 加密版本快照与 Rclone 云端/本地同步，定期守护 <span className="font-mono">/srv/storage</span> 核心数据。
+                  </p>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal('restic')}
+                    className="h-8 px-4 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    新建备份任务
+                  </button>
+                </div>
+              </div>
+            ) : (
+              jobs.map((job) => {
+                const isBusy = job.running || Boolean(runningIds[job.id]);
+                return (
+                  <article key={job.id} className="hd-card rounded-[14px] p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {job.kind === 'restic' ? (
+                          <Archive className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                        ) : (
+                          <Cloud className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                        )}
+                        <h2 className="text-sm font-semibold m-0">{job.name}</h2>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
+                          {job.kind === 'restic' ? 'Restic 加密快照' : `Rclone ${job.rcloneMode || 'copy'}`}
+                        </span>
+                        {!job.enabled && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--surface-2)] text-[var(--fg-3)] border border-[var(--border)]">
+                            已停用
+                          </span>
+                        )}
+                        {job.overdue && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)]">
+                            备份超期
+                          </span>
+                        )}
+                        {job.lastStatus === 'ok' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--success-soft)] text-[var(--success)]">
+                            <CheckCircle2 className="w-3 h-3" /> 成功
+                          </span>
+                        )}
+                        {job.lastStatus === 'error' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)]">
+                            <AlertTriangle className="w-3 h-3" /> 失败
+                          </span>
+                        )}
+                        {job.credentialError && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(job)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer hover:underline"
+                            title={job.credentialError}
+                          >
+                            <AlertTriangle className="w-3 h-3" /> 凭据需重新填写
+                          </button>
+                        )}
+                        {job.lastStatus === 'canceled' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
+                            已取消
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void runJobNow(job, false)}
+                          className="h-7 px-3 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" /> {isBusy ? '执行中…' : '立即备份'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void runJobNow(job, true)}
+                          className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                        >
+                          演练
+                        </button>
+                        {job.kind === 'restic' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void openSnapshots(job)}
+                              className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium inline-flex items-center gap-1 hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" /> 快照与恢复
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || !!checkingId}
+                              onClick={() => void checkJobRepo(job, true)}
+                              title="抽检仓库并在临时目录恢复一个不超过 32 MiB 的文件，验证后清理"
+                              className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                            >
+                              抽样恢复
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || !!checkingId}
+                              title="执行 restic check --read-data-subset=5% 完整性校验"
+                              onClick={() => void checkJobRepo(job)}
+                              className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                            >
+                              {checkingId === job.id ? '校验中…' : '校验'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || unlockingId === job.id}
+                              title="清理因异常中断遗留的 Restic 仓库锁"
+                              onClick={() => void unlockJob(job)}
+                              className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium inline-flex items-center gap-1 hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                            >
+                              <Unlock className="w-3 h-3" /> {unlockingId === job.id ? '解锁中…' : '解锁'}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          aria-label={`编辑 ${job.name}`}
+                          onClick={() => openEditModal(job)}
+                          className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium inline-flex items-center gap-1 hover:bg-[var(--hover)] disabled:opacity-45 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" /> 编辑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          aria-label={`删除 ${job.name}`}
+                          onClick={() => setDeleteTarget(job)}
+                          className="h-7 px-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg-2)] hover:text-[var(--danger)] hover:border-[var(--danger)]/40 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-[var(--fg-3)]">源目录</div>
+                        <div className="font-mono font-medium truncate mt-0.5" title={job.sourcePaths.join(', ')}>
+                          {job.sourcePaths.join(', ')}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)] whitespace-nowrap">
+                        {job.kind === 'restic' ? '加密快照 →' : `${job.rcloneMode === 'sync' ? '同步' : '备份'} →`}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-[var(--fg-3)]">目标仓库 / 目录</div>
+                        <div className="font-mono font-medium truncate mt-0.5" title={job.target}>
+                          {job.target}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--fg-3)]">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        计划：{job.schedule === 'off' ? '仅手动' : job.schedule}
+                        {job.nextRunAt ? `（下次：${job.nextRunAt}）` : ''}
+                      </span>
+                      <span>上次成功：{job.lastSuccessAt ? formatTime(job.lastSuccessAt) : '暂无记录'}</span>
+                      {job.verifiedAt && (
+                        <span className={job.verifyFailed ? 'text-[var(--danger)]' : 'break-all'}>
+                          验证于 {formatTime(job.verifiedAt)} · {job.verifyReport}
+                        </span>
+                      )}
+                      {job.lastRunAt && (
+                        <span>
+                          最近尝试：{formatTime(job.lastRunAt)}（{formatDuration(job.lastDurationMs)}）
+                        </span>
+                      )}
+                      {job.lastError && (
+                        <span className="text-[var(--danger)] truncate max-w-[360px]" title={job.lastError}>
+                          错误：{job.lastError}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        ) : (
       <section className="rounded-[14px] hd-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 border-b border-[var(--border)]">
           <div className="flex flex-wrap items-center gap-2">
@@ -682,12 +912,6 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             </button>
           </div>
         </div>
-
-        {error && (
-          <div role="alert" className="mx-5 mt-4 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-[var(--danger)]">
-            加载备份任务失败：{error}
-          </div>
-        )}
 
         <div className="divide-y divide-[var(--border)]">
           {jobs.length === 0 ? (
@@ -844,22 +1068,22 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           )}
         </div>
       </section>
+        )
+      )}
 
       {/* USB One-Click Backup */}
+      {showUsb && (
       <section className="rounded-[14px] hd-card p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Usb className="w-4 h-4 text-[var(--accent)]" />
             <h2 className="text-sm font-semibold m-0">USB 外接盘一键备份</h2>
           </div>
-          <span className="text-[11px] text-[var(--fg-3)]">
-            备份完成后自动执行落盘（sync），随后可在「磁盘管理 → 外接设备」安全弹出
-          </span>
         </div>
 
         {usbVolumes.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-3 text-[var(--fg-2)]">
-            未检测到已挂载且可写的外接 USB 存储卷。插入 U 盘或移动硬盘后，先在「磁盘管理 → 外接设备」中以可写模式挂载即可一键备份。
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-6 text-center text-[var(--fg-3)]">
+            当前未检测到已挂载且可写的外接 USB 存储卷
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
@@ -949,9 +1173,10 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           </div>
         )}
       </section>
+      )}
 
       {/* Run History */}
-      {history.length > 0 && (
+      {showHistory && (history.length > 0 ? (
         <section className="rounded-[14px] hd-card overflow-hidden">
           <div className="px-5 py-3 border-b border-[var(--border)]">
             <h3 className="text-xs font-semibold text-[var(--fg-2)] m-0">最近备份与验证记录</h3>
@@ -1016,8 +1241,16 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             </table>
           </div>
         </section>
-      )}
+      ) : isWindow ? (
+        <div className="hd-card rounded-[14px] py-10 text-center text-xs text-[var(--fg-3)]">
+          暂无备份与验证记录
+        </div>
+      ) : null)}
+    </div>
+  );
 
+  const modals = (
+    <>
       {/* Create/Edit Job Modal */}
       {jobModal && (
         <Modal
@@ -1419,6 +1652,114 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           }}
         />
       )}
+    </>
+  );
+
+  if (!isWindow) {
+    return (
+      <>
+        {mainContent}
+        {modals}
+      </>
+    );
+  }
+
+  const sidebarFooter = (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[11px] space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[var(--fg-2)] font-medium">Restic</span>
+        <span className={status?.resticReady ? 'text-[var(--success)] font-semibold' : 'text-[var(--fg-3)]'}>
+          {status?.resticReady ? '就绪' : '未安装'}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[var(--fg-2)] font-medium">Rclone</span>
+        <span className={status?.rcloneReady ? 'text-[var(--success)] font-semibold' : 'text-[var(--fg-3)]'}>
+          {status?.rcloneReady ? '就绪' : '未安装'}
+        </span>
+      </div>
+      {backups.length > 0 && (
+        <div className="pt-1 border-t border-[var(--border)] text-[10.5px] text-[var(--fg-3)]">
+          近 {backups.length} 次成功率 {Math.round((successes * 100) / backups.length)}%
+        </div>
+      )}
+      {overdueCount > 0 && (
+        <div className="text-[10.5px] font-semibold text-[var(--danger)]">
+          {overdueCount} 项备份超期
+        </div>
+      )}
     </div>
+  );
+
+  return (
+    <WindowSidebarLayout
+      ariaLabel="数据备份导航"
+      activeId={tab}
+      onSelect={setTab}
+      footer={sidebarFooter}
+      items={[
+        { id: 'jobs', label: '备份任务', icon: Archive, count: jobs.length },
+        { id: 'usb', label: 'USB 一键备份', icon: Usb, count: usbVolumes.length },
+        { id: 'history', label: '执行与验证记录', icon: History, count: history.length },
+      ]}
+    >
+      <header className="hd-topbar hd-page-header">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="hd-page-title">{windowTitle[tab]}</h1>
+          {status && (
+            <>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                  status.resticReady
+                    ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                    : 'bg-[var(--surface-2)] text-[var(--fg-3)] border border-[var(--border)]'
+                }`}
+                title={status.resticVersion || 'restic'}
+              >
+                Restic {status.resticReady ? '已就绪' : '未安装'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                  status.rcloneReady
+                    ? 'bg-[var(--success-soft)] text-[var(--success)]'
+                    : 'bg-[var(--surface-2)] text-[var(--fg-3)] border border-[var(--border)]'
+                }`}
+                title={status.rcloneVersion || 'rclone'}
+              >
+                Rclone {status.rcloneReady ? '已就绪' : '未安装'}
+              </span>
+            </>
+          )}
+          {overdueCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)]">
+              <AlertTriangle className="w-3 h-3" />
+              {overdueCount} 项超期
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadAll()}
+            className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateModal('restic')}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> 新建备份任务
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 min-h-0 overflow-auto [scrollbar-gutter:stable] p-5">
+        {mainContent}
+      </div>
+      {modals}
+    </WindowSidebarLayout>
   );
 }

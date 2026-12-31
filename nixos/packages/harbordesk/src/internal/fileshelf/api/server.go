@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.5.8"
+const Version = "1.5.9"
 
 type ctxKey string
 
@@ -184,6 +184,8 @@ func (s *Server) Router() http.Handler {
 			pr.Get("/files/archive/list", s.handleArchiveList)
 			pr.Get("/files/raw", s.handleRawFile)
 			pr.Head("/files/raw", s.handleRawFile)
+			pr.Get("/files/audio", s.handlePlayableAudio)
+			pr.Head("/files/audio", s.handlePlayableAudio)
 			pr.Get("/files/thumb", s.handleThumb)
 			pr.Post("/files/mkdir", s.handleMkdir)
 			pr.Post("/files/touch", s.handleTouch)
