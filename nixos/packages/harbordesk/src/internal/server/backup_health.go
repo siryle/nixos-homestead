@@ -224,7 +224,11 @@ func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJob
 			return "", err
 		}
 		defer removeAllWritable(dir)
-		if _, err = m.runCmd(ctx, "restic", []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}, env); err != nil {
+		var restoreExtra []string
+		if job.TargetConfig != nil && job.TargetConfig.Type == "sftp" && job.TargetConfig.SFTPKeyPath != "" {
+			restoreExtra = []string{"-o", "sftp.args=-i " + job.TargetConfig.SFTPKeyPath + " -o BatchMode=yes"}
+		}
+		if _, err = m.runCmd(ctx, "restic", prependResticExtraArgs(restoreExtra, []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}), env); err != nil {
 			return "", fmt.Errorf("恢复演练失败：%w", err)
 		}
 		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f.Path)))

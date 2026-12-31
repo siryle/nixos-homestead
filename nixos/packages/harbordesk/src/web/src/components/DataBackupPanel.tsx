@@ -34,6 +34,36 @@ interface DataBackupStatus {
   runningJobIds: string[];
 }
 
+type BackupTargetType = 'local' | 's3' | 'sftp' | 'rest' | 'rclone';
+type RcloneBackendType = 's3' | 'sftp' | 'webdav' | 'custom';
+
+interface BackupTargetConfigView {
+  type: BackupTargetType;
+  s3Provider?: string;
+  s3Endpoint?: string;
+  s3Region?: string;
+  s3Bucket?: string;
+  s3Prefix?: string;
+  s3AccessKey?: string;
+  hasS3SecretKey?: boolean;
+  sftpHost?: string;
+  sftpPort?: number;
+  sftpUser?: string;
+  sftpPath?: string;
+  sftpKeyPath?: string;
+  hasSftpPassword?: boolean;
+  restUrl?: string;
+  restUsername?: string;
+  hasRestPassword?: boolean;
+  rcloneRemote?: string;
+  rclonePath?: string;
+  rcloneBackend?: RcloneBackendType;
+  webdavUrl?: string;
+  webdavVendor?: string;
+  webdavUser?: string;
+  hasWebdavPassword?: boolean;
+}
+
 interface DataBackupJob {
   id: string;
   name: string;
@@ -41,6 +71,7 @@ interface DataBackupJob {
   enabled: boolean;
   sourcePaths: string[];
   target: string;
+  targetConfig?: BackupTargetConfigView;
   schedule: string;
   nextRunAt?: string;
   excludes: string[];
@@ -113,6 +144,35 @@ interface JobFormState {
   enabled: boolean;
   sourcePathsText: string;
   target: string;
+  targetType: BackupTargetType;
+  s3Provider: string;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3Prefix: string;
+  s3AccessKey: string;
+  s3SecretKey: string;
+  hasS3SecretKey: boolean;
+  sftpHost: string;
+  sftpPort: number;
+  sftpUser: string;
+  sftpPath: string;
+  sftpKeyPath: string;
+  sftpPassword: string;
+  hasSftpPassword: boolean;
+  restUrl: string;
+  restUsername: string;
+  restPassword: string;
+  hasRestPassword: boolean;
+  rcloneRemote: string;
+  rclonePath: string;
+  rcloneBackend: RcloneBackendType;
+  webdavUrl: string;
+  webdavVendor: string;
+  webdavUser: string;
+  webdavPassword: string;
+  hasWebdavPassword: boolean;
+  clearTargetSecret: boolean;
   schedule: string;
   excludesText: string;
   resticPassword: string;
@@ -135,6 +195,35 @@ const EMPTY_JOB_FORM: JobFormState = {
   enabled: true,
   sourcePathsText: '/srv/storage',
   target: '',
+  targetType: 'local',
+  s3Provider: 'Other',
+  s3Endpoint: '',
+  s3Region: '',
+  s3Bucket: '',
+  s3Prefix: '',
+  s3AccessKey: '',
+  s3SecretKey: '',
+  hasS3SecretKey: false,
+  sftpHost: '',
+  sftpPort: 22,
+  sftpUser: '',
+  sftpPath: '/srv/backup/restic',
+  sftpKeyPath: '',
+  sftpPassword: '',
+  hasSftpPassword: false,
+  restUrl: '',
+  restUsername: '',
+  restPassword: '',
+  hasRestPassword: false,
+  rcloneRemote: 'cloud',
+  rclonePath: 'nas-backup',
+  rcloneBackend: 's3',
+  webdavUrl: '',
+  webdavVendor: 'other',
+  webdavUser: '',
+  webdavPassword: '',
+  hasWebdavPassword: false,
+  clearTargetSecret: false,
   schedule: '0 3 * * *',
   excludesText: '.DS_Store\n@eaDir\n*.tmp',
   resticPassword: '',
@@ -150,6 +239,124 @@ const EMPTY_JOB_FORM: JobFormState = {
   notifyOnSuccess: false,
   notifyOnFailure: true,
 };
+
+function inferTargetType(kind: 'restic' | 'rclone', target: string): BackupTargetType {
+  const t = target.trim();
+  if (t.startsWith('s3:')) return 's3';
+  if (t.startsWith('sftp:') || t.startsWith('sftp://')) return 'sftp';
+  if (t.startsWith('rest:')) return 'rest';
+  if (t.startsWith('rclone:')) return 'rclone';
+  if (kind === 'rclone' && !t.startsWith('/')) return 'rclone';
+  return 'local';
+}
+
+function previewTargetURL(f: JobFormState): string {
+  if (f.targetType === 'local') return f.target.trim();
+  if (f.targetType === 's3') {
+    const bucket = f.s3Bucket.trim() || '<bucket>';
+    const prefix = f.s3Prefix.trim().replace(/^\/+|\/+$/g, '');
+    const suffix = prefix ? `${bucket}/${prefix}` : bucket;
+    if (f.kind === 'rclone') return `hd_s3:${suffix}`;
+    const rawEp = f.s3Endpoint.trim() || 's3.amazonaws.com';
+    const ep = rawEp.includes('://') ? rawEp : `https://${rawEp}`;
+    return `s3:${ep.replace(/\/+$/, '')}/${suffix}`;
+  }
+  if (f.targetType === 'sftp') {
+    const user = f.sftpUser.trim() || '<user>';
+    const host = f.sftpHost.trim() || '<host>';
+    const port = f.sftpPort || 22;
+    const p = f.sftpPath.trim() || '/backup';
+    if (f.kind === 'rclone') return `hd_sftp:${p.replace(/^\/+/, '')}`;
+    return `sftp://${user}@${host}:${port}${p.startsWith('/') ? '/' + p : '/' + p}`;
+  }
+  if (f.targetType === 'rest') {
+    const u = (f.restUrl.trim() || 'https://<host>:8000').replace(/\/+$/, '');
+    return `rest:${u}/`;
+  }
+  const remote = f.rcloneRemote.trim() || 'cloud';
+  let rp = f.rclonePath.trim().replace(/^\/+/, '');
+  if (f.rcloneBackend === 's3') {
+    const b = f.s3Bucket.trim() || '<bucket>';
+    const px = f.s3Prefix.trim().replace(/^\/+|\/+$/g, '');
+    rp = px ? `${b}/${px}` : b;
+  } else if (f.rcloneBackend === 'sftp') {
+    rp = (f.sftpPath.trim() || 'backup').replace(/^\/+/, '');
+  }
+  const ref = `${remote}:${rp || '<path>'}`;
+  return f.kind === 'restic' ? `rclone:${ref}` : ref;
+}
+
+function buildTargetPayload(f: JobFormState) {
+  if (f.targetType === 'local') {
+    return { type: 'local' as const };
+  }
+  if (f.targetType === 's3') {
+    return {
+      type: 's3' as const,
+      s3Provider: f.s3Provider,
+      s3Endpoint: f.s3Endpoint.trim(),
+      s3Region: f.s3Region.trim(),
+      s3Bucket: f.s3Bucket.trim(),
+      s3Prefix: f.s3Prefix.trim(),
+      s3AccessKey: f.s3AccessKey.trim(),
+      ...(f.s3SecretKey ? { s3SecretKey: f.s3SecretKey } : {}),
+    };
+  }
+  if (f.targetType === 'sftp') {
+    return {
+      type: 'sftp' as const,
+      sftpHost: f.sftpHost.trim(),
+      sftpPort: Number(f.sftpPort) || 22,
+      sftpUser: f.sftpUser.trim(),
+      sftpPath: f.sftpPath.trim(),
+      sftpKeyPath: f.sftpKeyPath.trim(),
+      ...(f.sftpPassword ? { sftpPassword: f.sftpPassword } : {}),
+    };
+  }
+  if (f.targetType === 'rest') {
+    return {
+      type: 'rest' as const,
+      restUrl: f.restUrl.trim(),
+      restUsername: f.restUsername.trim(),
+      ...(f.restPassword ? { restPassword: f.restPassword } : {}),
+    };
+  }
+  return {
+    type: 'rclone' as const,
+    rcloneRemote: f.rcloneRemote.trim() || 'cloud',
+    rclonePath: f.rclonePath.trim(),
+    rcloneBackend: f.rcloneBackend,
+    ...(f.rcloneBackend === 's3'
+      ? {
+          s3Provider: f.s3Provider,
+          s3Endpoint: f.s3Endpoint.trim(),
+          s3Region: f.s3Region.trim(),
+          s3Bucket: f.s3Bucket.trim(),
+          s3Prefix: f.s3Prefix.trim(),
+          s3AccessKey: f.s3AccessKey.trim(),
+          ...(f.s3SecretKey ? { s3SecretKey: f.s3SecretKey } : {}),
+        }
+      : {}),
+    ...(f.rcloneBackend === 'sftp'
+      ? {
+          sftpHost: f.sftpHost.trim(),
+          sftpPort: Number(f.sftpPort) || 22,
+          sftpUser: f.sftpUser.trim(),
+          sftpPath: f.sftpPath.trim(),
+          sftpKeyPath: f.sftpKeyPath.trim(),
+          ...(f.sftpPassword ? { sftpPassword: f.sftpPassword } : {}),
+        }
+      : {}),
+    ...(f.rcloneBackend === 'webdav'
+      ? {
+          webdavUrl: f.webdavUrl.trim(),
+          webdavVendor: f.webdavVendor,
+          webdavUser: f.webdavUser.trim(),
+          ...(f.webdavPassword ? { webdavPassword: f.webdavPassword } : {}),
+        }
+      : {}),
+  };
+}
 
 function splitList(text: string, allowComma = false): string[] {
   return text
@@ -334,19 +541,48 @@ export function DataBackupPanel({
     setJobModal({
       ...EMPTY_JOB_FORM,
       kind,
-      target: kind === 'restic' ? '/mnt/backup/restic-repo' : 'cloud:nas-backup',
+      targetType: kind === 'restic' ? 'local' : 's3',
+      target: kind === 'restic' ? '/mnt/backup/restic-repo' : '',
     });
   }
 
   function openEditModal(job: DataBackupJob) {
     setJobModalError('');
+    const tc = job.targetConfig;
+    const inferred = tc?.type ?? inferTargetType(job.kind, job.target);
+    const hasLegacyCustomRclone = !tc && job.hasRcloneConfig;
     setJobModal({
+      ...EMPTY_JOB_FORM,
       id: job.id,
       name: job.name,
       kind: job.kind,
       enabled: job.enabled,
       sourcePathsText: job.sourcePaths.join('\n'),
       target: job.target,
+      targetType: inferred,
+      s3Provider: tc?.s3Provider || 'Other',
+      s3Endpoint: tc?.s3Endpoint || '',
+      s3Region: tc?.s3Region || '',
+      s3Bucket: tc?.s3Bucket || '',
+      s3Prefix: tc?.s3Prefix || '',
+      s3AccessKey: tc?.s3AccessKey || '',
+      hasS3SecretKey: Boolean(tc?.hasS3SecretKey),
+      sftpHost: tc?.sftpHost || '',
+      sftpPort: tc?.sftpPort || 22,
+      sftpUser: tc?.sftpUser || '',
+      sftpPath: tc?.sftpPath || '/srv/backup/restic',
+      sftpKeyPath: tc?.sftpKeyPath || '',
+      hasSftpPassword: Boolean(tc?.hasSftpPassword),
+      restUrl: tc?.restUrl || '',
+      restUsername: tc?.restUsername || '',
+      hasRestPassword: Boolean(tc?.hasRestPassword),
+      rcloneRemote: tc?.rcloneRemote || 'cloud',
+      rclonePath: tc?.rclonePath || 'nas-backup',
+      rcloneBackend: tc?.rcloneBackend || (hasLegacyCustomRclone ? 'custom' : 's3'),
+      webdavUrl: tc?.webdavUrl || '',
+      webdavVendor: tc?.webdavVendor || 'other',
+      webdavUser: tc?.webdavUser || '',
+      hasWebdavPassword: Boolean(tc?.hasWebdavPassword),
       schedule: job.schedule || 'off',
       excludesText: (job.excludes ?? []).join('\n'),
       resticPassword: '',
@@ -368,8 +604,9 @@ export function DataBackupPanel({
     if (!jobModal || savingJob) return;
     const trimmedName = jobModal.name.trim();
     const sources = splitList(jobModal.sourcePathsText);
-    const trimmedTarget = jobModal.target.trim();
-    if (!trimmedName || sources.length === 0 || !trimmedTarget) {
+    const trimmedTarget =
+      jobModal.targetType === 'local' ? jobModal.target.trim() : previewTargetURL(jobModal);
+    if (!trimmedName || sources.length === 0 || (jobModal.targetType === 'local' && !trimmedTarget)) {
       setJobModalError('请填写任务名称、源目录和目标位置');
       onToast('请填写任务名称、源目录和目标位置');
       return;
@@ -383,6 +620,8 @@ export function DataBackupPanel({
         enabled: jobModal.enabled,
         sourcePaths: sources,
         target: trimmedTarget,
+        targetConfig: buildTargetPayload(jobModal),
+        ...(jobModal.clearTargetSecret ? { clearTargetSecret: true } : {}),
         schedule: jobModal.schedule,
         excludes: splitList(jobModal.excludesText),
         ...(jobModal.kind === 'restic' && jobModal.resticPassword
@@ -1289,7 +1528,10 @@ export function DataBackupPanel({
                 <span className="font-medium text-[var(--fg-2)]">任务名称</span>
                 <input
                   value={jobModal.name}
-                  onChange={(e) => setJobModal({ ...jobModal, name: e.target.value })}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    setJobModal((prev) => (prev ? { ...prev, name } : prev));
+                  }}
                   placeholder="例如 家庭照片与文档每日快照"
                   className={`${fieldClass} h-9`}
                 />
@@ -1298,9 +1540,17 @@ export function DataBackupPanel({
                 <span className="font-medium text-[var(--fg-2)]">备份引擎</span>
                 <select
                   value={jobModal.kind}
-                  onChange={(e) =>
-                    setJobModal({ ...jobModal, kind: e.target.value as 'restic' | 'rclone' })
-                  }
+                  onChange={(e) => {
+                    const nextKind = e.target.value as 'restic' | 'rclone';
+                    setJobModal((prev) => {
+                      if (!prev) return prev;
+                      const nextType: BackupTargetType =
+                        nextKind === 'rclone' && prev.targetType === 'rest'
+                          ? 's3'
+                          : prev.targetType;
+                      return { ...prev, kind: nextKind, targetType: nextType };
+                    });
+                  }}
                   className={`${fieldClass} h-9`}
                 >
                   <option value="restic">Restic（加密 + 去重 + 多版本快照）</option>
@@ -1314,29 +1564,511 @@ export function DataBackupPanel({
               <textarea
                 rows={3}
                 value={jobModal.sourcePathsText}
-                onChange={(e) => setJobModal({ ...jobModal, sourcePathsText: e.target.value })}
+                onChange={(e) => {
+                  const sourcePathsText = e.target.value;
+                  setJobModal((prev) => (prev ? { ...prev, sourcePathsText } : prev));
+                }}
                 placeholder="/srv/storage/Documents&#10;/srv/storage/Photos"
                 className={`${fieldClass} font-mono-num py-2`}
               />
             </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className="font-medium text-[var(--fg-2)]">
-                {jobModal.kind === 'restic'
-                  ? 'Restic 仓库地址（本地路径或 s3:/sftp:/rest:/rclone:）'
-                  : 'Rclone 目标地址（remote:路径 或 /mnt/... 本地路径）'}
-              </span>
-              <input
-                value={jobModal.target}
-                onChange={(e) => setJobModal({ ...jobModal, target: e.target.value })}
-                placeholder={
-                  jobModal.kind === 'restic'
-                    ? '/mnt/hd-.../restic-repo 或 s3:https://s3.example.com/nas'
-                    : 's3:my-bucket/nas-backup'
-                }
-                className={`${fieldClass} h-9 font-mono-num`}
-              />
-            </label>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--fg-2)]">目标位置</span>
+                <div className="inline-flex flex-wrap gap-1 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]">
+                  {(
+                    jobModal.kind === 'restic'
+                      ? ([
+                          ['local', '本地目录'],
+                          ['s3', 'S3 对象存储'],
+                          ['sftp', 'SFTP'],
+                          ['rest', 'REST Server'],
+                          ['rclone', 'Rclone 远端'],
+                        ] as const)
+                      : ([
+                          ['local', '本地目录'],
+                          ['s3', 'S3 对象存储'],
+                          ['sftp', 'SFTP'],
+                          ['rclone', 'WebDAV / Rclone'],
+                        ] as const)
+                  ).map(([val, label]) => {
+                    const active = jobModal.targetType === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() =>
+                          setJobModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  targetType: val,
+                                  clearTargetSecret: false,
+                                  ...(val === 'rclone' &&
+                                  prev.kind === 'rclone' &&
+                                  prev.rcloneBackend === 's3'
+                                    ? { rcloneBackend: 'webdav' }
+                                    : {}),
+                                }
+                              : prev,
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--surface)] text-[var(--accent)] font-semibold shadow-xs'
+                            : 'text-[var(--fg-2)] hover:text-[var(--fg)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {jobModal.targetType === 'local' && (
+                <label className="flex flex-col gap-1.5">
+                  <input
+                    value={jobModal.target}
+                    onChange={(e) => {
+                      const target = e.target.value;
+                      setJobModal((prev) => (prev ? { ...prev, target } : prev));
+                    }}
+                    placeholder={
+                      jobModal.kind === 'restic'
+                        ? '/mnt/backup/restic-repo 或 /srv/storage/backup'
+                        : '/mnt/hd-.../backup'
+                    }
+                    className={`${fieldClass} h-9 font-mono-num`}
+                  />
+                </label>
+              )}
+
+              {jobModal.targetType !== 'local' && (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/45 p-3 space-y-2.5">
+                  {jobModal.targetType === 'rclone' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">远端协议类型</span>
+                        <select
+                          aria-label="Rclone 远端协议类型"
+                          value={jobModal.rcloneBackend}
+                          onChange={(e) => {
+                            const rcloneBackend = e.target.value as RcloneBackendType;
+                            setJobModal((prev) =>
+                              prev ? { ...prev, rcloneBackend, clearTargetSecret: false } : prev,
+                            );
+                          }}
+                          className={`${fieldClass} h-9`}
+                        >
+                          <option value="s3">S3 兼容对象存储（可视化）</option>
+                          <option value="sftp">SFTP 服务器（可视化，支持密码/私钥）</option>
+                          <option value="webdav">WebDAV 网盘 / 服务（可视化）</option>
+                          <option value="custom">高级：自定义 rclone.conf</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">Remote 名称</span>
+                        <input
+                          value={jobModal.rcloneRemote}
+                          onChange={(e) => {
+                            const rcloneRemote = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, rcloneRemote } : prev));
+                          }}
+                          placeholder="cloud"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {(jobModal.targetType === 's3' ||
+                    (jobModal.targetType === 'rclone' && jobModal.rcloneBackend === 's3')) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">S3 服务商</span>
+                        <select
+                          value={jobModal.s3Provider}
+                          onChange={(e) => {
+                            const s3Provider = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3Provider } : prev));
+                          }}
+                          className={`${fieldClass} h-9`}
+                        >
+                          <option value="AWS">Amazon S3 (AWS)</option>
+                          <option value="Cloudflare">Cloudflare R2</option>
+                          <option value="Aliyun">阿里云 OSS</option>
+                          <option value="TencentCOS">腾讯云 COS</option>
+                          <option value="Backblaze">Backblaze B2</option>
+                          <option value="Minio">MinIO 自建</option>
+                          <option value="Other">其他 S3 兼容</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">Region（可选）</span>
+                        <input
+                          value={jobModal.s3Region}
+                          onChange={(e) => {
+                            const s3Region = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3Region } : prev));
+                          }}
+                          placeholder="如 us-east-1 / auto / cn-hangzhou"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">Endpoint 地址</span>
+                        <input
+                          value={jobModal.s3Endpoint}
+                          onChange={(e) => {
+                            const s3Endpoint = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3Endpoint } : prev));
+                          }}
+                          placeholder="https://s3.example.com 或 s3.amazonaws.com"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">Bucket 名称</span>
+                        <input
+                          value={jobModal.s3Bucket}
+                          onChange={(e) => {
+                            const s3Bucket = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3Bucket } : prev));
+                          }}
+                          placeholder="my-nas-backup"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">路径前缀（可选）</span>
+                        <input
+                          value={jobModal.s3Prefix}
+                          onChange={(e) => {
+                            const s3Prefix = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3Prefix } : prev));
+                          }}
+                          placeholder="homelab/restic"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">Access Key ID</span>
+                        <input
+                          value={jobModal.s3AccessKey}
+                          onChange={(e) => {
+                            const s3AccessKey = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, s3AccessKey } : prev));
+                          }}
+                          placeholder="AKIA..."
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">Secret Access Key</span>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={jobModal.s3SecretKey}
+                          onChange={(e) => {
+                            const s3SecretKey = e.target.value;
+                            setJobModal((prev) =>
+                              prev ? { ...prev, s3SecretKey, clearTargetSecret: false } : prev,
+                            );
+                          }}
+                          placeholder={jobModal.hasS3SecretKey ? '已加密保存（留空保持不变）' : '输入 Secret Key'}
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {(jobModal.targetType === 'sftp' ||
+                    (jobModal.targetType === 'rclone' && jobModal.rcloneBackend === 'sftp')) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <label className="flex flex-col gap-1 sm:col-span-3">
+                        <span className="text-[11px] text-[var(--fg-2)]">SFTP 主机</span>
+                        <input
+                          value={jobModal.sftpHost}
+                          onChange={(e) => {
+                            const sftpHost = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, sftpHost } : prev));
+                          }}
+                          placeholder="backup.example.com"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">端口</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={jobModal.sftpPort}
+                          onChange={(e) => {
+                            const sftpPort = Number(e.target.value) || 22;
+                            setJobModal((prev) => (prev ? { ...prev, sftpPort } : prev));
+                          }}
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">用户名</span>
+                        <input
+                          value={jobModal.sftpUser}
+                          onChange={(e) => {
+                            const sftpUser = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, sftpUser } : prev));
+                          }}
+                          placeholder="backup"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">远端路径</span>
+                        <input
+                          value={jobModal.sftpPath}
+                          onChange={(e) => {
+                            const sftpPath = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, sftpPath } : prev));
+                          }}
+                          placeholder="/srv/backup/restic"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">SSH 私钥路径（可选）</span>
+                        <input
+                          value={jobModal.sftpKeyPath}
+                          onChange={(e) => {
+                            const sftpKeyPath = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, sftpKeyPath } : prev));
+                          }}
+                          placeholder="/root/.ssh/id_ed25519"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      {(jobModal.targetType === 'rclone' || jobModal.kind === 'rclone') && (
+                        <label className="flex flex-col gap-1 sm:col-span-2">
+                          <span className="text-[11px] text-[var(--fg-2)]">密码（可选，与私钥二选一）</span>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={jobModal.sftpPassword}
+                            onChange={(e) => {
+                              const sftpPassword = e.target.value;
+                              setJobModal((prev) =>
+                                prev ? { ...prev, sftpPassword, clearTargetSecret: false } : prev,
+                              );
+                            }}
+                            placeholder={jobModal.hasSftpPassword ? '已加密保存（留空保持不变）' : '输入 SFTP 密码'}
+                            className={`${fieldClass} h-9 font-mono-num`}
+                          />
+                        </label>
+                      )}
+                      {jobModal.targetType === 'sftp' && jobModal.kind === 'restic' && (
+                        <div className="sm:col-span-4 text-[11px] text-[var(--fg-3)]">
+                          Restic 直连 SFTP 需使用 SSH 私钥免密认证；若需账号密码登录，请切换到「Rclone 远端 → SFTP」。
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {jobModal.targetType === 'rest' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">REST Server 地址</span>
+                        <input
+                          value={jobModal.restUrl}
+                          onChange={(e) => {
+                            const restUrl = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, restUrl } : prev));
+                          }}
+                          placeholder="https://backup.example.com:8000/nas"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">认证用户名（可选）</span>
+                        <input
+                          value={jobModal.restUsername}
+                          onChange={(e) => {
+                            const restUsername = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, restUsername } : prev));
+                          }}
+                          placeholder="留空则无认证"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">认证密码（可选，通过环境变量传递）</span>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={jobModal.restPassword}
+                          onChange={(e) => {
+                            const restPassword = e.target.value;
+                            setJobModal((prev) =>
+                              prev ? { ...prev, restPassword, clearTargetSecret: false } : prev,
+                            );
+                          }}
+                          placeholder={jobModal.hasRestPassword ? '已加密保存（留空保持不变）' : '输入认证密码'}
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {jobModal.targetType === 'rclone' && jobModal.rcloneBackend === 'webdav' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-[var(--fg-2)]">WebDAV 地址</span>
+                        <input
+                          value={jobModal.webdavUrl}
+                          onChange={(e) => {
+                            const webdavUrl = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, webdavUrl } : prev));
+                          }}
+                          placeholder="https://dav.example.com/dav"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">服务类型</span>
+                        <select
+                          value={jobModal.webdavVendor}
+                          onChange={(e) => {
+                            const webdavVendor = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, webdavVendor } : prev));
+                          }}
+                          className={`${fieldClass} h-9`}
+                        >
+                          <option value="other">通用 / Alist / 群晖</option>
+                          <option value="nextcloud">Nextcloud</option>
+                          <option value="owncloud">ownCloud</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">远端目录路径</span>
+                        <input
+                          value={jobModal.rclonePath}
+                          onChange={(e) => {
+                            const rclonePath = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, rclonePath } : prev));
+                          }}
+                          placeholder="nas-backup"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">用户名</span>
+                        <input
+                          value={jobModal.webdavUser}
+                          onChange={(e) => {
+                            const webdavUser = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, webdavUser } : prev));
+                          }}
+                          placeholder="alice"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">密码</span>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={jobModal.webdavPassword}
+                          onChange={(e) => {
+                            const webdavPassword = e.target.value;
+                            setJobModal((prev) =>
+                              prev ? { ...prev, webdavPassword, clearTargetSecret: false } : prev,
+                            );
+                          }}
+                          placeholder={jobModal.hasWebdavPassword ? '已加密保存（留空保持不变）' : '输入密码或应用密码'}
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {jobModal.targetType === 'rclone' && jobModal.rcloneBackend === 'custom' && (
+                    <div className="space-y-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[var(--fg-2)]">远端路径</span>
+                        <input
+                          value={jobModal.rclonePath}
+                          onChange={(e) => {
+                            const rclonePath = e.target.value;
+                            setJobModal((prev) => (prev ? { ...prev, rclonePath } : prev));
+                          }}
+                          placeholder="nas-backup"
+                          className={`${fieldClass} h-9 font-mono-num`}
+                        />
+                      </label>
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[var(--fg-2)]">自定义 rclone.conf（加密保存）</span>
+                          {jobModal.hasRcloneConfig && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-3)] cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={jobModal.clearRcloneConfig}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setJobModal((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          clearRcloneConfig: checked,
+                                          rcloneConfig: checked ? '' : prev.rcloneConfig,
+                                        }
+                                      : prev,
+                                  );
+                                }}
+                              />
+                              清除已保存配置
+                            </label>
+                          )}
+                        </div>
+                        <textarea
+                          rows={3}
+                          disabled={jobModal.clearRcloneConfig}
+                          value={jobModal.rcloneConfig}
+                          onChange={(e) => {
+                            const rcloneConfig = e.target.value;
+                            setJobModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    rcloneConfig,
+                                    clearRcloneConfig: rcloneConfig ? false : prev.clearRcloneConfig,
+                                  }
+                                : prev,
+                            );
+                          }}
+                          placeholder={
+                            jobModal.clearRcloneConfig
+                              ? '保存后将清除已保存的 rclone.conf'
+                              : jobModal.hasRcloneConfig
+                                ? '已保存自定义 rclone.conf（留空保持不变）'
+                                : '[cloud]\ntype = onedrive\n...'
+                          }
+                          className={`${fieldClass} font-mono-num py-2 disabled:opacity-55`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-3)] pt-0.5 border-t border-[var(--border)]">
+                    <span className="shrink-0">生成地址：</span>
+                    <code className="font-mono-num text-[var(--fg-2)] break-all">
+                      {previewTargetURL(jobModal)}
+                    </code>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">定时计划</span>
@@ -1354,9 +2086,10 @@ export function DataBackupPanel({
                     type="password"
                     autoComplete="new-password"
                     value={jobModal.resticPassword}
-                    onChange={(e) =>
-                      setJobModal({ ...jobModal, resticPassword: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const resticPassword = e.target.value;
+                      setJobModal((prev) => (prev ? { ...prev, resticPassword } : prev));
+                    }}
                     placeholder={
                       jobModal.hasPassword ? '已保存（留空保持不变）' : '请设置强密码并妥善保管'
                     }
@@ -1421,49 +2154,7 @@ export function DataBackupPanel({
               </label>
             )}
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[var(--fg-2)]">
-                  自定义 rclone.conf（可选，加密保存；Restic 使用 rclone: 仓库时也适用）
-                </span>
-                {jobModal.hasRcloneConfig && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-3)] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={jobModal.clearRcloneConfig}
-                      onChange={(e) =>
-                        setJobModal({
-                          ...jobModal,
-                          clearRcloneConfig: e.target.checked,
-                          rcloneConfig: e.target.checked ? '' : jobModal.rcloneConfig,
-                        })
-                      }
-                    />
-                    清除已保存配置
-                  </label>
-                )}
-              </div>
-              <textarea
-                rows={3}
-                disabled={jobModal.clearRcloneConfig}
-                value={jobModal.rcloneConfig}
-                onChange={(e) =>
-                  setJobModal({
-                    ...jobModal,
-                    rcloneConfig: e.target.value,
-                    clearRcloneConfig: e.target.value ? false : jobModal.clearRcloneConfig,
-                  })
-                }
-                placeholder={
-                  jobModal.clearRcloneConfig
-                    ? '保存后将清除已保存的 rclone.conf'
-                    : jobModal.hasRcloneConfig
-                      ? '已保存自定义 rclone.conf（留空保持不变）'
-                      : '[s3]\ntype = s3\nprovider = ...'
-                }
-                className={`${fieldClass} font-mono-num py-2 disabled:opacity-55`}
-              />
-            </div>
+            {/* Keep exclusion rules directly below engine options; custom rclone.conf is now inside Target -> Rclone 远端 -> 自定义 */}
 
             <label className="flex flex-col gap-1.5">
               <span className="font-medium text-[var(--fg-2)]">排除规则（每行一个）</span>

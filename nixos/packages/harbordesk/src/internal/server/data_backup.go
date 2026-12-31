@@ -57,9 +57,10 @@ type DataBackupJobStored struct {
 	Name              string         `json:"name"`
 	Kind              string         `json:"kind"` // restic | rclone
 	Enabled           bool           `json:"enabled"`
-	SourcePaths       []string       `json:"sourcePaths"`
-	Target            string         `json:"target"`
-	Schedule          string         `json:"schedule"` // off | daily | weekly | 5-field cron
+	SourcePaths       []string            `json:"sourcePaths"`
+	Target            string              `json:"target"`
+	TargetConfig      *BackupTargetConfig `json:"targetConfig,omitempty"`
+	Schedule          string              `json:"schedule"` // off | daily | weekly | 5-field cron
 	Excludes          []string       `json:"excludes,omitempty"`
 	ResticPassword    string         `json:"resticPassword,omitempty"`
 	ResticKeepDaily   int            `json:"resticKeepDaily,omitempty"`
@@ -79,6 +80,7 @@ type DataBackupJobStored struct {
 	Volumes           []backupVolume `json:"volumes,omitempty"`
 	resticCredErr     string
 	rcloneCredErr     string
+	targetCredErr     string
 }
 
 func (j DataBackupJobStored) credentialError() string {
@@ -88,6 +90,9 @@ func (j DataBackupJobStored) credentialError() string {
 	}
 	if j.rcloneCredErr != "" {
 		parts = append(parts, j.rcloneCredErr)
+	}
+	if j.targetCredErr != "" {
+		parts = append(parts, j.targetCredErr)
 	}
 	return strings.Join(parts, "；")
 }
@@ -99,10 +104,11 @@ type DataBackupJobView struct {
 	Name              string   `json:"name"`
 	Kind              string   `json:"kind"`
 	Enabled           bool     `json:"enabled"`
-	SourcePaths       []string `json:"sourcePaths"`
-	Target            string   `json:"target"`
-	Schedule          string   `json:"schedule"`
-	NextRunAt         string   `json:"nextRunAt,omitempty"`
+	SourcePaths       []string                `json:"sourcePaths"`
+	Target            string                  `json:"target"`
+	TargetConfig      *BackupTargetConfigView `json:"targetConfig,omitempty"`
+	Schedule          string                  `json:"schedule"`
+	NextRunAt         string                  `json:"nextRunAt,omitempty"`
 	Excludes          []string `json:"excludes"`
 	HasPassword       bool     `json:"hasPassword"`
 	ResticKeepDaily   int      `json:"resticKeepDaily"`
@@ -128,10 +134,12 @@ type DataBackupJobInput struct {
 	Name              string   `json:"name"`
 	Kind              string   `json:"kind"`
 	Enabled           *bool    `json:"enabled,omitempty"`
-	SourcePaths       []string `json:"sourcePaths"`
-	Target            string   `json:"target"`
-	Schedule          string   `json:"schedule"`
-	Excludes          []string `json:"excludes,omitempty"`
+	SourcePaths       []string            `json:"sourcePaths"`
+	Target            string              `json:"target"`
+	TargetConfig      *BackupTargetConfig `json:"targetConfig,omitempty"`
+	ClearTargetSecret bool                `json:"clearTargetSecret,omitempty"`
+	Schedule          string              `json:"schedule"`
+	Excludes          []string            `json:"excludes,omitempty"`
 	ResticPassword    string   `json:"resticPassword,omitempty"`
 	ClearPassword     bool     `json:"clearPassword,omitempty"`
 	ResticKeepDaily   int      `json:"resticKeepDaily,omitempty"`
@@ -356,6 +364,12 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 						log.Printf("[data-backup] warning: decrypt rcloneConfig for job %s failed: %v", list[i].ID, err)
 						list[i].RcloneConfig = ""
 						list[i].rcloneCredErr = "rclone 配置解密失败，请重新填写"
+					}
+				}
+				if list[i].TargetConfig != nil {
+					if terr := unprotectBackupTargetConfig(list[i].TargetConfig); terr != "" {
+						log.Printf("[data-backup] warning: decrypt targetConfig for job %s failed: %s", list[i].ID, terr)
+						list[i].targetCredErr = terr
 					}
 				}
 				if list[i].LastStatus == "running" {
@@ -676,6 +690,7 @@ func scrubBackupOutput(out string, secrets ...string) string {
 
 func scrubJobOutput(out string, job DataBackupJobStored) string {
 	secrets := append([]string{job.ResticPassword}, extractRcloneSecrets(job.RcloneConfig)...)
+	secrets = append(secrets, job.TargetConfig.secrets()...)
 	return scrubBackupOutput(out, secrets...)
 }
 
@@ -694,6 +709,11 @@ func (m *dataBackupManager) saveJobsLocked() error {
 		}
 		if cp.RcloneConfig != "" {
 			if cp.RcloneConfig, err = fsstore.ProtectConfigJSON(cp.RcloneConfig); err != nil {
+				return err
+			}
+		}
+		if cp.TargetConfig != nil {
+			if cp.TargetConfig, err = protectBackupTargetConfig(cp.TargetConfig); err != nil {
 				return err
 			}
 		}
@@ -757,6 +777,7 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 		Enabled:           j.Enabled,
 		SourcePaths:       sources,
 		Target:            redactTargetURL(j.Target),
+		TargetConfig:      j.TargetConfig.view(),
 		Schedule:          j.Schedule,
 		NextRunAt:         nextRun,
 		Excludes:          ex,
@@ -1078,7 +1099,20 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	if err := validateBackupNames(kind, sources); err != nil {
 		return base, err
 	}
-	target, err := validateBackupTargetWithDataDir(kind, in.Target, dataDir)
+	targetInput := in.Target
+	var targetCfg *BackupTargetConfig
+	if in.TargetConfig != nil {
+		typ := strings.ToLower(strings.TrimSpace(in.TargetConfig.Type))
+		if typ != "" && typ != "local" {
+			built, cfg, berr := buildTargetFromConfig(kind, base.TargetConfig, in.TargetConfig, in.ClearTargetSecret)
+			if berr != nil {
+				return base, berr
+			}
+			targetInput = built
+			targetCfg = cfg
+		}
+	}
+	target, err := validateBackupTargetWithDataDir(kind, targetInput, dataDir)
 	if err != nil {
 		return base, err
 	}
@@ -1114,6 +1148,8 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	j.Kind = kind
 	j.SourcePaths = sources
 	j.Target = target
+	j.TargetConfig = targetCfg
+	j.targetCredErr = ""
 	j.Schedule = sched
 	j.Excludes = excludes
 	j.ResticKeepDaily = in.ResticKeepDaily
@@ -1361,19 +1397,11 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", "", errors.New("宿主机未安装 restic（请确认 homestead.dataBackup.enable = true）")
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, job)
 	if err != nil {
 		return "", "", err
 	}
 	defer cleanupCfg()
-
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	if !dryRun && strings.HasPrefix(job.Target, "/") {
 		if err := os.MkdirAll(job.Target, 0o750); err != nil {
 			return "", "", fmt.Errorf("创建本地 Restic 仓库目录失败：%w", err)
@@ -1382,14 +1410,14 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 
 	var logs []string
 	// Probe repository; only initialize when the repo genuinely does not exist and not in dry-run.
-	if probeOut, err := m.runCmd(ctx, "restic", []string{"cat", "config"}, env); err != nil {
+	if probeOut, err := m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, []string{"cat", "config"}), env); err != nil {
 		if dryRun {
 			return probeOut, "", fmt.Errorf("演练失败：无法读取 Restic 仓库配置（请确认仓库已初始化且密码正确）：%s", scrubJobOutput(probeOut+" "+err.Error(), job))
 		}
 		if !isResticRepoMissing(probeOut, err) {
 			return probeOut, "", fmt.Errorf("读取 Restic 仓库失败（请检查密码、网络或锁状态）：%s", scrubJobOutput(probeOut+" "+err.Error(), job))
 		}
-		initOut, initErr := m.runCmd(ctx, "restic", []string{"init"}, env)
+		initOut, initErr := m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, []string{"init"}), env)
 		if initOut != "" {
 			logs = append(logs, initOut)
 		}
@@ -1408,7 +1436,7 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 	args = append(args, "--")
 	args = append(args, job.SourcePaths...)
 
-	out, err := m.runCmd(ctx, "restic", args, env)
+	out, err := m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, args), env)
 	if out != "" {
 		logs = append(logs, out)
 	}
@@ -1428,7 +1456,7 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 		if job.ResticKeepMonthly > 0 {
 			forgetArgs = append(forgetArgs, "--keep-monthly", fmt.Sprintf("%d", job.ResticKeepMonthly))
 		}
-		fOut, fErr := m.runCmd(ctx, "restic", forgetArgs, env)
+		fOut, fErr := m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, forgetArgs), env)
 		if fOut != "" {
 			logs = append(logs, fOut)
 		}
@@ -1454,7 +1482,11 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 	if _, err := m.lookPath("rclone"); err != nil {
 		return "", "", errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	effConf, err := m.buildEffectiveRcloneConfig(ctx, job)
+	if err != nil {
+		return "", "", err
+	}
+	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(effConf)
 	if err != nil {
 		return "", "", err
 	}
@@ -1579,25 +1611,19 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 	if _, err := m.lookPath("restic"); err != nil {
 		return nil, errors.New("宿主机未安装 restic")
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupCfg()
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
 	defer cancel()
+	snapArgs := prependResticExtraArgs(extraArgs, []string{"snapshots", "--tag", job.ID, "--json"})
 	var stdout, stderr string
 	if m.runCmdSplit != nil {
-		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"snapshots", "--tag", job.ID, "--json"}, env)
+		stdout, stderr, err = m.runCmdSplit(qCtx, "restic", snapArgs, env)
 	} else {
-		stdout, err = m.runCmd(qCtx, "restic", []string{"snapshots", "--tag", job.ID, "--json"}, env)
+		stdout, err = m.runCmd(qCtx, "restic", snapArgs, env)
 	}
 	if err != nil {
 		detail := strings.TrimSpace(stderr)
@@ -1657,21 +1683,14 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 			return "", err
 		}
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
 		return "", err
 	}
 	defer cleanupCfg()
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
 	defer cancel()
-	out, err := m.runCmd(qCtx, "restic", []string{"unlock"}, env)
+	out, err := m.runCmd(qCtx, "restic", prependResticExtraArgs(extraArgs, []string{"unlock"}), env)
 	out = scrubJobOutput(out, *job)
 	if err != nil {
 		return out, fmt.Errorf("解除 Restic 仓库锁失败：%s", scrubJobOutput(out+" "+err.Error(), *job))
@@ -1741,22 +1760,15 @@ func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Con
 	if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
 		return "", fmt.Errorf("创建恢复目录失败：%w", err)
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
 		return "", err
 	}
 	defer cleanupCfg()
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	started := m.nowFn().UTC()
 	rCtx, cancel := context.WithTimeout(ctx, dataBackupRunTimeout)
 	defer cancel()
-	out, err := m.runCmd(rCtx, "restic", []string{"restore", snapshotID, "--target", cleanTarget}, env)
+	out, err := m.runCmd(rCtx, "restic", prependResticExtraArgs(extraArgs, []string{"restore", snapshotID, "--target", cleanTarget}), env)
 	out = scrubJobOutput(out, *job)
 	finished := m.nowFn().UTC()
 	rec := DataBackupRunRecord{
@@ -2766,21 +2778,14 @@ func (m *dataBackupManager) verifyResticWithReservation(ctx context.Context, id 
 			return "", err
 		}
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
 		return "", err
 	}
 	defer cleanupCfg()
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	cCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	out, err := m.runCmd(cCtx, "restic", []string{"check", "--read-data-subset=5%"}, env)
+	out, err := m.runCmd(cCtx, "restic", prependResticExtraArgs(extraArgs, []string{"check", "--read-data-subset=5%"}), env)
 	out = scrubJobOutput(out, *job)
 	if err != nil {
 		return out, fmt.Errorf("Restic 完整性校验失败：%w", err)
@@ -2825,18 +2830,11 @@ func (m *dataBackupManager) listResticSnapshotFilesLimit(ctx context.Context, id
 	if err != nil {
 		return nil, err
 	}
-	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
+	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupCfg()
-	env := []string{
-		"RESTIC_REPOSITORY=" + job.Target,
-		"RESTIC_PASSWORD=" + job.ResticPassword,
-	}
-	if cfgPath != "" {
-		env = append(env, "RCLONE_CONFIG="+cfgPath)
-	}
 	snapshotID = resolved
 	parseNodeLine := func(line []byte) (ResticFileEntry, bool) {
 		var row struct {
@@ -2858,7 +2856,7 @@ func (m *dataBackupManager) listResticSnapshotFilesLimit(ctx context.Context, id
 	// never fail by exceeding the 8 MiB buffered output limit.
 	items := make([]ResticFileEntry, 0, 64)
 	if m.runCmdSplit == nil || fmt.Sprintf("%p", m.runCmdSplit) == fmt.Sprintf("%p", defaultDataBackupRunCmdSplit) {
-		cmd := exec.CommandContext(qCtx, "restic", "ls", "--json", snapshotID)
+		cmd := exec.CommandContext(qCtx, "restic", prependResticExtraArgs(extraArgs, []string{"ls", "--json", snapshotID})...)
 		cmd.Env = append(currentSanitizedEnv(), env...)
 		stdoutPipe, pipeErr := cmd.StdoutPipe()
 		if pipeErr != nil {
@@ -2900,7 +2898,7 @@ func (m *dataBackupManager) listResticSnapshotFilesLimit(ctx context.Context, id
 	}
 
 	var stdout, stderr string
-	stdout, stderr, err = m.runCmdSplit(qCtx, "restic", []string{"ls", "--json", snapshotID}, env)
+	stdout, stderr, err = m.runCmdSplit(qCtx, "restic", prependResticExtraArgs(extraArgs, []string{"ls", "--json", snapshotID}), env)
 	if err != nil {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {
