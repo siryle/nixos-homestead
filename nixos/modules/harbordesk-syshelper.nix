@@ -78,7 +78,6 @@ let
       FLAKE_ATTR="''${HARBORDESK_FLAKE_ATTR:-${flakeAttr}}"
       STORAGE_MP="${storageMount}"
       SSD_MP="${if ssdEnabled then ssd.mountPoint else ""}"
-      ADMIN_USER="${adminName}"
       STATE_FILE="$STATE_DIR/nixos-job.json"
       LOG_FILE="$STATE_DIR/nixos-job.log"
       STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
