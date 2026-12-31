@@ -55,9 +55,10 @@ type collectorHealthView struct {
 type infraOverview struct {
 	SnapRAID snapraidStatusView `json:"snapraid"`
 	Backup   struct {
-		JobCount   int    `json:"jobCount"`
-		LastOKAt   string `json:"lastOkAt,omitempty"`
-		LastStatus string `json:"lastStatus,omitempty"`
+		JobCount       int    `json:"jobCount"`
+		NeedsAttention int    `json:"needsAttention"`
+		LastOKAt       string `json:"lastOkAt,omitempty"`
+		LastStatus     string `json:"lastStatus,omitempty"`
 	} `json:"backup"`
 	UPS struct {
 		Enabled    bool     `json:"enabled"`
@@ -129,7 +130,7 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 		s.dataBackups.mu.Lock()
 		out.Backup.JobCount = len(s.dataBackups.jobs)
 		for _, rec := range s.dataBackups.history {
-			if rec.DryRun || rec.Kind == "restore" {
+			if rec.DryRun || rec.Kind == "restore" || rec.Kind == "verify" {
 				continue
 			}
 			if out.Backup.LastStatus == "" {
@@ -139,6 +140,14 @@ func (s *Server) handleInfraStatus(w http.ResponseWriter, r *http.Request) {
 				out.Backup.LastOKAt = rec.FinishedAt
 				break
 			}
+		}
+		for _, job := range s.dataBackups.jobs {
+			if job.Enabled && (backupOverdue(job, time.Now()) || job.LastStatus == "error" || job.VerifyFailed || job.credentialError() != "") {
+				out.Backup.NeedsAttention++
+			}
+		}
+		if out.Backup.NeedsAttention > 0 {
+			out.Backup.LastStatus = "error"
 		}
 		s.dataBackups.mu.Unlock()
 	}

@@ -9,6 +9,7 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-31 | HarborDesk `v1.5.6`（基线 `7bd7e89`） | 本地 + VMware 独立实例 | Nix 离线构建，172 项 Web 测试、22 个 Go 包、任务竞态检测、Restic 抽样恢复、隔离 SMB 解压、分片续传和发布回滚测试通过。未切换生产系统。 |
 | 2026-12-30 | `9aa64ce` / `system-88-link` / HarborDesk `v1.5.1` | 生产 `10.10.10.10` + VMware | 新增懒加载客户端 `.docx` / `.xlsx` / `.pptx` 预览（`docx-preview`、`jszip`、`pptxtojson`；`?proxy=1` 读取、32 MiB 上限、`DOMPurify` 清洗，旧版 `.doc`/`.xls`/`.ppt` 除外）并补齐 `officePreview.test.mjs`；离线 ISO 仍为 `v1.3.6` / `da7b4a7` |
 | 2026-12-30 | `c4d77fc` | 本地 + VMware | 完成 `v1.4.9` 全栈审计修复（Range 续传计数、收集上传空间守卫、`rows.Err()`、备份 WaitGroup、按序列号磁盘监控、NixOS 模块/CI/pre-commit 加固与 `track2AuditV149` 回归测试） |
 | 2026-12-29 | `a87beda` / `system-86-link` / HarborDesk `v1.4.9` | 生产 `10.10.10.10` + VMware | 图表 `ResizeObserver` 回调 ref 修复、`NetworkView` 合并为 3 页签（接口与流量、路由与诊断、容器网络）、`InfraStatusCard` 精简为 3 卡片、`ResourceView` 5 页签与 SQLite 网络/磁盘 I/O 历史上线；离线 ISO 仍为 `v1.3.6` / `da7b4a7` |
@@ -28,6 +29,14 @@
 | 2026-12-22 | Dockge → HarborDesk | VMware | 完成双盘 XFS、多共享 Samba、`ssdData` 故障隔离与 HarborDesk 替换 Dockge 演练 |
 
 ---
+
+## 2026-12-31 HarborDesk v1.5.6 审计回归
+
+- 在 VMware 中核对 Go 依赖与 `vendorHash` 一致后离线构建。主机和安装镜像配置均通过求值，Docker 映射端口防火墙检查通过。未生成 ISO。
+- 使用 `scripts/test-harbordesk-vm.sh` 启动仅监听回环地址的独立实例。首页、存活、就绪与版本检查通过。临时账号完成分片续传、错误长度重试、中文文件名上传与下载、ZIP 打包、取消、并发与限速设置以及任务历史核对。
+- 隔离网络中的临时 Samba 共享验证了空目录打包、解压、同名改名和损坏文件清理。临时 Restic 仓库包含两个任务，抽检和恢复命中了指定任务的样本。115 代理使用模拟上游，未连接真实网盘。
+- 从构建产物取回 PPTX Worker，在 Node 工作线程中解析生成的幻灯片并核对中文标题坐标。未做真实文档像素比对。
+- `scripts/test-apply-release.sh` 使用临时 Git 仓库与模拟系统路径，验证发布锁、版本不匹配、失败回滚和后续发布保护。电源测试使用模拟命令。iOS 仅完成 Swift 语法解析，尚未使用 Xcode 或真机验证。
 
 ## 2026-12-29：v1.4.4 审计修复与 VMware 故障回归（基线 `cf70356`）
 

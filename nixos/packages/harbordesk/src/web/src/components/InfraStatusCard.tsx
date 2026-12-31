@@ -25,6 +25,7 @@ export interface InfraStatus {
   };
   backup: {
     jobCount: number;
+    needsAttention?: number;
     lastOkAt?: string;
     lastStatus?: string;
   };
@@ -196,7 +197,7 @@ export function InfraStatusCard({
   const backupSummary =
     data.backup.jobCount === 0
       ? '未配置备份任务'
-      : data.backup.lastStatus === 'error'
+      : data.backup.needsAttention ? `${data.backup.needsAttention} 个任务需处理` : data.backup.lastStatus === 'error'
         ? `最近失败${data.backup.lastOkAt ? `（上次成功 ${formatTime(data.backup.lastOkAt)}）` : ''}`
         : data.backup.lastStatus === 'canceled'
           ? `最近已取消${data.backup.lastOkAt ? ` · 上次 ${formatTime(data.backup.lastOkAt)}` : ''}`

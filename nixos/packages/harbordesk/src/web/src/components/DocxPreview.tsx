@@ -29,7 +29,9 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
     setZoom(100);
     setContentSize({ width: 0, height: 0 });
     void fetchOfficeArrayBuffer(url, controller.signal)
-      .then((buf) => {
+      .then(async (buf) => {
+        const { inspectOfficePackage } = await import('../lib/officePackage');
+        await inspectOfficePackage(buf,controller.signal);
         if (controller.signal.aborted) return;
         setBuffer(buf);
       })

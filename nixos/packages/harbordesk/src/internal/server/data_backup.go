@@ -51,6 +51,8 @@ var (
 )
 
 type DataBackupJobStored struct {
+	BackupHealth
+	OverdueAlert      string         `json:"overdueAlert,omitempty"`
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
 	Kind              string         `json:"kind"` // restic | rclone
@@ -91,6 +93,8 @@ func (j DataBackupJobStored) credentialError() string {
 }
 
 type DataBackupJobView struct {
+	BackupHealth
+	Overdue           bool     `json:"overdue"`
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	Kind              string   `json:"kind"`
@@ -120,6 +124,7 @@ type DataBackupJobView struct {
 }
 
 type DataBackupJobInput struct {
+	WeeklyVerify      *bool    `json:"weeklyVerify,omitempty"`
 	Name              string   `json:"name"`
 	Kind              string   `json:"kind"`
 	Enabled           *bool    `json:"enabled,omitempty"`
@@ -375,6 +380,9 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+	}
+	for i := range m.jobs {
+		migrateBackupHistory(&m.jobs[i], m.history)
 	}
 	if m.dataDir != "" {
 		tmpDir := filepath.Join(m.dataDir, "runtime", "tmp")
@@ -712,10 +720,11 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 	nextRun := ""
 	if j.Enabled && j.Schedule != "" && j.Schedule != "off" {
 		switch j.Schedule {
-		case "daily":
-			nextRun = "每 24 小时"
-		case "weekly":
-			nextRun = "每 7 天"
+		case "daily", "weekly":
+			nextRun = "等待首次调度"
+			if t, err := time.Parse(time.RFC3339, j.LastRunAt); err == nil {
+				nextRun = t.Add(backupInterval(j.Schedule)).Local().Format("2006-01-02 15:04 MST")
+			}
 		default:
 			if nr, err := cron.NextRun(j.Schedule, m.nowFn()); err == nil {
 				nextRun = nr
@@ -731,6 +740,7 @@ func (m *dataBackupManager) jobViewLocked(j DataBackupJobStored) DataBackupJobVi
 		rcMode = "copy"
 	}
 	return DataBackupJobView{
+		BackupHealth: j.BackupHealth, Overdue: backupOverdue(j, m.nowFn()),
 		ID:                j.ID,
 		Name:              j.Name,
 		Kind:              j.Kind,
@@ -1055,15 +1065,8 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	if err != nil {
 		return base, err
 	}
-	if kind == "rclone" && len(sources) > 1 {
-		seenBase := map[string]string{}
-		for _, src := range sources {
-			b := path.Base(src)
-			if prev, exists := seenBase[b]; exists {
-				return base, fmt.Errorf("Rclone 多目录备份存在同名目录 %q（%s 与 %s），请拆分为独立任务避免覆盖", b, prev, src)
-			}
-			seenBase[b] = src
-		}
+	if err := validateBackupNames(kind, sources); err != nil {
+		return base, err
 	}
 	target, err := validateBackupTargetWithDataDir(kind, in.Target, dataDir)
 	if err != nil {
@@ -1115,6 +1118,12 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 	}
 	if in.NotifyOnSuccess != nil {
 		j.NotifyOnSuccess = *in.NotifyOnSuccess
+	}
+	if in.WeeklyVerify != nil {
+		j.WeeklyVerify = *in.WeeklyVerify
+	}
+	if kind != "restic" {
+		j.WeeklyVerify = false
 	}
 	if in.NotifyOnFailure != nil {
 		j.NotifyOnFailure = *in.NotifyOnFailure
@@ -1235,7 +1244,6 @@ func (m *dataBackupManager) runJobWithReservation(ctx context.Context, id, trigg
 	}
 	job := m.jobs[idx]
 	m.running[id] = true
-	m.jobs[idx].LastStatus = "running"
 	m.mu.Unlock()
 
 	defer func() {
@@ -1290,7 +1298,11 @@ func (m *dataBackupManager) runJobWithReservation(ctx context.Context, id, trigg
 
 	m.mu.Lock()
 	for i := range m.jobs {
-		if m.jobs[i].ID == id {
+		if !dryRun && m.jobs[i].ID == id {
+			if rec.Status == "ok" {
+				m.jobs[i].LastSuccessAt = rec.FinishedAt
+				m.jobs[i].OverdueAlert = ""
+			}
 			m.jobs[i].LastRunAt = finished.Format(time.RFC3339)
 			m.jobs[i].LastStatus = rec.Status
 			m.jobs[i].LastSummary = rec.Summary
@@ -1423,6 +1435,9 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 }
 
 func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackupJobStored, dryRun bool) (string, string, error) {
+	if err := validateBackupNames("rclone", job.SourcePaths); err != nil {
+		return "", "", err
+	}
 	if err := m.ensureBackupVolumes(ctx, job); err != nil {
 		return "", "", err
 	}
@@ -1541,6 +1556,15 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 	}
 	if job.Kind != "restic" {
 		return nil, errors.New("仅 Restic 任务支持快照列表")
+	}
+	if strings.HasPrefix(job.Target, "/") {
+		current, err := m.captureVolumes(ctx, []string{job.Target})
+		if err != nil {
+			return nil, err
+		}
+		if err := checkBackupVolumeIdentities(job.Volumes, current); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := m.lookPath("restic"); err != nil {
 		return nil, errors.New("宿主机未安装 restic")
@@ -1783,6 +1807,9 @@ func (m *dataBackupManager) validateUSBBackupRequest(req USBBackupRequest) (moun
 	if engine == "restic" && strings.TrimSpace(req.ResticPassword) == "" {
 		return "", "", "", nil, nil, errors.New("使用 Restic 加密备份到 USB 时请填写仓库密码")
 	}
+	if err = validateBackupNames(engine, sources); err != nil {
+		return
+	}
 	target = path.Join(mount, subDir)
 	if err := checkNoSourceTargetOverlap(sources, target); err != nil {
 		return "", "", "", nil, nil, err
@@ -1913,6 +1940,7 @@ func (s *Server) runDataBackupScheduler(ctx context.Context) {
 				}
 			}
 			m.mu.Unlock()
+			m.monitorBackups(ctx, now, due)
 			for _, id := range due {
 				m.wg.Add(1)
 				go func(jobID string) {
@@ -2167,11 +2195,18 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				live := m.jobs[idx]
+				verify := updated.WeeklyVerify
+				updated.BackupHealth, updated.OverdueAlert = live.BackupHealth, live.OverdueAlert
+				updated.WeeklyVerify = verify
 				updated.LastRunAt = live.LastRunAt
 				updated.LastStatus = live.LastStatus
 				updated.LastSummary = live.LastSummary
 				updated.LastError = live.LastError
 				updated.LastDurationMs = live.LastDurationMs
+				if live.Kind != updated.Kind || live.Target != updated.Target || !slices.Equal(live.SourcePaths, updated.SourcePaths) {
+					updated.BackupHealth = BackupHealth{WeeklyVerify: verify}
+					updated.LastRunAt, updated.LastStatus, updated.LastSummary, updated.LastError, updated.OverdueAlert, updated.LastDurationMs = "", "", "", "", "", 0
+				}
 				m.jobs[idx] = updated
 				if err := m.saveJobsLocked(); err != nil {
 					m.jobs[idx] = live
@@ -2342,7 +2377,7 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源校验仓库"})
 				return
 			}
-			out, err := m.checkResticRepo(r.Context(), id)
+			out, err := m.verifyRestic(r.Context(), id, r.URL.Query().Get("sample") == "1")
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
@@ -2612,6 +2647,9 @@ type ResticFileEntry struct {
 }
 
 func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (string, error) {
+	return m.verifyRestic(ctx, id, false)
+}
+func (m *dataBackupManager) verifyRestic(ctx context.Context, id string, sample bool) (report string, resultErr error) {
 	m.wg.Add(1)
 	defer m.wg.Done()
 	m.mu.Lock()
@@ -2640,6 +2678,8 @@ func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (str
 	if job.Kind != "restic" {
 		return "", errors.New("仅 Restic 任务支持仓库完整性校验")
 	}
+	started := m.nowFn().UTC()
+	defer func() { m.recordVerification(*job, report, resultErr, sample, started) }()
 	if _, err := m.lookPath("restic"); err != nil {
 		return "", errors.New("宿主机未安装 restic")
 	}
@@ -2671,6 +2711,9 @@ func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (str
 	if err != nil {
 		return out, fmt.Errorf("Restic 完整性校验失败：%w", err)
 	}
+	if sample {
+		return m.sampleRestore(cCtx, *job, env)
+	}
 	return out, nil
 }
 
@@ -2697,7 +2740,8 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	if _, err := m.lookPath("restic"); err != nil {
 		return nil, errors.New("宿主机未安装 restic")
 	}
-	if err := m.verifySnapshotBelongsToJob(ctx, *job, snapshotID); err != nil {
+	resolved, err := m.resolveJobSnapshot(ctx, *job, snapshotID)
+	if err != nil {
 		return nil, err
 	}
 	cfgPath, cleanupCfg, err := m.writeTempRcloneConfig(job.RcloneConfig)
@@ -2712,6 +2756,7 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	if cfgPath != "" {
 		env = append(env, "RCLONE_CONFIG="+cfgPath)
 	}
+	snapshotID = resolved
 	const maxFiles = 500
 	parseNodeLine := func(line []byte) (ResticFileEntry, bool) {
 		var row struct {

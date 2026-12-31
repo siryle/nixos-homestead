@@ -46,6 +46,16 @@
 ./scripts/deploy-from-vm.sh --build-iso --skip-prod --export-iso-dir "$PWD"
 ```
 
+在 Linux 测试虚拟机上，可用已构建的二进制文件验证发布。以下命令需要 Node.js 22 或以上版本。测试使用临时数据库、临时挂载目录和随机回环端口，退出后清理。覆盖发布检查、登录、分片续传、下载、ZIP、取消及任务记录。
+
+```bash
+pkg=$(nix build --no-link --print-out-paths ./nixos#harbordesk)
+bash scripts/test-harbordesk-vm.sh "$pkg/bin/harbordesk"
+bash scripts/test-apply-release.sh
+```
+
+Windows 与 Shell 客户端共用 `scripts/apply-release.sh`。生产端会在持锁后读取原系统路径，核对 Git 包对应的提交并检查激活结果。若发现后续发布已经更改系统或仓库，自动回滚会停止，避免覆盖新版本。导出 ISO 时，同目录生成的 `.iso.release` 文件记录提交、HarborDesk 版本与镜像 SHA-256。
+
 > **共享部署锁**：`deploy-from-vm.*` 与 Web UI 发起的 `harbordesk-nixos-action` 共享 `/run/lock/homestead-deploy.lock`，防止并发修改 `flake.{nix,lock}`、系统 profile 或执行 GC。
 
 > **旧数据库迁移保护**：若检测到 `/srv/storage/appdata/harbordesk/harbordesk.db` 存在而 `/srv/storage/system/harbordesk/harbordesk.db` 不存在，脚本会自动中止切换并打印迁移命令，防止以空库启动。迁移步骤：

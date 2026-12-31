@@ -2,6 +2,32 @@ import XCTest
 @testable import HarborDesk
 
 final class HarborDeskTests: XCTestCase {
+    func testTaskWireContract() throws {
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "task", withExtension: "json"))
+        let task = try JSONDecoder().decode(WorkspaceTask.self, from: Data(contentsOf: fixture))
+        XCTAssertEqual(task.title, "复制照片")
+        XCTAssertEqual(task.doneItems, 1)
+        XCTAssertTrue(task.canPause == true && task.isActive)
+    }
+
+    func testProfileIdentity() throws {
+        let url = try XCTUnwrap(URL(string: "https://nas.example.com"))
+        let normal = ServerProfile.identity(url, "admin")
+        XCTAssertEqual(normal, ServerProfile.identity(try XCTUnwrap(URL(string: "https://NAS.example.com:443")), "admin"))
+        XCTAssertNotEqual(normal, ServerProfile.identity(try XCTUnwrap(URL(string: "http://nas.example.com:443")), "admin"))
+        XCTAssertNotEqual(normal, ServerProfile.identity(try XCTUnwrap(URL(string: "https://nas.example.com:8443")), "admin"))
+        XCTAssertNotEqual(normal, ServerProfile.identity(url, "other"))
+    }
+
+    func testShareURLPrecedence() throws {
+        let api = HarborDeskAPI(baseURL: try XCTUnwrap(URL(string: "http://nas.local")))
+        let raw = #"{"id":1,"url":"https://public.example.org:8443/s/abc","token":"abc"}"#
+        let share = try JSONDecoder().decode(ShareItem.self, from: Data(raw.utf8))
+        XCTAssertEqual(api.shareLink(share), "https://public.example.org:8443/s/abc")
+        let relative = try JSONDecoder().decode(ShareItem.self, from: Data(#"{"id":1,"url":"/s/abc"}"#.utf8))
+        XCTAssertEqual(api.shareLink(relative), "http://nas.local/s/abc")
+    }
+
     func testNormalizeServerURL() {
         XCTAssertEqual(HDFormat.normalizeServerURL("10.10.10.10")?.absoluteString, "http://10.10.10.10")
         XCTAssertEqual(HDFormat.normalizeServerURL("http://10.10.10.10/")?.absoluteString, "http://10.10.10.10")

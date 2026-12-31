@@ -17,6 +17,14 @@ struct ServerProfile: Codable, Identifiable, Equatable, Hashable {
         HDFormat.normalizeServerURL(baseURL)
     }
 
+    static func identity(_ url: URL, _ user: String) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://[\(url.host?.lowercased() ?? "")]:\(port)/\(user.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    var identity: String? { normalizedURL.map { Self.identity($0, username) } }
+
     var displayHost: String {
         guard let url = normalizedURL, let host = url.host else { return baseURL }
         if let port = url.port {

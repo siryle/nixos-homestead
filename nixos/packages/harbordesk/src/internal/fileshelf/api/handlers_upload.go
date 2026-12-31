@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"harbordesk/internal/fileshelf/auth"
 	"harbordesk/internal/fileshelf/fsops"
@@ -56,7 +57,13 @@ func (s *Server) handleZipDownload(w http.ResponseWriter, r *http.Request) {
 	zipName := fmt.Sprintf("fileshelf_%s.zip", time.Now().Format("20060102_150405"))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", zipName))
-	if err := s.Storage.StreamZip(r.Context(), w, m, req.Paths); err != nil {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	id := s.Tasks.BeginDownload(currentUser(r).ID, zipName, 0, cancel)
+	stream := &downloadProgress{ResponseWriter: w, ctx: ctx, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
+	err := s.Storage.StreamZip(ctx, stream, m, req.Paths)
+	s.Tasks.FinishStream(id, err)
+	if err != nil {
 		log.Printf("打包下载失败: %v", err)
 		panic(http.ErrAbortHandler)
 	}
@@ -123,23 +130,44 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else {
-			remoteDest, err := s.createRemoteExtractDir(ctx, m, path.Dir(dstRel), stem, a)
+			tmp := ".fileshelf-extract-" + uuid.NewString()
+			remoteDest, err := s.Storage.Mkdir(ctx, m, path.Dir(dstRel), tmp)
 			if err != nil {
 				return err
 			}
+			published := false
+			defer func() {
+				if !published {
+					cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					if err := s.Storage.DeleteRemote(cleanCtx, m, remoteDest); err != nil {
+						log.Printf("清理解压临时目录 %s 失败：%v", tmp, err)
+					}
+				}
+			}()
 			if err := s.Storage.ExtractRemote(ctx, m, cleanRel, remoteDest, update); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err = s.publishRemoteExtractDir(ctx, m, remoteDest, stem, a); err == nil {
+				published = true
+			} else {
 				return err
 			}
 		}
 		if err := s.Indexer.ReindexMount(ctx, m, nil); err != nil {
-			return err
+			// The extraction was already published. Repeating it would create a duplicate.
+			s.scheduleMountReindex(u.ID, m)
 		}
 		return nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 }
 
-func (s *Server) createRemoteExtractDir(ctx context.Context, mount *store.Mount, parent, stem string, access auth.Access) (string, error) {
+func (s *Server) publishRemoteExtractDir(ctx context.Context, mount *store.Mount, staging, stem string, access auth.Access) (string, error) {
+	parent := path.Dir(staging)
 	for i := 0; i < 1000; i++ {
 		name := stem
 		if i > 0 {
@@ -149,7 +177,7 @@ func (s *Server) createRemoteExtractDir(ctx context.Context, mount *store.Mount,
 		if !access.AllowTree(mount, candidate, true) {
 			return "", os.ErrPermission
 		}
-		if _, err := s.Storage.Mkdir(ctx, mount, parent, name); err == nil {
+		if _, err := s.Storage.Rename(ctx, mount, staging, name); err == nil {
 			return candidate, nil
 		} else if !os.IsExist(err) && !errors.Is(err, os.ErrExist) {
 			return "", err
@@ -166,6 +194,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		Path      string `json:"path"`
 		TotalSize int64  `json:"totalSize"`
 		ChunkSize int64  `json:"chunkSize"`
+		ResumeID  string `json:"resumeId"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "参数错误")
@@ -184,12 +213,32 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 	if m.Kind == store.MountKindSMB {
 		root = s.Cfg.UploadTmpDir
 	}
-	sess, uploaded, err := s.Uploads.Init(currentUser(r).ID, m.ID, root, cleanRel, req.TotalSize, req.ChunkSize)
+	var sess *fsops.UploadSession
+	var uploaded []int
+	var err error
+	if req.ResumeID != "" {
+		sess, uploaded, err = s.Uploads.Resume(req.ResumeID, currentUser(r).ID, m.ID, cleanRel, req.TotalSize, req.ChunkSize)
+	}
+	if sess == nil || err != nil {
+		sess, uploaded, err = s.Uploads.Init(currentUser(r).ID, m.ID, root, cleanRel, req.TotalSize, req.ChunkSize)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.Tasks.BeginUpload(sess.ID, sess.UserID, sess.RelPath, sess.TotalSize, sess.ChunkSize, uploaded)
 	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "uploadedChunks": uploaded})
+}
+
+// A client can retry a chunk or finalization without sending another init request.
+func (s *Server) resumeUploadTask(sess *fsops.UploadSession) {
+	if s.Tasks.UploadRunning(sess.ID) {
+		return
+	}
+	_, chunks, err := s.Uploads.Resume(sess.ID, sess.UserID, sess.MountID, sess.RelPath, sess.TotalSize, sess.ChunkSize)
+	if err == nil {
+		s.Tasks.BeginUpload(sess.ID, sess.UserID, sess.RelPath, sess.TotalSize, sess.ChunkSize, chunks)
+	}
 }
 
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
@@ -208,10 +257,13 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, msg)
 		return
 	}
+	s.resumeUploadTask(sess)
 	if err := s.Uploads.WriteChunk(uploadID, currentUser(r).ID, idx, r.Body); err != nil {
+		s.Tasks.FinishStream(uploadID, err)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Tasks.UploadChunk(uploadID, idx)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -247,6 +299,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "无效的同名文件处理方式")
 		return
 	}
+	s.resumeUploadTask(sess)
 	overwrite := req.Conflict == "overwrite"
 	root := m.Path
 	var publish func(string, string) error
@@ -303,6 +356,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			s.Tasks.FinishStream(req.UploadID, err)
 			status := http.StatusBadRequest
 			if publish != nil {
 				status = http.StatusInternalServerError
@@ -315,6 +369,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		} else if fi, err := os.Stat(full); err == nil {
 			s.Indexer.UpsertEntry(m.ID, cleanRel, fi)
 		}
+		s.Tasks.FinishStream(req.UploadID, nil)
 		writeJSON(w, 200, map[string]any{"ok": true, "relPath": cleanRel})
 		return
 	}
@@ -323,6 +378,9 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUploadAbort(w http.ResponseWriter, r *http.Request) {
 	ok := s.Uploads.Abort(chi.URLParam(r, "uploadId"), currentUser(r).ID)
+	if ok {
+		s.Tasks.FinishStream(chi.URLParam(r, "uploadId"), context.Canceled)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": ok})
 }
 

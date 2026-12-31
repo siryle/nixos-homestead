@@ -33,10 +33,10 @@ var allowedUpgradeModes = map[string]bool{
 }
 
 var (
-	nixpkgsURLRe    = regexp.MustCompile(`inputs\.nixpkgs\.url\s*=\s*"([^"]+)"`)
-	nixosChannelRe  = regexp.MustCompile(`^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$`)
-	commitSHARe     = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
-	stateVersionRe  = regexp.MustCompile(`system\.stateVersion\s*=\s*"([^"]+)"`)
+	nixpkgsURLRe   = regexp.MustCompile(`inputs\.nixpkgs\.url\s*=\s*"([^"]+)"`)
+	nixosChannelRe = regexp.MustCompile(`^(nixos-[0-9]{2}\.(05|11)|nixos-unstable)$`)
+	commitSHARe    = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	stateVersionRe = regexp.MustCompile(`system\.stateVersion\s*=\s*"([^"]+)"`)
 )
 
 func validateNixOSChannel(channel string) error {
@@ -243,12 +243,12 @@ func inspectGitRepo(ctx context.Context, root string) SystemGitInfo {
 }
 
 type rawNixOSGen struct {
-	Generation      int    `json:"generation"`
-	Date            string `json:"date"`
-	NixOSVersion    string `json:"nixosVersion"`
-	KernelVersion   string `json:"kernelVersion"`
-	ConfigRev       string `json:"configurationRevision"`
-	Current         bool   `json:"current"`
+	Generation    int    `json:"generation"`
+	Date          string `json:"date"`
+	NixOSVersion  string `json:"nixosVersion"`
+	KernelVersion string `json:"kernelVersion"`
+	ConfigRev     string `json:"configurationRevision"`
+	Current       bool   `json:"current"`
 }
 
 func (s *Service) listSystemGenerations(ctx context.Context) ([]SystemGeneration, int) {
@@ -556,18 +556,60 @@ func (s *Service) systemDiffGenerations(ctx context.Context, req SystemDiffReque
 	}, nil
 }
 
-func (s *Service) systemPowerStatus(ctx context.Context) SystemPowerState {
-	raw, err := os.ReadFile(s.systemPowerStatePath())
+func powerUnitActive(ctx context.Context, suffix string) (bool, error) {
+	out, err := runTool(ctx, 3*time.Second, "systemctl", "show", "--property=ActiveState", "--value", SystemPowerUnit+suffix)
 	if err != nil {
-		return SystemPowerState{Pending: false}
+		return false, fmt.Errorf("无法确认电源任务状态：%w", err)
 	}
+	switch strings.TrimSpace(string(out)) {
+	case "inactive", "failed":
+		return false, nil
+	case "active", "activating", "deactivating", "reloading":
+		return true, nil
+	default:
+		return false, errors.New("电源任务状态未知")
+	}
+}
+
+func (s *Service) stopPower(ctx context.Context) error {
+	for _, suffix := range []string{".timer", ".service"} {
+		active, err := powerUnitActive(ctx, suffix)
+		if err != nil {
+			return err
+		}
+		if active {
+			if suffix == ".service" {
+				return errors.New("电源操作已开始，无法保证取消")
+			}
+			if _, err := runTool(ctx, 3*time.Second, "systemctl", "stop", SystemPowerUnit+suffix); err != nil {
+				return fmt.Errorf("停止电源任务失败：%w", err)
+			}
+			active, err = powerUnitActive(ctx, suffix)
+			if err != nil {
+				return err
+			}
+			if active {
+				return errors.New("电源定时器仍在运行")
+			}
+		}
+	}
+	if err := os.Remove(s.systemPowerStatePath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) systemPowerStatus(ctx context.Context) SystemPowerState {
+	raw, readErr := os.ReadFile(s.systemPowerStatePath())
 	var st SystemPowerState
-	if err := json.Unmarshal(raw, &st); err != nil || !st.Pending {
-		return SystemPowerState{Pending: false}
+	valid := readErr == nil && json.Unmarshal(raw, &st) == nil && st.Pending
+	timer, te := powerUnitActive(ctx, ".timer")
+	service, se := powerUnitActive(ctx, ".service")
+	if !timer && !service && te == nil && se == nil {
+		return SystemPowerState{}
 	}
-	if !s.isUnitActive(ctx, SystemPowerUnit+".timer") && !s.isUnitActive(ctx, SystemPowerUnit+".service") {
-		_ = os.Remove(s.systemPowerStatePath())
-		return SystemPowerState{Pending: false}
+	if !valid {
+		return SystemPowerState{Pending: timer || service, Action: "unknown"}
 	}
 	rem := int(time.Until(time.Unix(st.ExecuteAtUnix, 0)).Seconds())
 	if rem < 0 {
@@ -581,10 +623,10 @@ func (s *Service) systemPower(ctx context.Context, req SystemPowerRequest) (Syst
 	action := strings.TrimSpace(req.Action)
 	switch action {
 	case "cancel":
-		_, _ = runTool(ctx, 5*time.Second, "systemctl", "stop", SystemPowerUnit+".timer", SystemPowerUnit+".service")
-		_, _ = runTool(ctx, 5*time.Second, "systemctl", "reset-failed", SystemPowerUnit+".timer", SystemPowerUnit+".service")
-		_ = os.Remove(s.systemPowerStatePath())
-		return SystemPowerState{Pending: false}, nil
+		if err := s.stopPower(ctx); err != nil {
+			return SystemPowerState{}, err
+		}
+		return SystemPowerState{}, nil
 	case "reboot":
 		if req.Confirm != "REBOOT" {
 			return SystemPowerState{}, fmt.Errorf("重启服务器需要显式确认 REBOOT")
@@ -604,10 +646,9 @@ func (s *Service) systemPower(ctx context.Context, req SystemPowerRequest) (Syst
 			return SystemPowerState{}, fmt.Errorf("系统升级/回滚/GC 任务正在执行，已禁止重启或关机")
 		}
 	}
-	// Clear any previous timer before scheduling.
-	_, _ = runTool(ctx, 5*time.Second, "systemctl", "stop", SystemPowerUnit+".timer", SystemPowerUnit+".service")
-	_, _ = runTool(ctx, 5*time.Second, "systemctl", "reset-failed", SystemPowerUnit+".timer", SystemPowerUnit+".service")
-
+	if err := s.stopPower(ctx); err != nil {
+		return SystemPowerState{}, err
+	}
 	const delaySec = 5
 	execAt := time.Now().Add(delaySec * time.Second).Unix()
 	st := SystemPowerState{
@@ -635,8 +676,12 @@ func (s *Service) systemPower(ctx context.Context, req SystemPowerRequest) (Syst
 	if err != nil {
 		return SystemPowerState{}, fmt.Errorf("计划电源操作失败: %s", strings.TrimSpace(string(out)))
 	}
-	if b, err := json.Marshal(st); err == nil {
-		_ = atomicWriteFile(s.systemPowerStatePath(), b, 0o640)
+	b, err := json.Marshal(st)
+	if err == nil {
+		err = atomicWriteFile(s.systemPowerStatePath(), b, 0o640)
+	}
+	if err != nil {
+		return SystemPowerState{}, errors.Join(fmt.Errorf("保存电源计划失败：%w", err), s.stopPower(context.WithoutCancel(ctx)))
 	}
 	log.Printf("[syshelper] scheduled power action=%s at=%d", action, execAt)
 	return st, nil

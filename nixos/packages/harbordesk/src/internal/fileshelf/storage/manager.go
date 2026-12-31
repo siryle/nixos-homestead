@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -569,6 +571,31 @@ func (m *Manager) ResolveDownload(ctx context.Context, mount *store.Mount, relPa
 
 // ServeDownload writes a DownloadTarget to w, handling 302 direct redirects, local ServeContent,
 // SMB Seekable Range streaming, and 115 server-side proxy streaming cleanly.
+// A valid Content-Range must also match the interval requested by the client.
+func matchesProxyRange(header string, start, end, size int64) bool {
+	value, ok := strings.CutPrefix(header, "bytes=")
+	if !ok {
+		return false
+	}
+	left, right, ok := strings.Cut(strings.TrimSpace(value), "-")
+	if !ok || size <= 0 {
+		return false
+	}
+	if left == "" {
+		count, err := strconv.ParseInt(right, 10, 64)
+		return err == nil && count > 0 && start == max(size-count, 0) && end == size-1
+	}
+	first, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || first != start {
+		return false
+	}
+	if right == "" {
+		return end == size-1
+	}
+	last, err := strconv.ParseInt(right, 10, 64)
+	return err == nil && end == min(last, size-1)
+}
+
 func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *DownloadTarget, download bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if target.Stream != nil {
@@ -634,16 +661,27 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 			return
 		}
 		defer resp.Body.Close()
+		expected := resp.ContentLength
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			full := resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Range") == "" &&
 				(resp.ContentLength < 0 || resp.ContentLength == target.Size)
 			partial := resp.StatusCode == http.StatusPartialContent && r.Header.Get("Range") != ""
-			if !full && !partial {
+			if full {
+				expected = target.Size
+			}
+			if partial {
+				var start, end, size int64
+				cr := resp.Header.Get("Content-Range")
+				n, err := fmt.Sscanf(cr, "bytes %d-%d/%d", &start, &end, &size)
+				expected = end - start + 1
+				partial = err == nil && n == 3 && cr == fmt.Sprintf("bytes %d-%d/%d", start, end, size) && start >= 0 && end >= start && end < size && size == target.Size && matchesProxyRange(r.Header.Get("Range"), start, end, size) && (resp.ContentLength < 0 || resp.ContentLength == expected)
+			}
+			if (!full && !partial) || expected < 0 {
 				http.Error(w, "上游返回的文件信息异常", http.StatusBadGateway)
 				return
 			}
 		}
-		if resp.ContentLength > maxProxyFileBytes {
+		if expected > maxProxyFileBytes {
 			http.Error(w, "文件超过代理传输上限", http.StatusBadGateway)
 			return
 		}
@@ -653,9 +691,20 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 			}
 		}
 		SetDownloadHeaders(w, target.Name, resp.Header.Get("Content-Type"), download)
+		if expected >= 0 && (resp.StatusCode == 200 || resp.StatusCode == 206) {
+			w.Header().Set("Content-Length", strconv.FormatInt(expected, 10))
+		}
 		w.WriteHeader(resp.StatusCode)
-		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, io.LimitReader(resp.Body, maxProxyFileBytes))
+		if r.Method != http.MethodHead && resp.StatusCode != http.StatusNotModified {
+			limit := maxProxyFileBytes
+			if expected >= 0 {
+				limit = expected
+			}
+			n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+			if err != nil || n > limit || (expected >= 0 && n != expected) {
+				log.Printf("[fileshelf] 代理传输中断 expected=%d received=%d", expected, n)
+				panic(http.ErrAbortHandler)
+			}
 		}
 	}
 }

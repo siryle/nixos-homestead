@@ -1,3 +1,4 @@
+import { SlideChart } from './SlideChart';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
@@ -120,8 +121,9 @@ async function convertMetafilesInSlides(
   if (signal?.aborted) return slides;
 
   const converted = new Map<string, string>();
-  await Promise.all(
-    refs.map(async (rawUrl) => {
+  for (let i=0; i<refs.length; i+=2) {
+    if (signal?.aborted) return slides;
+    await Promise.all(refs.slice(i,i+2).map(async (rawUrl) => {
       if (signal?.aborted) return;
       const match = METAFILE_DATA_URL_RE.exec(rawUrl.trim());
       if (!match) return;
@@ -134,8 +136,8 @@ async function convertMetafilesInSlides(
       } catch {
         // Leave unconvertible metafile skipped cleanly.
       }
-    }),
-  );
+    }));
+  }
   if (signal?.aborted || converted.size === 0) return slides;
 
   const replaceFill = (fill?: Fill) => {
@@ -553,6 +555,10 @@ function renderBaseElement(el: BaseElement, key: string) {
     case 'table':
       return renderTableNode(el, key);
     case 'chart':
+      if (/^(line|bar|pie|area|doughnut)/.test(el.chartType)) {
+        const drawing = SlideChart({chart:el});
+        if (drawing) return <div key={key} style={{display:"contents"}}>{drawing}</div>;
+      }
       return renderChartPlaceholder(el, key);
     case 'math': {
       const m = el as PptxMath;
@@ -620,7 +626,8 @@ function renderBaseElement(el: BaseElement, key: string) {
           }}
           className="grid place-items-center rounded border border-dashed border-slate-300 bg-slate-100/80 text-[11px] text-slate-500"
         >
-          {el.type === 'video' ? '内嵌视频' : '内嵌音频'}
+          {el.blob && isSafeDataImageUrl(el.blob) && <img src={el.blob} alt="" className="absolute inset-0 w-full h-full object-contain" />}
+          <span className="relative rounded bg-black/65 px-2 py-1 text-white">{el.type === 'video' ? '内嵌视频' : '内嵌音频'} · 请下载播放</span>
         </div>
       );
     default:
@@ -749,6 +756,53 @@ function LazySlideThumb({
   );
 }
 
+function parseSlides(buffer: ArrayBuffer, signal: AbortSignal): Promise<ParsedDeck> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const worker = new Worker(new URL('../lib/pptx.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    const cleanup = () => {
+      worker.terminate();
+      signal.removeEventListener('abort', abort);
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    worker.onerror = (event) => {
+      cleanup();
+      reject(new Error(event.message || '预览进程启动失败'));
+    };
+    worker.onmessage = ({
+      data,
+    }: MessageEvent<{ deck: ParsedDeck; posters: Record<string, string>; error?: string }>) => {
+      cleanup();
+      if (data.error) {
+        reject(new Error(data.error));
+        return;
+      }
+      try {
+        const addPoster = (elements?: PptxElement[]) => {
+          for (const el of elements ?? []) {
+            if (el.type === 'group') addPoster(el.elements);
+            if (el.type === 'video' || el.type === 'audio') el.blob = data.posters[el.ref] ?? '';
+          }
+        };
+        for (const slide of data.deck.slides) {
+          addPoster(slide.elements);
+          addPoster(slide.layoutElements);
+        }
+        resolve(data.deck);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    worker.postMessage(buffer, [buffer]);
+  });
+}
+
 export function PptxPreview({ url, name }: PptxPreviewProps) {
   const [deck, setDeck] = useState<ParsedDeck | null>(null);
   const [loading, setLoading] = useState(true);
@@ -777,13 +831,7 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
     void fetchOfficeArrayBuffer(url, controller.signal)
       .then(async (buf) => {
         if (controller.signal.aborted) return null;
-        const { parse } = await import('pptxtojson');
-        const parsed = await parse(buf, {
-          imageMode: 'base64',
-          videoMode: 'none',
-          audioMode: 'none',
-        });
-        return parsed;
+        return parseSlides(buf,controller.signal);
       })
       .then(async (parsed) => {
         if (controller.signal.aborted || !parsed) return;
@@ -791,7 +839,7 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
           throw new Error('未在演示文稿中找到幻灯片');
         }
         sanitizeDeckSlides(parsed.slides);
-        await convertMetafilesInSlides(parsed.slides, controller.signal);
+        await convertMetafilesInSlides(parsed.slides.slice(0,1), controller.signal);
         if (controller.signal.aborted) return;
         setDeck({
           slides: parsed.slides,
@@ -815,6 +863,30 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
       });
     return () => controller.abort();
   }, [url]);
+
+  useEffect(() => {
+    if (!deck) return;
+    const ac = new AbortController();
+    const pending = [slideIdx, slideIdx + 1, slideIdx - 1].filter(
+      (i) => deck.slides[i] && collectMetafileRefs([deck.slides[i]]).length,
+    );
+    if (!pending.length) return;
+    void (async () => {
+      for (const i of pending) {
+        const slide = structuredClone(deck.slides[i]);
+        await convertMetafilesInSlides([slide], ac.signal);
+        if (ac.signal.aborted) return;
+        setDeck((old) =>
+          old && old.slides[i] === deck.slides[i]
+            ? { ...old, slides: old.slides.map((s, idx) => (idx === i ? slide : s)) }
+            : old,
+        );
+      }
+    })().catch(() => {
+      /* Keep already rendered content if an optional metafile fails. */
+    });
+    return () => ac.abort();
+  }, [slideIdx, deck?.size]);
 
   useEffect(() => {
     if (deck && !loading) {

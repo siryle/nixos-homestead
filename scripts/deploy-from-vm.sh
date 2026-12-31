@@ -452,6 +452,8 @@ if [ "$BUILD_ISO" -eq 1 ]; then
     mv -f "${dir}/${ISO_NAME}.tmp" "${dir}/${ISO_NAME}"
     printf '%s  %s\n' "$ACTUAL_SHA" "$ISO_NAME" > "${dir}/${ISO_NAME}.sha256.tmp"
     mv -f "${dir}/${ISO_NAME}.sha256.tmp" "${dir}/${ISO_NAME}.sha256"
+    printf 'commit=%s\nversion=%s\nsha256=%s\n' "$COMMIT" "$(cat "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")" "$ACTUAL_SHA" > "${dir}/${ISO_NAME}.release.tmp"
+    mv -f "${dir}/${ISO_NAME}.release.tmp" "${dir}/${ISO_NAME}.release"
     echo "    Exported ISO to ${dir}/${ISO_NAME} (+ .sha256)"
   done
 fi
@@ -461,16 +463,6 @@ if [ "$SKIP_PROD" -eq 0 ]; then
   if ! ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" true >/dev/null 2>&1; then
     echo "ERROR: Cannot reach production host ${PROD_TARGET} via SSH." >&2
     exit 1
-  fi
-
-  PREV_SYSTEM=""
-  if [ "$AUTO_ROLLBACK" -eq 1 ]; then
-    PREV_SYSTEM="$(ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "readlink -f /run/current-system" | tr -d '\r')"
-    if [[ ! "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
-      echo "ERROR: Unexpected current system path for rollback: ${PREV_SYSTEM}" >&2
-      exit 1
-    fi
-    echo "    Captured rollback baseline: ${PREV_SYSTEM}"
   fi
 
   ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "nix-store -qR /run/current-system" | tr -d '\r' > "$LOCAL_PROD_CLOSURE"
@@ -543,104 +535,10 @@ TOPLEVEL=$(sq "$TOPLEVEL_PATH")
 MISSING_COUNT=$(sq "$MISSING_COUNT")
 SKIP_LEGACY_DB_CHECK=$(sq "$SKIP_LEGACY_DB_CHECK")
 AUTO_ROLLBACK=$(sq "$AUTO_ROLLBACK")
-PREV_SYSTEM=$(sq "$PREV_SYSTEM")
-SWITCH_ATTEMPTED=0
-GIT_MERGED=0
-
-if [[ ! "\$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
-  echo "ERROR: Invalid TOPLEVEL path: \$TOPLEVEL" >&2
-  exit 1
-fi
-
-mkdir -p /run/lock
-exec 9>/run/lock/homestead-deploy.lock
-if ! flock -n 9; then
-  echo "ERROR: Another deployment is currently running on this host." >&2
-  exit 1
-fi
-
-rollback_prod() {
-  local rc="\${1:-1}"
-  trap - INT TERM
-  if [ "\$AUTO_ROLLBACK" != "1" ]; then
-    exit "\$rc"
-  fi
-  echo "WARNING: Switch failed (exit \$rc); executing auto-rollback while holding deploy lock..." >&2
-  if [ "\$SWITCH_ATTEMPTED" -eq 1 ] && [[ "\$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
-    echo "Rolling back system profile to \$PREV_SYSTEM..." >&2
-    nix-env -p /nix/var/nix/profiles/system --set "\$PREV_SYSTEM" || true
-    "\$PREV_SYSTEM/bin/switch-to-configuration" switch || true
-  fi
-  if [ -r "\$PROD_TMP/prev_git_head" ] && [ -d "\$PROD_REPO/.git" ]; then
-    local prev_head cur_head
-    prev_head=\$(tr -d '[:space:]' < "\$PROD_TMP/prev_git_head" || true)
-    if [[ "\$prev_head" =~ ^[0-9a-fA-F]{40}\$ ]]; then
-      cur_head=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
-      if [ -n "\$cur_head" ] && [ "\$cur_head" != "\$prev_head" ]; then
-        echo "Resetting \$PROD_REPO HEAD back to \$prev_head (reset --keep)..." >&2
-        git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" reset --keep "\$prev_head" || true
-      fi
-    fi
-  fi
-  exit "\$rc"
-}
-
-on_interrupt() {
-  local sig="\${1:-TERM}"
-  local rc=143
-  if [ "\$sig" = "INT" ]; then rc=130; fi
-  trap - INT TERM
-  if [ "\$AUTO_ROLLBACK" = "1" ] && { [ "\$SWITCH_ATTEMPTED" -eq 1 ] || [ "\$GIT_MERGED" -eq 1 ]; }; then
-    rollback_prod "\$rc"
-  fi
-  exit "\$rc"
-}
-trap 'on_interrupt INT' INT
-trap 'on_interrupt TERM' TERM
-
-if [ "\$MISSING_COUNT" -gt 0 ]; then
-  echo "Importing \$MISSING_COUNT Nix store path(s)..."
-  gzip -dc "\$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
-fi
-
-if [ "\$SKIP_LEGACY_DB_CHECK" != "1" ]; then
-  CFG_DATA_DIR=""
-  if [ -r "\$TOPLEVEL/etc/systemd/system/harbordesk.service" ]; then
-    CFG_DATA_DIR=\$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "\$TOPLEVEL/etc/systemd/system/harbordesk.service" | head -n1 || true)
-  fi
-  LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
-  NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
-  if [ -z "\$CFG_DATA_DIR" ] || [ "\$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
-    if [ -e "\$LEGACY_DB" ] && [ ! -e "\$NEW_DB" ]; then
-      echo "ERROR: Found legacy HarborDesk DB at \$LEGACY_DB while \$NEW_DB does not exist." >&2
-      echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
-      echo "ERROR: One-time migration command:" >&2
-      echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
-      exit 2
-    fi
-  fi
-fi
-
-if [ -d "\$PROD_REPO/.git" ]; then
-  DIRTY=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" status --porcelain -uno)
-  if [ -n "\$DIRTY" ]; then
-    echo "ERROR: Production repo \$PROD_REPO has uncommitted tracked changes:" >&2
-    echo "\$DIRTY" >&2
-    exit 1
-  fi
-  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD > "\$PROD_TMP/prev_git_head" || true
-  echo "Fast-forwarding \$PROD_REPO from bundle..."
-  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" fetch "\$PROD_TMP/repo.bundle" HEAD
-  git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" merge --ff-only FETCH_HEAD
-  GIT_MERGED=1
-fi
-
-echo "Activating \$TOPLEVEL..."
-SWITCH_ATTEMPTED=1
-nix-env -p /nix/var/nix/profiles/system --set "\$TOPLEVEL" || rollback_prod \$?
-"\$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod \$?
-trap - INT TERM
+REVISION=$(sq "$COMMIT")
+HD_VERSION=$(sq "$(cat "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")")
 EOF
+  cat "$REPO_ROOT/scripts/apply-release.sh" >> "$LOCAL_APPLY_SH"
   scp "${PROD_SSH_OPTS[@]}" "$LOCAL_APPLY_SH" "${PROD_TARGET}:${PROD_TMP}/apply.sh"
 
   if [ -n "$SUDO_PASSWORD_FILE" ]; then
@@ -649,66 +547,7 @@ EOF
     ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/apply.sh")"
   fi
 
-  log_step "7. Running HarborDesk healthchecks on production"
-  CHECK_BIN="${TOPLEVEL_PATH}/sw/bin/harbordesk-check-release"
-  HD_UNIT="${TOPLEVEL_PATH}/etc/systemd/system/harbordesk.service"
-  CHECK_RC=0
-  ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "if [ -x $(sq "$CHECK_BIN") ]; then out=\$(mktemp); trap 'rm -f \"\$out\"' EXIT; if $(sq "$CHECK_BIN") >\"\$out\" 2>&1; then cat \"\$out\"; else rc=\$?; cat \"\$out\" >&2; if grep -qiE 'permission denied|operation not permitted' \"\$out\"; then exit 77; fi; exit \"\$rc\"; fi; elif [ -e $(sq "$HD_UNIT") ]; then echo $(sq "ERROR: harbordesk-check-release not found or not executable at ${CHECK_BIN} while harbordesk.service is present; failing healthcheck!") >&2; exit 1; else echo $(sq "INFO: harbordesk.service not present in ${TOPLEVEL_PATH}; skipping HarborDesk healthcheck."); fi" || CHECK_RC=$?
-  if [ "$CHECK_RC" -eq 77 ]; then
-    echo "    Non-sudo healthcheck hit permission denied (ProdUser '${PROD_USER}' may differ from admin.name); retrying harbordesk-check-release via sudo..."
-    CHECK_RC=0
-    if [ -n "$SUDO_PASSWORD_FILE" ]; then
-      head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' $(sq "$CHECK_BIN")" || CHECK_RC=$?
-    else
-      ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo $(sq "$CHECK_BIN")" || CHECK_RC=$?
-    fi
-  fi
-  if [ "$CHECK_RC" -ne 0 ]; then
-    if [ "$AUTO_ROLLBACK" -eq 1 ] && [[ "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
-      echo "WARNING: Healthchecks failed; rolling back production to ${PREV_SYSTEM} (and restoring Git HEAD if changed)..." >&2
-      LOCAL_ROLLBACK_SH="${LOCAL_TMP}/rollback.sh"
-      cat > "$LOCAL_ROLLBACK_SH" <<EOF
-set -euo pipefail
-PROD_TMP=$(sq "$PROD_TMP")
-PROD_REPO=$(sq "$PROD_REPO")
-PREV_SYSTEM=$(sq "$PREV_SYSTEM")
 
-if [[ ! "\$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+\$ ]]; then
-  echo "ERROR: Invalid PREV_SYSTEM path: \$PREV_SYSTEM" >&2
-  exit 1
-fi
-
-mkdir -p /run/lock
-exec 9>/run/lock/homestead-deploy.lock
-if ! flock -w 30 9; then
-  echo "ERROR: Could not acquire deploy lock for rollback." >&2
-  exit 1
-fi
-
-echo "Rolling back system profile to \$PREV_SYSTEM..."
-nix-env -p /nix/var/nix/profiles/system --set "\$PREV_SYSTEM"
-"\$PREV_SYSTEM/bin/switch-to-configuration" switch
-
-if [ -r "\$PROD_TMP/prev_git_head" ] && [ -d "\$PROD_REPO/.git" ]; then
-  PREV_HEAD=\$(tr -d '[:space:]' < "\$PROD_TMP/prev_git_head" || true)
-  if [[ "\$PREV_HEAD" =~ ^[0-9a-fA-F]{40}\$ ]]; then
-    CUR_HEAD=\$(git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
-    if [ -n "\$CUR_HEAD" ] && [ "\$CUR_HEAD" != "\$PREV_HEAD" ]; then
-      echo "Resetting \$PROD_REPO HEAD back to \$PREV_HEAD (reset --keep)..."
-      git -c "safe.directory=\$PROD_REPO" -C "\$PROD_REPO" reset --keep "\$PREV_HEAD"
-    fi
-  fi
-fi
-EOF
-      scp "${PROD_SSH_OPTS[@]}" "$LOCAL_ROLLBACK_SH" "${PROD_TARGET}:${PROD_TMP}/rollback.sh"
-      if [ -n "$SUDO_PASSWORD_FILE" ]; then
-        head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash $(sq "${PROD_TMP}/rollback.sh")"
-      else
-        ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/rollback.sh")"
-      fi
-    fi
-    exit 1
-  fi
 fi
 
 printf '\nDeployment completed successfully (%s, builder=%s).\n' "$SHORT_COMMIT" "$BUILDER_MODE"

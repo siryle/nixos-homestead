@@ -14,7 +14,9 @@ struct LoginView: View {
     @State private var showPassword: Bool = false
 
     private var hasSavedPassword: Bool {
-        KeychainStore.get(account: KeychainStore.passwordKey(for: appState.activeProfile.id)) != nil
+        guard appState.biometricEnabled, let url = HDFormat.normalizeServerURL(serverURL),
+              appState.activeProfile.identity == ServerProfile.identity(url, username) else { return false }
+        return KeychainStore.contains(account: KeychainStore.passwordKey(for: appState.activeProfile.id))
     }
 
     var body: some View {
@@ -199,6 +201,9 @@ struct LoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .disabled(isLoading)
+        .onChange(of: serverURL) { _, _ in resetCredentials() }
+        .onChange(of: username) { _, _ in resetCredentials() }
         .onAppear {
             syncFieldsFromProfile()
         }
@@ -231,11 +236,14 @@ struct LoginView: View {
     private func syncFieldsFromProfile() {
         serverURL = appState.activeProfile.baseURL
         username = appState.activeProfile.username
-        if let savedPwd = KeychainStore.get(account: KeychainStore.passwordKey(for: appState.activeProfile.id)) {
-            password = savedPwd
-        } else {
-            password = ""
-        }
+        resetCredentials()
+    }
+
+    private func resetCredentials() {
+        password = ""
+        totpCode = ""
+        showTotpField = false
+        showPassword = false
         errorMessage = nil
     }
 
@@ -260,10 +268,15 @@ struct LoginView: View {
     }
 
     private func biometricLogin() async {
-        guard await BiometricAuth.authenticate() else { return }
+        guard hasSavedPassword, !isLoading else { return }
+        let profile = appState.activeProfile
+        isLoading = true
+        defer { isLoading = false }
+        guard await BiometricAuth.authenticate(), hasSavedPassword, appState.activeProfile == profile else { return }
         if let savedPwd = KeychainStore.get(account: KeychainStore.passwordKey(for: appState.activeProfile.id)) {
             password = savedPwd
             await submitLogin()
+            if !showTotpField { password = "" }
         }
     }
 }

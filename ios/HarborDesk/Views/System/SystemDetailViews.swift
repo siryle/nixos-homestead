@@ -529,7 +529,14 @@ struct PowerControlSheet: View {
                 if powerState?.pending == true {
                     Section {
                         HStack {
-                            Text("服务器即将\(powerState?.action == "poweroff" ? "关机" : "重启")（剩余 \(powerState?.remainingSec ?? 0)s）")
+                            TimelineView(.periodic(from: .now, by: 1)) { tick in
+                                let seconds = max(0, Int(ceil((powerState?.executeAtUnix ?? 0) - tick.date.timeIntervalSince1970)))
+                                if powerState?.action == "poweroff" || powerState?.action == "reboot" {
+                                    Text("服务器即将\(powerState?.action == "poweroff" ? "关机" : "重启")（剩余 \(seconds)s）")
+                                } else {
+                                    Text("检测到电源计划，操作类型和执行时间未知")
+                                }
+                            }
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(HDTheme.warning)
                             Spacer()
@@ -606,9 +613,8 @@ struct PowerControlSheet: View {
                 Text("确认后将在 5 秒倒计时结束时执行，期间可随时取消。")
             }
             .task {
-                if let ov = try? await appState.api.fetchSystemOverview() {
-                    powerState = ov.power
-                }
+                let overview = try? await appState.api.fetchSystemOverview()
+                if !isBusy && powerState == nil { powerState = overview?.power }
             }
         }
     }

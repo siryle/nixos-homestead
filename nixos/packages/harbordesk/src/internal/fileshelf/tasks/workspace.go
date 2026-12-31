@@ -28,6 +28,7 @@ func (m *Manager) UsePersistence(store Persistence) error {
 	}
 	m.mu.Lock()
 	for _, task := range saved {
+		task.CanPause, task.Paused, task.CanRetry = false, false, false
 		if task.Status == StatusRunning || task.Status == StatusQueued {
 			task.Status = StatusError
 			task.Error = "工作台已重启，请检查操作结果"

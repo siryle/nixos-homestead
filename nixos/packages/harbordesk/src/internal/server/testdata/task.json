@@ -1,0 +1,16 @@
+{
+  "id":"task:sample",
+  "source":"files",
+  "type":"copy",
+  "title":"复制照片",
+  "status":"running",
+  "createdAt":"2026-12-31T01:00:00Z",
+  "progress":25,
+  "doneBytes":1048576,
+  "totalBytes":4194304,
+  "speedBps":524288,
+  "canPause":true,
+  "itemCount":4,
+  "doneItems":1,
+  "canCancel":true
+}

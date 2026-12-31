@@ -94,7 +94,9 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
         {overview?.job?.status === 'running' && <p role="status" className="m-0 text-[var(--warning)]">系统任务执行期间已锁定关机与重启</p>}
         {overview && !overview.helperConnected && <p className="m-0 text-[var(--warning)]">主机辅助服务未连接，暂时无法重启或关闭服务器。</p>}
         {overview?.power?.pending && <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--warning-soft)] p-3">
-          <span>服务器将在 {overview.power.remainingSec ?? 0} 秒后{overview.power.action === 'poweroff' ? '关机' : '重启'}</span>
+          <span>{overview.power.action === 'poweroff' || overview.power.action === 'reboot'
+            ? `服务器将在 ${overview.power.remainingSec ?? 0} 秒后${overview.power.action === 'poweroff' ? '关机' : '重启'}`
+            : '检测到电源计划，操作类型和执行时间未知'}</span>
           <button type="button" disabled={busy} className={buttonClass} onClick={() => void submit('cancel')}>取消操作</button>
         </div>}
         <div className="divide-y divide-[var(--border)]">

@@ -6,6 +6,14 @@ on:
   pull_request:
 
 jobs:
+  ios-tests:
+    if: ${{ vars.HARBORDESK_IOS_CI == 'true' }}
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test HarborDesk on iOS Simulator
+        run: bash scripts/test-ios.sh
+
   shell-and-python:
     name: Installer & Firewall Tests
     runs-on: ubuntu-latest
@@ -17,6 +25,8 @@ jobs:
         run: |
           bash -n nixos/installer/homelab-install.sh
           bash -n scripts/deploy-from-vm.sh
+          bash -n scripts/apply-release.sh
+          bash scripts/test-apply-release.sh
           bash -n nixos/tests/installer-target.sh
           bash -n nixos/tests/media-vm.sh
           bash -n nixos/tests/audit-backup-vm.sh
@@ -28,7 +38,7 @@ jobs:
             echo "ERROR: shellcheck is required on the runner but was not found." >&2
             exit 1
           fi
-          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh nixos/tests/audit-backup-vm.sh .githooks/pre-commit
+          shellcheck -S warning nixos/installer/homelab-install.sh scripts/deploy-from-vm.sh scripts/apply-release.sh scripts/test-apply-release.sh scripts/test-harbordesk-vm.sh scripts/test-ios.sh nixos/tests/installer-target.sh nixos/tests/media-vm.sh nixos/tests/audit-backup-vm.sh .githooks/pre-commit
 
       - name: Syntax-check PowerShell deploy script (if pwsh available)
         run: |

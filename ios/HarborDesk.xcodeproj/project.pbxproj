@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AE12DB41380F4DFE02330001 /* task.json in Resources */ = {isa = PBXBuildFile; fileRef = AE12DB41380F4DFE02330002 /* task.json */; };
 		01195263B3C9E141D856A1A7 /* HarborDeskAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DEE762F3DCEF604BFB20A89 /* HarborDeskAPI.swift */; };
 		1AE1909D311DE10D21F8DDDB /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C04711127680398EA28C2D91 /* AppState.swift */; };
 		1BDFB0AAE1FFDB9C2AA213A5 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53AE7BBC43322E27BC6BBEA1 /* Models.swift */; };
@@ -39,6 +40,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AE12DB41380F4DFE02330002 /* task.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../nixos/packages/harbordesk/src/internal/server/testdata/task.json"; sourceTree = SOURCE_ROOT; };
 		08574AAA60C26DD7481D8DFE /* SystemDetailViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemDetailViews.swift; sourceTree = "<group>"; };
 		29D9FA512128A6F41A16A7B5 /* MonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorView.swift; sourceTree = "<group>"; };
 		36063A0500744C8A49B8B2C6 /* ServerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerProfile.swift; sourceTree = "<group>"; };
@@ -162,6 +164,7 @@
 			isa = PBXGroup;
 			children = (
 				883DC1411D4C82FBC5DF9D68 /* HarborDeskTests.swift */,
+				AE12DB41380F4DFE02330002 /* task.json */,
 			);
 			path = HarborDeskTests;
 			sourceTree = "<group>";
@@ -214,6 +217,7 @@
 			buildConfigurationList = FA96E75A94A1C6F6AB32708E /* Build configuration list for PBXNativeTarget "HarborDeskTests" */;
 			buildPhases = (
 				D4B768BDCF618401AEB23C76 /* Sources */,
+				AE12DB41380F4DFE02330003 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -266,6 +270,12 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		AE12DB41380F4DFE02330003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (AE12DB41380F4DFE02330001 /* task.json in Resources */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		08B811A0AB3F2F6CE1B10932 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -353,7 +363,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5.2;
+				MARKETING_VERSION = 1.5.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk;
 				PRODUCT_NAME = HarborDesk;
 				SDKROOT = iphoneos;
@@ -376,7 +386,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5.2;
+				MARKETING_VERSION = 1.5.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk;
 				PRODUCT_NAME = HarborDesk;
 				SDKROOT = iphoneos;

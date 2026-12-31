@@ -211,6 +211,32 @@ func (m *UploadManager) Init(userID, mountID int64, mountRoot, relPath string, t
 	return sess, []int{}, nil
 }
 
+// Resume accepts only the original, private upload session. Never merge sessions by filename.
+func (m *UploadManager) Resume(id string, userID, mountID int64, rel string, size, chunk int64) (*UploadSession, []int, error) {
+	release := m.acquire(id)
+	defer release()
+	sess, err := m.loadMeta(id)
+	if err != nil || sess.UserID != userID || sess.MountID != mountID || sess.RelPath != rel || sess.TotalSize != size || sess.ChunkSize != chunk {
+		return nil, nil, errors.New("上传会话已失效")
+	}
+	entries, err := os.ReadDir(filepath.Join(m.tmpDir, id))
+	if err != nil {
+		return nil, nil, err
+	}
+	uploaded := []int{}
+	for _, e := range entries {
+		var i int
+		if _, err := fmt.Sscanf(e.Name(), "chunk_%d", &i); err != nil || i < 0 || i >= sess.TotalChunks || e.Name() != fmt.Sprintf("chunk_%06d", i) {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.Mode().IsRegular() && info.Size() == min(chunk, size-int64(i)*chunk) {
+			uploaded = append(uploaded, i)
+		}
+	}
+	return sess, uploaded, nil
+}
+
 func (m *UploadManager) loadMeta(uploadID string) (*UploadSession, error) {
 	id, err := uuid.Parse(uploadID)
 	if err != nil || id.String() != uploadID {

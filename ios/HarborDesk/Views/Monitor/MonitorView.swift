@@ -423,12 +423,16 @@ struct MonitorView: View {
     private func reloadAll() async {
         isLoading = true
         defer { isLoading = false }
-        async let histTask = try? appState.api.fetchMetricsHistory(hours: range.rawValue)
-        async let hwTask = try? appState.api.fetchHardware()
-        async let infraTask = try? appState.api.fetchInfraStatus()
+        let api = appState.api
+        let hours = range.rawValue
+        async let histTask = try? api.fetchMetricsHistory(hours: hours)
+        async let hwTask = try? api.fetchHardware()
+        async let infraTask = try? api.fetchInfraStatus()
 
-        if let h = await histTask { points = h.points ?? [] }
-        if let hw = await hwTask { appState.hardware = hw }
-        if let inf = await infraTask { appState.infra = inf }
+        let (history, hardware, infra) = await (histTask, hwTask, infraTask)
+        guard appState.api === api, range.rawValue == hours, !Task.isCancelled else { return }
+        if let history { points = history.points ?? [] }
+        if let hardware { appState.hardware = hardware }
+        if let infra { appState.infra = infra }
     }
 }

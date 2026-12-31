@@ -36,6 +36,14 @@ type Task struct {
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 
+	Paused     bool `json:"paused,omitempty"`
+	CanRetry   bool `json:"canRetry,omitempty"`
+	CanPause   bool `json:"canPause,omitempty"`
+	ItemCount  int  `json:"itemCount,omitempty"`
+	DoneItems  int  `json:"doneItems,omitempty"`
+	gate       chan struct{}
+	retry      func(context.Context, func(int64, int64)) error
+	stream     *uploadProgress
 	mountPaths []string
 	cancel     context.CancelFunc
 	onDrop     func()
@@ -51,6 +59,8 @@ type job struct {
 
 type Manager struct {
 	running     int
+	concurrency int
+	rate        int64
 	queue       []job
 	mu          sync.RWMutex
 	tasks       map[string]*Task
@@ -66,9 +76,10 @@ type Manager struct {
 
 func NewManager() *Manager {
 	return &Manager{
-		tasks:   make(map[string]*Task),
-		subs:    make(map[chan []Task]struct{}),
-		lastHit: make(map[string]time.Time),
+		concurrency: maxRunning,
+		tasks:       make(map[string]*Task),
+		subs:        make(map[chan []Task]struct{}),
+		lastHit:     make(map[string]time.Time),
 	}
 }
 
@@ -128,13 +139,44 @@ func (m *Manager) StartOnMountsWithDrop(userID int64, typ, title, detail string,
 		t.onDrop = nil
 		return t
 	}
+	if (typ == "copy" || typ == "move" || typ == "extract") && onDrop == nil {
+		t.retry = fn
+		t.CanPause = true
+	}
 	m.tasks[t.ID] = t
 	m.order = append([]string{t.ID}, m.order...)
 	m.queue = append(m.queue, job{t.ID, func() {
 		defer m.wg.Done()
 		defer cancel()
 		started := time.Now()
+		ctx = context.WithValue(ctx, progressKey{}, &itemProgress{m, t.ID})
+		var last int64
+		mark := started
 		err := fn(ctx, func(done, total int64) {
+			if t.CanPause {
+				m.mu.RLock()
+				gate, rate := t.gate, m.rate
+				m.mu.RUnlock()
+				if gate != nil {
+					select {
+					case <-gate:
+						mark = time.Now()
+					case <-ctx.Done():
+						return
+					}
+				}
+				if rate > 0 && done > last && done < total {
+					delay := time.Duration(float64(done-last)/float64(rate)*float64(time.Second)) - time.Since(mark)
+					if delay > 0 {
+						select {
+						case <-time.After(delay):
+						case <-ctx.Done():
+							return
+						}
+					}
+				}
+				mark, last = time.Now(), done
+			}
 			m.mu.Lock()
 			if cur, ok := m.tasks[t.ID]; ok {
 				now := time.Now()
@@ -177,6 +219,12 @@ func (m *Manager) StartOnMountsWithDrop(userID int64, typ, title, detail string,
 				cur.Progress = 100
 			}
 		}
+		t.Paused = false
+		t.CanPause = false
+		t.CanRetry = t.retry != nil && err != nil
+		if !t.CanRetry {
+			t.retry = nil
+		}
 		delete(m.lastHit, t.ID)
 		m.running--
 		m.scheduleLocked()
@@ -194,7 +242,7 @@ func (m *Manager) StartOnMountsWithDrop(userID int64, typ, title, detail string,
 }
 
 func (m *Manager) scheduleLocked() {
-	for m.running < maxRunning && len(m.queue) > 0 {
+	for m.running < m.concurrency && len(m.queue) > 0 {
 		j := m.queue[0]
 		m.queue[0] = job{}
 		m.queue = m.queue[1:]
@@ -242,6 +290,8 @@ func (m *Manager) Cancel(id string, userID int64, isAdmin bool) bool {
 			onDrop = t.onDrop
 			t.onDrop = nil
 			t.Status = StatusCanceled
+			t.CanRetry = t.retry != nil
+			t.CanPause = false
 			t.UpdatedAt = time.Now()
 			t.Error = "已取消"
 			m.trimLocked()
@@ -369,6 +419,9 @@ func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
 	for _, task := range m.tasks {
+		if task.stream != nil {
+			task.stream.timer.Stop()
+		}
 		if task.cancel != nil {
 			task.cancel()
 		}

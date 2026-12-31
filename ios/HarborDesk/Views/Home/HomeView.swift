@@ -593,6 +593,15 @@ private struct TasksSheet: View {
                                 Spacer()
                                 statusPill(for: task)
                             }
+                            if task.canRetry == true {
+                                Button("重试未完成项") {
+                                    Task {
+                                        do { try await appState.api.controlTask(id: task.id, action: "retry") }
+                                        catch { appState.showToast(error.localizedDescription, isError: true) }
+                                    }
+                                }
+                            }
+                            if let count = task.itemCount { Text("\(task.doneItems ?? 0) / \(count) 项").font(.caption2) }
                             if task.isActive {
                                 HDProgressBar(
                                     progress: (task.progress ?? 0) / 100.0,
@@ -606,16 +615,26 @@ private struct TasksSheet: View {
                                             .foregroundStyle(HDTheme.fgSecondary)
                                     }
                                     Spacer()
-                                    if let bps = task.speedBps, bps > 0 {
+                                    if task.paused != true, let bps = task.speedBps, bps > 0 {
                                         Text(HDFormat.speed(bps))
                                             .font(.caption2.monospaced())
                                             .foregroundStyle(HDTheme.accent)
                                     }
+                                    if task.canPause == true {
+                                        Button(task.paused == true ? "继续" : "暂停") {
+                                            Task {
+                                                do { try await appState.api.controlTask(id: task.id, action: task.paused == true ? "resume" : "pause") }
+                                                catch { appState.showToast(error.localizedDescription, isError: true) }
+                                            }
+                                        }
+                                    }
                                     if task.canCancel == true {
                                         Button("取消", role: .destructive) {
                                             Task {
-                                                try? await appState.api.cancelTask(id: task.id)
-                                                appState.showToast("已请求取消任务")
+                                                do {
+                                                    try await appState.api.cancelTask(id: task.id)
+                                                    appState.showToast("已请求取消任务")
+                                                } catch { appState.showToast(error.localizedDescription, isError: true) }
                                             }
                                         }
                                         .font(.caption.weight(.semibold))
@@ -629,6 +648,7 @@ private struct TasksSheet: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    .buttonStyle(.borderless)
                     .listStyle(.insetGrouped)
                 }
             }
@@ -643,6 +663,7 @@ private struct TasksSheet: View {
     }
 
     private func statusPill(for task: WorkspaceTask) -> some View {
+        if task.paused == true { return HDStatusPill(text: "已暂停", tone: .neutral) }
         switch task.status {
         case "running", "queued":
             let pct = Int((task.progress ?? 0).rounded())

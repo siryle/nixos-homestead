@@ -22,6 +22,7 @@ import (
 func liveTestServer(t *testing.T) (*Server, *httptest.Server, []*http.Cookie) {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HARBORDESK_SYSHELPER_SOCKET", filepath.Join(dir, "test-helper.sock"))
 	app, err := New(Config{DataDir: dir, StacksDir: filepath.Join(dir, "stacks"), Port: "8090"}, fstest.MapFS{"index.html": {Data: []byte("HarborDesk")}})
 	if err != nil {
 		t.Fatal(err)

@@ -456,3 +456,136 @@ test('fileMeta labels, QuickLookModal, and PublicShareView wiring cover docx, xl
   assert.match(openItemMatch[0], /setQuickLookId\(f\.id\)/);
   assert.doesNotMatch(openItemMatch[0], /onToast\(`QuickLook 预览：/);
 });
+
+test('shared task contract reports remaining time and suppresses speed when paused', async () => {
+  const task = JSON.parse(
+    readFileSync(resolve(webRoot, '../internal/server/testdata/task.json'), 'utf8'),
+  );
+  const { formatTaskSpeed, formatTaskBytes, isTransferTask } =
+    await loadTsModule('src/lib/taskUtils.ts');
+  assert.match(formatTaskSpeed(task), /约剩 6 秒/);
+  assert.equal(formatTaskSpeed({ ...task, paused: true }), '已暂停');
+  const zip = { ...task, type: 'download', totalBytes: 0 };
+  assert.ok(isTransferTask(zip));
+  assert.ok(formatTaskBytes(zip));
+  assert.doesNotMatch(formatTaskSpeed(zip), /约剩/);
+});
+
+test('PowerPoint charts render signed geometry, series and pie proportions', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SlideChart } = await loadTsModule('src/components/SlideChart.tsx');
+  const chart = {
+    left: 12,
+    top: 36,
+    width: 480,
+    height: 300,
+    colors: ['336699'],
+    data: [
+      {
+        key: '月度',
+        values: [
+          { x: '一月', y: -2 },
+          { x: '二月', y: 6 },
+        ],
+      },
+    ],
+  };
+  const render = (chartType) =>
+    new JSDOM(renderToStaticMarkup(SlideChart({ chart: { ...chart, chartType } }))).window.document;
+  const bar = render('barChart');
+  const bars = bar.querySelectorAll('svg > g > rect[fill="#336699"]');
+  assert.equal(bars.length, 2);
+  assert.equal(Number(bars[0].getAttribute('height')) * 3, Number(bars[1].getAttribute('height')));
+  assert.equal(
+    Number(bars[0].getAttribute('y')),
+    Number(bars[1].getAttribute('y')) + Number(bars[1].getAttribute('height')),
+  );
+  assert.match(bar.body.textContent, /二月/);
+  assert.equal(render('lineChart').querySelectorAll('circle').length, 2);
+  assert.equal(
+    render('pieChart').querySelector('circle').getAttribute('stroke-dasharray'),
+    '25 75',
+  );
+});
+
+test('Office expansion limits and real PPTX text position survive parsing', async () => {
+  const { inspectOfficePackage } = await loadTsModule('src/lib/officePackage.ts');
+  const { parse } = await import('pptxtojson/dist/index.js');
+  const zip = new JSZip();
+  const ns =
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const rels = (...items) =>
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    items
+      .map(
+        ([kind, target], i) =>
+          '<Relationship Id="rId' +
+          (i + 1) +
+          '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/' +
+          kind +
+          '" Target="' +
+          target +
+          '"/>',
+      )
+      .join('') +
+    '</Relationships>';
+  zip.file('_rels/.rels', rels(['officeDocument', 'ppt/presentation.xml']));
+  zip.file(
+    '[Content_Types].xml',
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>',
+  );
+  zip.file(
+    'ppt/presentation.xml',
+    '<p:presentation ' +
+      ns +
+      '><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>',
+  );
+  zip.file(
+    'ppt/_rels/presentation.xml.rels',
+    rels(['slide', 'slides/slide1.xml'], ['theme', 'theme/theme1.xml']),
+  );
+  zip.file(
+    'ppt/theme/theme1.xml',
+    '<a:theme ' +
+      ns +
+      '><a:themeElements><a:clrScheme name="Test"><a:accent1><a:srgbClr val="336699"/></a:accent1></a:clrScheme></a:themeElements></a:theme>',
+  );
+  zip.file(
+    'ppt/slides/slide1.xml',
+    '<p:sld ' +
+      ns +
+      '><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="457200"/><a:ext cx="3657600" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="2400"/><a:t>中文标题</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+  );
+  zip.file(
+    'ppt/slides/_rels/slide1.xml.rels',
+    rels(['slideLayout', '../slideLayouts/slideLayout1.xml']),
+  );
+  zip.file(
+    'ppt/slideLayouts/slideLayout1.xml',
+    '<p:sldLayout ' + ns + '><p:cSld><p:spTree/></p:cSld></p:sldLayout>',
+  );
+  zip.file(
+    'ppt/slideLayouts/_rels/slideLayout1.xml.rels',
+    rels(['slideMaster', '../slideMasters/slideMaster1.xml']),
+  );
+  zip.file(
+    'ppt/slideMasters/slideMaster1.xml',
+    '<p:sldMaster ' + ns + '><p:cSld><p:spTree/></p:cSld></p:sldMaster>',
+  );
+  zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', rels(['theme', '../theme/theme1.xml']));
+  const buf = await zip.generateAsync({ type: 'arraybuffer' });
+  await inspectOfficePackage(buf);
+  const deck = await parse(buf);
+  assert.equal(deck.slides.length, 1);
+  const title = deck.slides[0].elements[0];
+  assert.deepEqual(
+    [title.left, title.top, title.width, title.height].map(Math.round),
+    [72, 36, 288, 72],
+  );
+  assert.match(title.content, /中文标题/);
+  zip.file('word/document.xml', 'a'.repeat(16 * 1024 * 1024 + 1));
+  await assert.rejects(
+    inspectOfficePackage(await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' })),
+    /解压体积/,
+  );
+});

@@ -2,8 +2,9 @@
 
 基于 **NixOS 26.11** 的自托管家庭 NAS 项目：系统与服务配置全部纳入 Git 管理，应用数据独立保留在数据盘。
 
-- **当前生产机**：`10.10.10.10`（配置目录 `nixos/hosts/homeserver-prod/`，当前运行 `system-88-link`，基线提交 `9aa64ce`）
-- **管理工作台**：HarborDesk `v1.5.1`（Linux 原生部署，内嵌 FileShelf + StackPier + syshelper，已替代 Dockge）
+- **生产配置**位于 `nixos/hosts/homeserver-prod/`。部署成功后，发布脚本会输出提交、版本、当前及上一个系统路径。运行中的世代可用 `readlink /nix/var/nix/profiles/system` 核实。
+- **管理工作台**使用 [HarborDesk 源码版本](nixos/packages/harbordesk/src/VERSION)，Linux 原生部署，内嵌 FileShelf、StackPier 和 syshelper。另有 [iOS 客户端](ios/README.md)。
+- 新导出的离线 ISO 附带 `.sha256` 和 `.release` 清单。源码、已部署系统及离线镜像分别记录版本，升级其中一项不会改变其他两项。
 - **目标硬件**：`x86_64`、16 GB 内存、UEFI，系统盘与数据盘物理隔离
 
 ## 核心能力
@@ -43,6 +44,11 @@
   ```bash
   git config core.hooksPath .githooks
   ```
+
+### 数据保护与传输
+
+- 在「数据备份」中可查看最近成功时间、下次计划及超期提示。Restic 任务支持手动验证，也可开启每周验证。验证会抽检 5% 仓库数据，从本任务快照前 500 项中选择一个不超过 32 MiB 的非空普通文件，在临时目录恢复并核验。完成后删除样本。仓库抽检、恢复验证和预演独立记录，均不计入正式备份成功率。
+- 在「任务中心」中可调整后台队列并发和复制、移动、解压的单任务限速。设置在服务重启后恢复默认值。暂停会在下一个进度更新点生效，仍占用队列名额。当前服务进程内可重试失败批次的未完成项。上传请从原设备续传。
 
 ## 文档导航
 

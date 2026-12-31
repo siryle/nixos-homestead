@@ -22,6 +22,7 @@ import (
 	"harbordesk/internal/fileshelf/preview"
 	"harbordesk/internal/fileshelf/storage"
 	"harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/fileshelf/tasks"
 )
 
 type MountView struct {
@@ -256,6 +257,25 @@ func (s *Server) handleSaveText(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+type downloadProgress struct {
+	http.ResponseWriter
+	ctx    context.Context
+	done   int64
+	status int
+	update func(int64)
+}
+
+func (w *downloadProgress) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *downloadProgress) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.done += int64(n)
+	w.update(w.done)
+	return n, err
+}
+
 func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
 	mountID := parseMountID(r.URL.Query().Get("mountId"))
 	relPath := r.URL.Query().Get("path")
@@ -273,6 +293,23 @@ func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	if download && r.Method == "GET" && target.RedirectURL == "" && r.Header.Get("Range") == "" {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		id := s.Tasks.BeginDownload(currentUser(r).ID, cleanRel, target.Size, cancel)
+		stream := &downloadProgress{ResponseWriter: w, ctx: ctx, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
+		finished := false
+		defer func() {
+			err := ctx.Err()
+			if err == nil && (!finished || stream.status >= 400 || stream.done != target.Size) {
+				err = errors.New("下载中断或文件大小不符")
+			}
+			s.Tasks.FinishStream(id, err)
+		}()
+		s.Storage.ServeDownload(stream, r.WithContext(ctx), target, download)
+		finished = true
+		return
+	}
 	s.Storage.ServeDownload(w, r, target, download)
 }
 
@@ -583,7 +620,9 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 			seen[pair.srcMount.Path] = true
 		}
 	}
+	completed := 0
 	task := s.Tasks.StartOnMounts(u.ID, typ, title, detail, roots, func(ctx context.Context, update func(done, total int64)) error {
+		tasks.Items(ctx, completed, len(pairs))
 		a, err := s.taskAccess(u, pairs[0].srcMount, dstMount)
 		if err != nil {
 			return err
@@ -592,7 +631,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		if !auth.CanWrite(a.Level(dstMount, dstDirRel)) {
 			return os.ErrPermission
 		}
-		for _, pr := range pairs {
+		for _, pr := range pairs[completed:] {
 			if pr.srcFull != "" {
 				if _, _, err := fsops.SafeJoin(pr.srcMount.Path, pr.srcRel); err != nil {
 					return err
@@ -617,9 +656,12 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		if allLocal {
 			itemSizes = make([]int64, len(pairs))
 			for i, pr := range pairs {
+				if i < completed {
+					continue
+				}
 				sz, err := fsops.CalcSize(ctx, pr.srcFull)
 				if err != nil {
-					return err
+					return fmt.Errorf("读取 %s 失败：%w", pr.srcRel, err)
 				}
 				itemSizes[i] = sz
 				grandTotal += sz
@@ -630,6 +672,12 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 		}
 		var completedBytes int64
 		for idx, pr := range pairs {
+			if idx < completed {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			isLocalBoth := (pr.srcMount.Kind == store.MountKindLocal || pr.srcMount.Kind == "") &&
 				(dstMount.Kind == store.MountKindLocal || dstMount.Kind == "")
 
@@ -665,7 +713,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 					return fsops.CopyPath(ctx, pr.srcFull, candidate, itemTotal, itemUpdate)
 				})
 				if err != nil {
-					return err
+					return fmt.Errorf("%s → %s：%w", pr.srcRel, dstDirRel, err)
 				}
 				if allLocal && grandTotal > 0 {
 					completedBytes += itemSizes[idx]
@@ -688,7 +736,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 				}
 			} else {
 				if err := s.Storage.CopyOrMoveRemote(ctx, pr.srcMount, pr.srcRel, dstMount, dstDirRel, move, update, allowed); err != nil {
-					return err
+					return fmt.Errorf("%s → %s：%w", pr.srcRel, dstDirRel, err)
 				}
 				if move {
 					s.Indexer.DeleteSubtree(pr.srcMount.ID, pr.srcRel)
@@ -709,6 +757,8 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 				}
 				update(int64(idx+1), totalItems)
 			}
+			completed = idx + 1
+			tasks.Items(ctx, completed, len(pairs))
 		}
 		return nil
 	})

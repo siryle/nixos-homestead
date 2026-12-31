@@ -118,9 +118,16 @@ struct SystemView: View {
 
                     if let bioName = BiometricAuth.availableName {
                         Toggle(isOn: $state.biometricEnabled) {
-                            rowLabel(title: "\(bioName)快速解锁", icon: "faceid", color: HDTheme.success)
+                            rowLabel(title: "\(bioName)快速登录", icon: "faceid", color: HDTheme.success)
                         }
                         .tint(HDTheme.accent)
+                    }
+                }
+
+                Section {
+                    Button("清理文件预览缓存") {
+                        HarborDeskAPI.clearPreviewCache()
+                        appState.showToast("已清理预览缓存")
                     }
                 }
 

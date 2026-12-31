@@ -48,10 +48,16 @@ interface DataBackupJob {
   resticKeepMonthly: number;
   rcloneMode: 'copy' | 'sync';
   hasRcloneConfig: boolean;
+  weeklyVerify: boolean;
   notifyOnSuccess: boolean;
   notifyOnFailure: boolean;
   running: boolean;
   lastRunAt?: string;
+  lastSuccessAt?: string;
+  overdue?: boolean;
+  verifiedAt?: string;
+  verifyFailed?: boolean;
+  verifyReport?: string;
   lastStatus?: string;
   lastSummary?: string;
   lastError?: string;
@@ -115,6 +121,7 @@ interface JobFormState {
   rcloneConfig: string;
   hasRcloneConfig: boolean;
   clearRcloneConfig: boolean;
+  weeklyVerify: boolean;
   notifyOnSuccess: boolean;
   notifyOnFailure: boolean;
 }
@@ -136,6 +143,7 @@ const EMPTY_JOB_FORM: JobFormState = {
   rcloneConfig: '',
   hasRcloneConfig: false,
   clearRcloneConfig: false,
+  weeklyVerify: false,
   notifyOnSuccess: false,
   notifyOnFailure: true,
 };
@@ -338,6 +346,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       rcloneConfig: '',
       hasRcloneConfig: job.hasRcloneConfig,
       clearRcloneConfig: false,
+      weeklyVerify: !!job.weeklyVerify,
       notifyOnSuccess: job.notifyOnSuccess,
       notifyOnFailure: job.notifyOnFailure,
     });
@@ -376,6 +385,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
           : jobModal.rcloneConfig.trim()
             ? { rcloneConfig: jobModal.rcloneConfig }
             : {}),
+        weeklyVerify: jobModal.weeklyVerify,
         notifyOnSuccess: jobModal.notifyOnSuccess,
         notifyOnFailure: jobModal.notifyOnFailure,
       };
@@ -441,19 +451,20 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     }
   }
 
-  async function checkJobRepo(job: DataBackupJob) {
+  async function checkJobRepo(job: DataBackupJob, sample = false) {
     if (checkingId) return;
     setCheckingId(job.id);
     try {
       const res = await request<{ ok: boolean; output?: string }>(
-        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/check`,
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/check${sample ? '?sample=1' : ''}`,
         { method: 'POST', body: '{}' },
       );
-      onToast(res.output?.trim() ? `校验通过：${job.name}` : `已完成仓库完整性校验：${job.name}`);
+      onToast(sample ? res.output || '验证完成' : res.output?.trim() ? `校验通过：${job.name}` : `已完成仓库完整性校验：${job.name}`);
     } catch (e) {
       onToast(`仓库校验失败：${(e as Error).message}`);
     } finally {
       setCheckingId(null);
+      void loadAll({ silent: true });
     }
   }
 
@@ -608,6 +619,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     }
   }
 
+  const backups = history.filter(
+    (rec) => !rec.dryRun && ['rclone', 'restic', 'usb'].includes(rec.kind) && rec.status !== 'canceled',
+  );
+  const successes = backups.filter((rec) => rec.status === 'ok').length;
+
   return (
     <div className="space-y-4 text-xs">
       {/* User Data Backup Overview & Jobs */}
@@ -720,9 +736,12 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                         计划：{job.schedule === 'off' ? '仅手动' : job.schedule}
                         {job.nextRunAt ? `（下次：${job.nextRunAt}）` : ''}
                       </span>
+                      {job.overdue && <strong className="text-[var(--danger)]">备份超期</strong>}
+                      <span>上次成功：{job.lastSuccessAt ? formatTime(job.lastSuccessAt) : '暂无记录'}</span>
+                      {job.verifiedAt && <span className={job.verifyFailed ? 'text-[var(--danger)]' : 'break-all'}>验证于 {formatTime(job.verifiedAt)} · {job.verifyReport}</span>}
                       {job.lastRunAt && (
                         <span>
-                          上次：{formatTime(job.lastRunAt)}（{formatDuration(job.lastDurationMs)}）
+                          最近尝试：{formatTime(job.lastRunAt)}（{formatDuration(job.lastDurationMs)}）
                         </span>
                       )}
                       {job.lastError && (
@@ -761,7 +780,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                         </button>
                         <button
                           type="button"
-                          disabled={isBusy || checkingId === job.id}
+                          disabled={isBusy || !!checkingId}
+                          onClick={() => void checkJobRepo(job,true)}
+                          title="抽检仓库并在临时目录恢复一个不超过 32 MiB 的文件，验证后清理"
+                          className={`h-7 px-2.5 ${buttonClass}`}>抽样恢复</button>
+                        <button type="button" disabled={isBusy || !!checkingId}
                           title="执行 restic check --read-data-subset=5% 完整性校验"
                           onClick={() => void checkJobRepo(job)}
                           className={`h-7 px-2.5 ${buttonClass}`}
@@ -890,6 +913,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                 {usbBusy ? '备份中…' : '一键备份'}
               </button>
             </div>
+            {usbMount && <div className="col-span-full text-xs text-[var(--fg-2)] break-all space-y-1">
+              {splitList(usbSources,true).map((src,i,all)=><div key={i}>{src} → {usbMount}/{usbSubDir.trim() || 'harbordesk-usb-backup'}{usbEngine==='rclone' && all.length>1 ? '/'+src.split('/').filter(Boolean).pop() : ''}</div>)}
+            </div>}
             {usbEngine === 'restic' && (
               <label className="flex flex-col gap-1.5 md:col-span-2">
                 <span className="font-medium text-[var(--fg-2)]">USB Restic 仓库密码</span>
@@ -911,7 +937,12 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
       {history.length > 0 && (
         <section className="rounded-[14px] hd-card overflow-hidden">
           <div className="px-5 py-3 border-b border-[var(--border)]">
-            <h3 className="text-xs font-semibold text-[var(--fg-2)] m-0">最近数据备份记录</h3>
+            <h3 className="text-xs font-semibold text-[var(--fg-2)] m-0">最近备份与验证记录</h3>
+            {backups.length > 0 && (
+              <p className="mt-1 text-xs text-[var(--fg-3)]">
+                最近 {backups.length} 次正式备份成功 {successes} 次（{Math.round(successes * 100 / backups.length)}%）
+              </p>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
@@ -933,7 +964,7 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                       {rec.dryRun ? '（演练）' : ''}
                     </td>
                     <td className="px-3 py-2 font-mono-num whitespace-nowrap text-[var(--fg-2)]">
-                      {rec.kind}
+                      {rec.kind === 'verify' ? (rec.trigger === 'sample' ? '恢复验证' : '仓库抽检') : rec.kind}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">
                       <span
@@ -1203,6 +1234,10 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                 />
                 启用定时调度
               </label>
+              {jobModal.kind === 'restic' && <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={jobModal.weeklyVerify} onChange={e=>setJobModal({...jobModal,weeklyVerify:e.target.checked})}/>
+                每周抽检 5% 并验证恢复
+              </label>}
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"

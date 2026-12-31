@@ -286,6 +286,7 @@ if ($SudoPasswordFile) {
 
 $RepoRoot = (Invoke-Capture -FilePath "git" -Arguments @("rev-parse", "--show-toplevel") -ErrorMessage "Not inside a Git repository").Trim()
 $Commit = (Invoke-Capture -FilePath "git" -Arguments @("-C", $RepoRoot, "rev-parse", "HEAD") -ErrorMessage "Failed to resolve HEAD commit").Trim()
+$HdVersion = [IO.File]::ReadAllText((Join-Path $RepoRoot 'nixos/packages/harbordesk/src/VERSION')).Trim()
 $ShortCommit = $Commit.Substring(0, [Math]::Min(7, $Commit.Length))
 
 Write-Step "1. Checking Git working tree ($ShortCommit)"
@@ -537,6 +538,8 @@ fi
             Move-Item -LiteralPath $DestIsoTmp -Destination $DestIso -Force
             [System.IO.File]::WriteAllText($DestShaTmp, $ShaFileContent, $Utf8NoBom)
             Move-Item -LiteralPath $DestShaTmp -Destination $DestSha -Force
+            [IO.File]::WriteAllText("$DestIso.release.tmp", "commit=$Commit`nversion=$HdVersion`nsha256=$ActualSha`n", $Utf8NoBom)
+            Move-Item -LiteralPath "$DestIso.release.tmp" -Destination "$DestIso.release" -Force
             Write-Info "Exported ISO to $DestIso (+ .sha256)"
         }
     }
@@ -546,15 +549,6 @@ fi
         $ProdReachable = Test-SshHost -Target $ProdTarget -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts
         if (-not $ProdReachable) {
             throw "Cannot reach production host $ProdTarget via SSH (BatchMode)."
-        }
-
-        $PrevSystem = ""
-        if ($AutoRollback) {
-            $PrevSystem = (Invoke-Capture -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "readlink -f /run/current-system")) -ErrorMessage "Failed to capture current system path for rollback").Trim()
-            if ($PrevSystem -notmatch '^/nix/store/[A-Za-z0-9._+-]+$') {
-                throw "Unexpected current system path for rollback: $PrevSystem"
-            }
-            Write-Info "Captured rollback baseline: $PrevSystem"
         }
 
         # Query production /run/current-system closure and normalize line endings to LF.
@@ -621,7 +615,6 @@ fi
         $qProdTmpDir = ConvertTo-BashSingleQuoted $ProdTmpDir
         $qProdRepoPath = ConvertTo-BashSingleQuoted $ProdRepoPath
         $qMissingCount = ConvertTo-BashSingleQuoted $MissingCount
-        $qPrevSystem = ConvertTo-BashSingleQuoted $PrevSystem
         $AutoRollbackFlag = if ($AutoRollback) { "1" } else { "0" }
         $qAutoRollbackFlag = ConvertTo-BashSingleQuoted $AutoRollbackFlag
         $qSkipLegacyFlag = ConvertTo-BashSingleQuoted $(if ($SkipLegacyDbCheck) { "1" } else { "0" })
@@ -640,104 +633,10 @@ TOPLEVEL=$qToplevelPath
 MISSING_COUNT=$qMissingCount
 SKIP_LEGACY_DB_CHECK=$qSkipLegacyFlag
 AUTO_ROLLBACK=$qAutoRollbackFlag
-PREV_SYSTEM=$qPrevSystem
-SWITCH_ATTEMPTED=0
-GIT_MERGED=0
-
-if [[ ! "`$TOPLEVEL" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
-  echo "ERROR: Invalid TOPLEVEL path: `$TOPLEVEL" >&2
-  exit 1
-fi
-
-mkdir -p /run/lock
-exec 9>/run/lock/homestead-deploy.lock
-if ! flock -n 9; then
-  echo "ERROR: Another deployment is currently running on this host." >&2
-  exit 1
-fi
-
-rollback_prod() {
-  local rc="`${1:-1}"
-  trap - INT TERM
-  if [ "`$AUTO_ROLLBACK" != "1" ]; then
-    exit "`$rc"
-  fi
-  echo "WARNING: Switch failed (exit `$rc); executing auto-rollback while holding deploy lock..." >&2
-  if [ "`$SWITCH_ATTEMPTED" -eq 1 ] && [[ "`$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
-    echo "Rolling back system profile to `$PREV_SYSTEM..." >&2
-    nix-env -p /nix/var/nix/profiles/system --set "`$PREV_SYSTEM" || true
-    "`$PREV_SYSTEM/bin/switch-to-configuration" switch || true
-  fi
-  if [ -r "`$PROD_TMP/prev_git_head" ] && [ -d "`$PROD_REPO/.git" ]; then
-    local prev_head cur_head
-    prev_head=`$(tr -d '[:space:]' < "`$PROD_TMP/prev_git_head" || true)
-    if [[ "`$prev_head" =~ ^[0-9a-fA-F]{40}`$ ]]; then
-      cur_head=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
-      if [ -n "`$cur_head" ] && [ "`$cur_head" != "`$prev_head" ]; then
-        echo "Resetting `$PROD_REPO HEAD back to `$prev_head (reset --keep)..." >&2
-        git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" reset --keep "`$prev_head" || true
-      fi
-    fi
-  fi
-  exit "`$rc"
-}
-
-on_interrupt() {
-  local sig="`${1:-TERM}"
-  local rc=143
-  if [ "`$sig" = "INT" ]; then rc=130; fi
-  trap - INT TERM
-  if [ "`$AUTO_ROLLBACK" = "1" ] && { [ "`$SWITCH_ATTEMPTED" -eq 1 ] || [ "`$GIT_MERGED" -eq 1 ]; }; then
-    rollback_prod "`$rc"
-  fi
-  exit "`$rc"
-}
-trap 'on_interrupt INT' INT
-trap 'on_interrupt TERM' TERM
-
-if [ "`$MISSING_COUNT" -gt 0 ]; then
-  echo "Importing `$MISSING_COUNT Nix store path(s)..."
-  gzip -dc "`$PROD_TMP/closure-diff.nar.gz" | nix-store --import >/dev/null
-fi
-
-if [ "`$SKIP_LEGACY_DB_CHECK" != "1" ]; then
-  LEGACY_DB="/srv/storage/appdata/harbordesk/harbordesk.db"
-  NEW_DB="/srv/storage/system/harbordesk/harbordesk.db"
-  CFG_DATA_DIR=""
-  if [ -r "`$TOPLEVEL/etc/systemd/system/harbordesk.service" ]; then
-    CFG_DATA_DIR=`$(sed -nE 's/^Environment="HARBORDESK_DATA_DIR=([^"]*)".*/\1/p' "`$TOPLEVEL/etc/systemd/system/harbordesk.service" | head -n1 || true)
-  fi
-  if [ -z "`$CFG_DATA_DIR" ] || [ "`$CFG_DATA_DIR" = "/srv/storage/system/harbordesk" ]; then
-    if [ -e "`$LEGACY_DB" ] && [ ! -e "`$NEW_DB" ]; then
-      echo "ERROR: Found legacy HarborDesk DB at `$LEGACY_DB while `$NEW_DB does not exist." >&2
-      echo "ERROR: Aborting switch to prevent starting HarborDesk with an empty database." >&2
-      echo "ERROR: One-time migration command:" >&2
-      echo "  sudo systemctl stop harbordesk harbordesk-syshelper && sudo install -d -m 0755 -o root -g root /srv/storage/system && sudo mv /srv/storage/appdata/harbordesk /srv/storage/system/harbordesk" >&2
-      exit 2
-    fi
-  fi
-fi
-
-if [ -d "`$PROD_REPO/.git" ]; then
-  DIRTY=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" status --porcelain -uno)
-  if [ -n "`$DIRTY" ]; then
-    echo "ERROR: Production repo `$PROD_REPO has uncommitted tracked changes:" >&2
-    echo "`$DIRTY" >&2
-    exit 1
-  fi
-  git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD > "`$PROD_TMP/prev_git_head" || true
-  echo "Fast-forwarding `$PROD_REPO from bundle..."
-  git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" fetch "`$PROD_TMP/repo.bundle" HEAD
-  git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" merge --ff-only FETCH_HEAD
-  GIT_MERGED=1
-fi
-
-echo "Activating `$TOPLEVEL..."
-SWITCH_ATTEMPTED=1
-nix-env -p /nix/var/nix/profiles/system --set "`$TOPLEVEL" || rollback_prod `$?
-"`$TOPLEVEL/bin/switch-to-configuration" switch || rollback_prod `$?
-trap - INT TERM
+REVISION=$(ConvertTo-BashSingleQuoted $Commit)
+HD_VERSION=$(ConvertTo-BashSingleQuoted $HdVersion)
 "@
+        $ApplyScript += "`n" + [IO.File]::ReadAllText((Join-Path $RepoRoot 'scripts/apply-release.sh'))
         [System.IO.File]::WriteAllText($LocalApplySh, (Normalize-LF $ApplyScript), $Utf8NoBom)
         Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalApplySh, "${ProdTarget}:$ProdTmpDir/apply.sh")) -ErrorMessage "Failed to upload apply script to prod"
 
@@ -749,77 +648,6 @@ trap - INT TERM
             Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash $qApplySh")) -ErrorMessage "Production apply failed"
         }
 
-        Write-Step "7. Running HarborDesk healthchecks on production"
-        $qCheckBin = ConvertTo-BashSingleQuoted "$ToplevelPath/sw/bin/harbordesk-check-release"
-        $qHdUnit = ConvertTo-BashSingleQuoted "$ToplevelPath/etc/systemd/system/harbordesk.service"
-        $qMissingErr = ConvertTo-BashSingleQuoted "ERROR: harbordesk-check-release not found or not executable at $ToplevelPath/sw/bin/harbordesk-check-release while harbordesk.service is present; failing healthcheck!"
-        $qSkipInfo = ConvertTo-BashSingleQuoted "INFO: harbordesk.service not present in $ToplevelPath; skipping HarborDesk healthcheck."
-        $checkRemoteCmd = "if [ -x $qCheckBin ]; then out=`$(mktemp); trap 'rm -f `"`$out`"' EXIT; if $qCheckBin >`"`$out`" 2>&1; then cat `"`$out`"; else rc=`$?; cat `"`$out`" >&2; if grep -qiE 'permission denied|operation not permitted' `"`$out`"; then exit 77; fi; exit `"`$rc`"; fi; elif [ -e $qHdUnit ]; then echo $qMissingErr >&2; exit 1; else echo $qSkipInfo; fi"
-        try {
-            & ssh @ProdSshArgs $ProdTarget $checkRemoteCmd
-            $checkRc = $LASTEXITCODE
-            if ($checkRc -eq 77) {
-                Write-Info "Non-sudo healthcheck hit permission denied (ProdUser '$ProdUser' may differ from admin.name); retrying harbordesk-check-release via sudo..."
-                if ($null -ne $SudoPassword) {
-                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' $qCheckBin")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Production healthchecks failed"
-                }
-                else {
-                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo $qCheckBin")) -ErrorMessage "Production healthchecks failed"
-                }
-            }
-            elseif ($checkRc -ne 0) {
-                throw "Production healthchecks failed (exit code $checkRc)"
-            }
-        }
-        catch {
-            if ($AutoRollback -and $PrevSystem -match '^/nix/store/[A-Za-z0-9._+-]+$') {
-                Write-WarnMsg "Healthchecks failed; rolling back production to $PrevSystem (and restoring Git HEAD if changed)..."
-                $LocalRollbackSh = Join-Path $LocalTmpDir "rollback.sh"
-                $RollbackScript = @"
-set -euo pipefail
-PROD_TMP=$qProdTmpDir
-PROD_REPO=$qProdRepoPath
-PREV_SYSTEM=$qPrevSystem
-
-if [[ ! "`$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+`$ ]]; then
-  echo "ERROR: Invalid PREV_SYSTEM path: `$PREV_SYSTEM" >&2
-  exit 1
-fi
-
-mkdir -p /run/lock
-exec 9>/run/lock/homestead-deploy.lock
-if ! flock -w 30 9; then
-  echo "ERROR: Could not acquire deploy lock for rollback." >&2
-  exit 1
-fi
-
-echo "Rolling back system profile to `$PREV_SYSTEM..."
-nix-env -p /nix/var/nix/profiles/system --set "`$PREV_SYSTEM"
-"`$PREV_SYSTEM/bin/switch-to-configuration" switch
-
-if [ -r "`$PROD_TMP/prev_git_head" ] && [ -d "`$PROD_REPO/.git" ]; then
-  PREV_HEAD=`$(tr -d '[:space:]' < "`$PROD_TMP/prev_git_head" || true)
-  if [[ "`$PREV_HEAD" =~ ^[0-9a-fA-F]{40}`$ ]]; then
-    CUR_HEAD=`$(git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" rev-parse HEAD 2>/dev/null || true)
-    if [ -n "`$CUR_HEAD" ] && [ "`$CUR_HEAD" != "`$PREV_HEAD" ]; then
-      echo "Resetting `$PROD_REPO HEAD back to `$PREV_HEAD (reset --keep)..."
-      git -c "safe.directory=`$PROD_REPO" -C "`$PROD_REPO" reset --keep "`$PREV_HEAD"
-    fi
-  fi
-fi
-"@
-                [System.IO.File]::WriteAllText($LocalRollbackSh, (Normalize-LF $RollbackScript), $Utf8NoBom)
-                Invoke-Checked -FilePath "scp" -Arguments ($ProdScpArgs + @($LocalRollbackSh, "${ProdTarget}:$ProdTmpDir/rollback.sh")) -ErrorMessage "Failed to upload rollback script to prod"
-                $qRollbackSh = ConvertTo-BashSingleQuoted "$ProdTmpDir/rollback.sh"
-                if ($null -ne $SudoPassword) {
-                    Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash $qRollbackSh")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Auto-rollback failed"
-                }
-                else {
-                    Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash $qRollbackSh")) -ErrorMessage "Auto-rollback failed"
-                }
-            }
-            throw
-        }
     }
 
     Write-Host ""

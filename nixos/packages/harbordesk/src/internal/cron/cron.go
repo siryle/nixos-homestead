@@ -21,6 +21,26 @@ type schedule struct {
 
 // Preview computes up to 3 upcoming trigger timestamps formatted for display.
 func Preview(ctx context.Context, expr string, at time.Time) ([]string, error) {
+	stamps, err := upcoming(ctx, expr, at, 3)
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]string, len(stamps))
+	for i, t := range stamps {
+		runs[i] = t.Format("2006-01-02 15:04 MST (UTC-07:00)")
+	}
+	return runs, nil
+}
+
+func NextTime(expr string, at time.Time) time.Time {
+	t, _ := upcoming(context.Background(), expr, at, 1)
+	if len(t) == 0 {
+		return time.Time{}
+	}
+	return t[0]
+}
+
+func upcoming(ctx context.Context, expr string, at time.Time, count int) ([]time.Time, error) {
 	if utf8.RuneCountInString(expr) > 128 {
 		return nil, fmt.Errorf("Cron 表达式过长")
 	}
@@ -28,10 +48,10 @@ func Preview(ctx context.Context, expr string, at time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	runs := []string{}
+	runs := []time.Time{}
 	limit := at.In(time.Local).AddDate(4, 0, 0)
 	candidate := at.In(time.Local).Truncate(time.Minute).Add(time.Minute)
-	for candidate.Before(limit) && len(runs) < 3 {
+	for candidate.Before(limit) && len(runs) < count {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -52,7 +72,7 @@ func Preview(ctx context.Context, expr string, at time.Time) ([]string, error) {
 			continue
 		}
 		if parsed.matches(candidate) {
-			runs = append(runs, candidate.Format("2006-01-02 15:04 MST (UTC-07:00)"))
+			runs = append(runs, candidate)
 		}
 		candidate = candidate.Add(time.Minute)
 	}

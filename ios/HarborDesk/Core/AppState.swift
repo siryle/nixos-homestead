@@ -134,7 +134,7 @@ final class AppState {
         ServerProfileStore.saveActiveId(profile.id)
         if let url = profile.normalizedURL {
             api.clearCookies()
-            api.updateBaseURL(url)
+            api = HarborDeskAPI(baseURL: url)
             if let cookie = KeychainStore.get(account: KeychainStore.sessionCookieKey(for: profile.id)) {
                 api.restoreSessionCookie(cookie)
             }
@@ -190,8 +190,8 @@ final class AppState {
         guard let url = HDFormat.normalizeServerURL(serverURL) else {
             throw HarborDeskAPIError.invalidURL
         }
-        api.clearCookies()
-        api.updateBaseURL(url)
+        self.api.clearCookies()
+        let api = HarborDeskAPI(baseURL: url)
 
         let st = try await api.fetchStatus()
         status = st
@@ -207,8 +207,11 @@ final class AppState {
             issuedToken = loginRes.token ?? api.currentSessionCookieValue()
         }
 
+        self.api = api
+        let key = ServerProfile.identity(url, user.username)
+        let profileID = profiles.first(where: { $0.identity == key })?.id ?? UUID().uuidString
         let updatedProfile = ServerProfile(
-            id: activeProfile.id,
+            id: profileID,
             name: st.hostname?.isEmpty == false ? st.hostname! : (url.host ?? "NAS"),
             baseURL: url.absoluteString,
             username: user.username
@@ -234,7 +237,9 @@ final class AppState {
     func signOut() async {
         sseTask?.cancel()
         sseTask = nil
-        try? await api.logout()
+        let previous = api
+        api = HarborDeskAPI(baseURL: previous.baseURL)
+        HarborDeskAPI.clearPreviewCache()
         KeychainStore.delete(account: KeychainStore.sessionCookieKey(for: activeProfile.id))
         currentUser = nil
         dockerState = nil
@@ -244,6 +249,11 @@ final class AppState {
         systemOverview = nil
         tasks = []
         selectedTab = .home
+        status = nil
+        isDemo = false
+        selectedMountId = nil
+        try? await previous.logout()
+        previous.clearCookies()
     }
 
     func refreshDashboard() async {
@@ -251,6 +261,7 @@ final class AppState {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        let api = self.api
         async let stTask = try? api.fetchStatus()
         async let mountsTask = try? api.fetchMounts()
         async let hwTask = isAdmin ? (try? api.fetchHardware()) : nil
@@ -259,18 +270,20 @@ final class AppState {
         async let sysTask = isAdmin ? (try? api.fetchSystemOverview()) : nil
         async let tasksList = isDemo ? nil : (try? api.fetchTasks())
 
-        if let st = await stTask { status = st }
-        if let ms = await mountsTask {
+        let (st, ms, hw, inf, dk, sys, ts) = await (stTask, mountsTask, hwTask, infraTask, dockerTask, sysTask, tasksList)
+        guard self.api === api, isAuthenticated else { return }
+        if let st { status = st }
+        if let ms {
             mounts = ms
             if selectedMountId == nil || !ms.contains(where: { $0.id == selectedMountId }) {
                 selectedMountId = ms.first?.id
             }
         }
-        if let hw = await hwTask { hardware = hw }
-        if let inf = await infraTask { infra = inf }
-        if let dk = await dockerTask { dockerState = dk }
-        if let sys = await sysTask { systemOverview = sys }
-        if let ts = await tasksList { tasks = ts }
+        if let hw { hardware = hw }
+        if let inf { infra = inf }
+        if let dk { dockerState = dk }
+        if let sys { systemOverview = sys }
+        if let ts { tasks = ts }
     }
 
     func navigateToSystem(_ dest: SystemDestination) {

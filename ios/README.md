@@ -22,13 +22,15 @@ open HarborDesk.xcodeproj
 
 ### 命令行构建与单测（Simulator）
 
+在仓库根目录运行以下命令，脚本会选择已安装的 iPhone 模拟器。
+
 ```bash
-cd ios
-xcodebuild test \
-  -project HarborDesk.xcodeproj \
-  -scheme HarborDesk \
-  -destination 'platform=iOS Simulator,name=iPhone Duo'
+bash scripts/test-ios.sh
 ```
+
+Gitea 上配置带 Xcode 的 `macos` 执行器，并将仓库变量 `HARBORDESK_IOS_CI` 设为 `true` 即可启用测试。任务接口样本由 Go、Web 和 iOS 共用，构建时保留仓库目录结构。
+
+上传以 4 MiB 分片进行。iOS 挂起时可继续传输当前分片。应用退出后，重新选择同一文件、同一服务器账号及目标目录，可在服务端会话有效期间续传。主动取消将尝试清理服务端分片。网络中断时保留续传记录，清除本地列表只隐藏当前批次。预览缓存按服务器和账号区分，缺少版本信息的文件会重新下载。
 
 ### 安装到真机 iPhone
 

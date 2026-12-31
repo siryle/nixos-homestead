@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum HarborDeskAPIError: LocalizedError {
     case invalidURL
@@ -25,18 +26,19 @@ private struct APIErrorPayload: Decodable {
 }
 
 final class HarborDeskAPI: @unchecked Sendable {
-    private(set) var baseURL: URL
+    let baseURL: URL
     let session: URLSession
     private let downloadSession: URLSession
     private let sseSession: URLSession
-    private let cookieStorage: HTTPCookieStorage
+    private let cookieStorage: HTTPCookieStorage?
     private let decoder: JSONDecoder
+    private let tokenLock = NSLock()
     private var sessionToken: String?
 
     init(baseURL: URL) {
         self.baseURL = baseURL
-        let storage = HTTPCookieStorage()
-        storage.cookieAcceptPolicy = .always
+        let storage = URLSessionConfiguration.ephemeral.httpCookieStorage
+        storage?.cookieAcceptPolicy = .always
         self.cookieStorage = storage
 
         let config = URLSessionConfiguration.default
@@ -70,14 +72,10 @@ final class HarborDeskAPI: @unchecked Sendable {
         self.decoder = JSONDecoder()
     }
 
-    func updateBaseURL(_ url: URL) {
-        self.baseURL = url
-    }
-
     func restoreSessionCookie(_ rawValue: String) {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        sessionToken = trimmed
+        tokenLock.withLock { sessionToken = trimmed }
         guard let host = baseURL.host else { return }
         var props: [HTTPCookiePropertyKey: Any] = [
             .domain: host,
@@ -89,23 +87,23 @@ final class HarborDeskAPI: @unchecked Sendable {
             props[.secure] = "TRUE"
         }
         if let cookie = HTTPCookie(properties: props) {
-            cookieStorage.setCookie(cookie)
+            cookieStorage?.setCookie(cookie)
         }
     }
 
     func currentSessionCookieValue() -> String? {
-        if let token = sessionToken, !token.isEmpty {
+        if let token = tokenLock.withLock({ sessionToken }), !token.isEmpty {
             return token
         }
-        return cookieStorage.cookies(for: baseURL)?
+        return cookieStorage?.cookies(for: baseURL)?
             .first(where: { $0.name == "harbordesk_session" || $0.name == "fileshelf_session" })?
             .value
     }
 
     func clearCookies() {
-        sessionToken = nil
-        for cookie in cookieStorage.cookies ?? [] {
-            cookieStorage.deleteCookie(cookie)
+        tokenLock.withLock { sessionToken = nil }
+        for cookie in cookieStorage?.cookies ?? [] {
+            cookieStorage?.deleteCookie(cookie)
         }
     }
 
@@ -351,16 +349,21 @@ final class HarborDeskAPI: @unchecked Sendable {
                 "allowDownload": true
             ]
         )
-        if let rawUrl = res.share.url, !rawUrl.isEmpty {
+        guard let link = shareLink(res.share) else { throw HarborDeskAPIError.invalidURL }
+        return link
+    }
+
+    func shareLink(_ share: ShareItem) -> String? {
+        if let rawUrl = share.url, !rawUrl.isEmpty {
             if rawUrl.hasPrefix("http://") || rawUrl.hasPrefix("https://") {
                 return rawUrl
             }
             return baseURL.absoluteString + (rawUrl.hasPrefix("/") ? rawUrl : "/\(rawUrl)")
         }
-        if let token = res.share.token, !token.isEmpty {
+        if let token = share.token, !token.isEmpty {
             return "\(baseURL.absoluteString)/s/\(token)"
         }
-        return baseURL.absoluteString
+        return nil
     }
 
     func deleteShare(id: String) async throws {
@@ -404,22 +407,25 @@ final class HarborDeskAPI: @unchecked Sendable {
         mountId: String,
         relPath: String,
         fileName: String,
-        sizeHint: Int64 = 0,
+        sizeHint: Int64,
         cacheKey: String = "",
-        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+        download: Bool = false,
+        onProgress: (@MainActor @Sendable (Int64, Int64) -> Void)? = nil
     ) async throws -> URL {
-        let baseDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("HarborDeskPreview", isDirectory: true)
+        let baseDir = Self.previewDirectory
+        Self.prunePreviewCache()
+        let cacheKey = cacheKey.isEmpty ? "" : baseURL.absoluteString + "|" + cacheKey
         let folderKey = cacheKey.isEmpty ? UUID().uuidString : Self.stableCacheFolderName(cacheKey)
         let itemDir = baseDir.appendingPathComponent(folderKey, isDirectory: true)
         let safeName = fileName.replacingOccurrences(of: "/", with: "_")
+        guard !safeName.isEmpty, safeName != ".", safeName != ".." else { throw URLError(.badURL) }
         let dest = itemDir.appendingPathComponent(safeName)
 
         if !cacheKey.isEmpty,
            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path),
            let cachedSize = attrs[.size] as? Int64,
-           (sizeHint <= 0 ? cachedSize > 0 : cachedSize == sizeHint) {
-            onProgress?(cachedSize, cachedSize)
+           cachedSize == sizeHint {
+            await onProgress?(cachedSize, cachedSize)
             return dest
         }
 
@@ -427,7 +433,8 @@ final class HarborDeskAPI: @unchecked Sendable {
             path: "/api/files/raw",
             query: [
                 URLQueryItem(name: "mountId", value: mountId),
-                URLQueryItem(name: "path", value: relPath)
+                URLQueryItem(name: "path", value: relPath),
+                URLQueryItem(name: "download", value: download ? "1" : "0")
             ]
         )
         var req = URLRequest(url: url)
@@ -445,6 +452,7 @@ final class HarborDeskAPI: @unchecked Sendable {
             throw HarborDeskAPIError.serverError(status: http.statusCode, message: "下载文件失败（HTTP \(http.statusCode)）")
         }
 
+        guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
         let expectedTotal = http.expectedContentLength > 0 ? http.expectedContentLength : sizeHint
         try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         let partURL = itemDir.appendingPathComponent(".\(UUID().uuidString).part")
@@ -471,7 +479,7 @@ final class HarborDeskAPI: @unchecked Sendable {
                 buffer.removeAll(keepingCapacity: true)
                 if received - lastReported >= 131072 {
                     lastReported = received
-                    onProgress?(received, expectedTotal)
+                    await onProgress?(received, expectedTotal)
                 }
             }
         }
@@ -480,32 +488,66 @@ final class HarborDeskAPI: @unchecked Sendable {
             try handle.write(contentsOf: buffer)
             received += Int64(buffer.count)
         }
+        try Task.checkCancellation()
+        guard sizeHint == received,
+              (http.expectedContentLength < 0 || http.expectedContentLength == received) else {
+            throw HarborDeskAPIError.serverError(status: 0, message: "文件下载不完整，请重试")
+        }
         try handle.close()
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: partURL, to: dest)
-        onProgress?(received, max(received, expectedTotal))
+        await onProgress?(received, max(received, expectedTotal))
         return dest
     }
 
-    private static func stableCacheFolderName(_ raw: String) -> String {
-        var hash: UInt64 = 14695981039346656037
-        for b in raw.utf8 {
-            hash ^= UInt64(b)
-            hash = hash &* 1099511628211
-        }
-        return String(hash, radix: 16)
+    private static let previewDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("HarborDeskPreview", isDirectory: true)
+
+    static func clearPreviewCache() {
+        try? FileManager.default.removeItem(at: previewDirectory)
     }
 
-    func uploadData(
+    private static func prunePreviewCache() {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(at: previewDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let entries = dirs.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        var used = 0
+        for (dir, date) in entries.sorted(by: { $0.1 > $1.1 }) {
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
+            if files.contains(where: { $0.pathExtension == "part" }) && date.timeIntervalSinceNow > -3600 { continue }
+            for file in files { used += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+            if used > 512 * 1024 * 1024 || date.timeIntervalSinceNow < -86400 {
+                try? fm.removeItem(at: dir)
+            }
+        }
+    }
+
+    private static func stableCacheFolderName(_ raw: String) -> String {
+        SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func uploadFile(
         mountId: String,
         folder: String,
         fileName: String,
-        data: Data,
-        onProgress: (@Sendable (Double) -> Void)? = nil
+        fileURL: URL,
+        profileID: String,
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws {
         let chunkSize = 4 * 1024 * 1024
         let cleanFolder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let targetPath = cleanFolder.isEmpty ? fileName : "\(cleanFolder)/\(fileName)"
+        let file = try FileHandle(forReadingFrom: fileURL)
+        defer { try? file.close() }
+        let size = Int(try file.seekToEnd())
+        try file.seek(toOffset: 0)
+        var digest = SHA256()
+        while let block = try file.read(upToCount: chunkSize), !block.isEmpty {
+            try Task.checkCancellation()
+            digest.update(data: block)
+        }
+        let fingerprint = Data(digest.finalize()).base64EncodedString()
+        let resumeKey = "hd.upload." + Self.stableCacheFolderName([profileID, baseURL.absoluteString, mountId, targetPath, fingerprint].joined(separator: "|"))
+        try Task.checkCancellation()
         let initRes = try await requestJSON(
             UploadInitResponse.self,
             path: "/api/upload/init",
@@ -513,44 +555,68 @@ final class HarborDeskAPI: @unchecked Sendable {
             body: [
                 "mountId": Int(mountId) ?? 0,
                 "path": targetPath,
-                "totalSize": data.count,
+                "totalSize": size,
+                "resumeId": UserDefaults.standard.string(forKey: resumeKey) ?? "",
                 "chunkSize": chunkSize
             ]
         )
         let uploadId = initRes.session.uploadId
+        UserDefaults.standard.set(uploadId, forKey: resumeKey)
         let totalChunks = max(1, initRes.session.totalChunks)
         let uploaded = Set(initRes.uploadedChunks ?? [])
 
-        for i in 0..<totalChunks {
-            if !uploaded.contains(i) {
-                let start = i * chunkSize
-                let end = min(data.count, start + chunkSize)
-                let slice = start < end ? data.subdata(in: start..<end) : Data()
-                _ = try await send(
-                    path: "/api/upload/chunk/\(uploadId)/\(i)",
-                    method: "PUT",
-                    body: slice,
-                    contentType: "application/octet-stream"
+        do {
+            for i in 0..<totalChunks {
+                if !uploaded.contains(i) {
+                    let start = i * chunkSize
+                    try Task.checkCancellation()
+                    try file.seek(toOffset: UInt64(start))
+                    let length = min(chunkSize, size - start)
+                    let slice = try file.read(upToCount: max(1, length)) ?? Data()
+                    guard slice.count == length else { throw URLError(.cannotReadFromFile) }
+                    var req = URLRequest(url: try makeURL(path: "/api/upload/chunk/\(uploadId)/\(i)"))
+                    req.httpMethod = "PUT"
+                    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                    applyAuthHeaders(to: &req)
+                    let part = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try slice.write(to: part)
+                    defer { try? FileManager.default.removeItem(at: part) }
+                    try await ChunkTransfer.shared.upload(req, from: part)
+                }
+                await onProgress?(Double(i + 1) / Double(totalChunks) * 0.92)
+            }
+
+            try Task.checkCancellation()
+            guard try file.seekToEnd() == UInt64(size) else { throw URLError(.cannotReadFromFile) }
+            do {
+                try await requestVoid(
+                    path: "/api/upload/complete",
+                    method: "POST",
+                    body: ["uploadId": uploadId, "mountId": Int(mountId) ?? 0]
+                )
+            } catch HarborDeskAPIError.conflict {
+                // Auto-rename on conflict for smooth mobile photo/file upload
+                try await requestVoid(
+                    path: "/api/upload/complete",
+                    method: "POST",
+                    body: ["uploadId": uploadId, "mountId": Int(mountId) ?? 0, "conflict": "rename"]
                 )
             }
-            onProgress?(Double(i + 1) / Double(totalChunks) * 0.92)
+        } catch {
+            guard Task.isCancelled else { throw error }
+            // A canceled task cannot send the DELETE itself. Keep the resume key on network failure.
+            let removed = await Task.detached { [self] in
+                let response = try? await self.requestJSON([String: Bool].self, path: "/api/upload/\(uploadId)", method: "DELETE")
+                return response?["ok"] == true
+            }.value
+            if removed {
+                UserDefaults.standard.removeObject(forKey: resumeKey)
+                throw CancellationError()
+            }
+            throw HarborDeskAPIError.serverError(status: 0, message: "上传已停止，未能确认服务器分片清理，已保留续传记录")
         }
-
-        do {
-            try await requestVoid(
-                path: "/api/upload/complete",
-                method: "POST",
-                body: ["uploadId": uploadId, "mountId": Int(mountId) ?? 0]
-            )
-        } catch HarborDeskAPIError.conflict {
-            // Auto-rename on conflict for smooth mobile photo/file upload
-            try await requestVoid(
-                path: "/api/upload/complete",
-                method: "POST",
-                body: ["uploadId": uploadId, "mountId": Int(mountId) ?? 0, "conflict": "rename"]
-            )
-        }
-        onProgress?(1.0)
+        UserDefaults.standard.removeObject(forKey: resumeKey)
+        await onProgress?(1.0)
     }
 
     // MARK: - Docker & Compose Stacks
@@ -667,6 +733,11 @@ final class HarborDeskAPI: @unchecked Sendable {
         return w.items ?? w.tasks ?? []
     }
 
+    func controlTask(id: String, action: String) async throws {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/\(action)", method: "POST", body: [:])
+    }
+
     func cancelTask(id: String) async throws {
         let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/cancel", method: "POST", body: [:])
@@ -717,5 +788,41 @@ final class HarborDeskAPI: @unchecked Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+// One session for the app. iOS can finish the current file-backed request while suspended.
+private final class ChunkTransfer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = ChunkTransfer()
+    private let lock = NSLock()
+    private var waiting: [Int: CheckedContinuation<Void, Error>] = [:]
+    private var session: URLSession!
+
+    private override init() {
+        super.init()
+        let config = URLSessionConfiguration.background(withIdentifier: "com.homestead.harbordesk.chunks")
+        config.isDiscretionary = false
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 1800
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }
+
+    func upload(_ request: URLRequest, from file: URL) async throws {
+        let task = session.uploadTask(with: request, fromFile: file)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                lock.withLock { waiting[task.taskIdentifier] = c }
+                if Task.isCancelled {
+                    lock.withLock { waiting.removeValue(forKey: task.taskIdentifier) }?.resume(throwing: CancellationError())
+                    task.cancel()
+                } else { task.resume() }
+            }
+        } onCancel: { task.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let c = lock.withLock({ waiting.removeValue(forKey: task.taskIdentifier) }) else { return }
+        if let error { c.resume(throwing: error) }
+        else if let code = (task.response as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) { c.resume() }
+        else { c.resume(throwing: URLError(.badServerResponse)) }
     }
 }

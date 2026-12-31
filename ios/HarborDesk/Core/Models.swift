@@ -740,6 +740,11 @@ struct WorkspaceTask: Codable, Identifiable {
     let speedBps: Double?
     let output: String?
     let canCancel: Bool?
+    let canPause: Bool?
+    let paused: Bool?
+    let canRetry: Bool?
+    let itemCount: Int?
+    let doneItems: Int?
 
     var isActive: Bool { status == "queued" || status == "running" }
 }

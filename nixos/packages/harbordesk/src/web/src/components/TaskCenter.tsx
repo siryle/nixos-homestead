@@ -74,6 +74,21 @@ export function TasksView({
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [error, setError] = useState('');
+  const [limits, setLimits] = useState<{ concurrent: number; rate: number } | null>(null);
+  const selectedSummary = tasks.find((t) => t.id === selectedId) ?? null;
+  const selectedActive = Boolean(selectedSummary && isActive(selectedSummary.status));
+  async function control(task: WorkspaceTask, action: string) {
+    try {
+      const next = await request<{ id: string }>(
+        `/api/harbordesk/tasks/${encodeURIComponent(task.id)}/${action}`,
+        { method: 'POST', body: '{}' },
+      );
+      setSelectedId(next.id);
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
   const [cancelTarget, setCancelTarget] = useState<WorkspaceTask | null>(null);
 
   useEffect(() => {
@@ -116,7 +131,7 @@ export function TasksView({
     });
     stream.onerror = () => { if (alive) setError('任务日志连接中断，正在重连…'); };
     return () => { alive = false; stream.close(); };
-  }, [selectedId]);
+  }, [selectedId, selectedActive]);
 
   const visible = tasks.filter(
     (t) =>
@@ -124,7 +139,6 @@ export function TasksView({
       (sourceFilter === 'all' || t.source === sourceFilter),
   );
   const runningCount = tasks.filter((t) => isActive(t.status)).length;
-  const selectedSummary = tasks.find((t) => t.id === selectedId) ?? null;
   const activeTask =
     detail && detail.id === selectedId ? detail : selectedSummary;
 
@@ -145,13 +159,22 @@ export function TasksView({
                 connected ? 'bg-[var(--success)]' : 'bg-[var(--fg-3)]'
               }`}
             />
-            {connected
-              ? runningCount > 0
-                ? `${runningCount} 项执行中`
-                : '实时同步'
-              : '连接中'}
+            {connected ? (runningCount > 0 ? `${runningCount} 项执行中` : '实时同步') : '连接中'}
           </span>
         </div>
+        {admin && (
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() =>
+              void request<{ concurrent: number; rate: number }>('/api/harbordesk/tasks/limits')
+                .then(setLimits)
+                .catch((e) => setError(e.message))
+            }
+          >
+            传输设置
+          </button>
+        )}
         <button
           type="button"
           className={`inline-flex items-center gap-1.5 h-8 ${buttonClass}`}
@@ -172,17 +195,63 @@ export function TasksView({
           <Trash2 className="w-3.5 h-3.5" /> 清除已完成
         </button>
       </header>
+      {limits && (
+        <form
+          className="flex flex-wrap items-center gap-4 px-6 py-2 text-xs"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void request('/api/harbordesk/tasks/limits', {
+              method: 'POST',
+              body: JSON.stringify(limits),
+            })
+              .then(() => setLimits(null))
+              .catch((e) => setError(e.message));
+          }}
+        >
+          <label>
+            后台队列并发{' '}
+            <input
+              type="number"
+              min={1}
+              max={4}
+              required
+              className="w-14 ml-2"
+              value={limits.concurrent}
+              onChange={(e) => setLimits({ ...limits, concurrent: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            复制、移动、解压单任务限速（MiB/s）
+            <input
+              type="number"
+              min={0}
+              max={1024}
+              required
+              className="w-20 ml-2"
+              value={limits.rate}
+              onChange={(e) => setLimits({ ...limits, rate: Number(e.target.value) })}
+            />
+          </label>
+          <span>0 不限速 · 重启后恢复默认</span>
+          <button className={buttonClass}>应用</button>
+          <button type="button" className={buttonClass} onClick={() => setLimits(null)}>
+            关闭
+          </button>
+        </form>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 min-h-[48px] border-b border-[var(--border)] shrink-0">
         <div className="flex flex-wrap items-center gap-1">
-          {([
-            ['all', '全部'],
-            ['running', '执行中'],
-            ['queued', '排队中'],
-            ['success', '已完成'],
-            ['error', '失败'],
-            ['canceled', '已取消'],
-          ] as const).map(([id, label]) => (
+          {(
+            [
+              ['all', '全部'],
+              ['running', '执行中'],
+              ['queued', '排队中'],
+              ['success', '已完成'],
+              ['error', '失败'],
+              ['canceled', '已取消'],
+            ] as const
+          ).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -200,14 +269,16 @@ export function TasksView({
 
         {admin && (
           <div className="inline-flex h-[30px] items-center p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-xs">
-            {([
-              ['all', '全部来源'],
-              ['files', '文件'],
-              ['containers', '容器'],
-              ['scripts', '脚本'],
-              ['backup', '备份'],
-              ['system', '工作台'],
-            ] as const).map(([id, label]) => (
+            {(
+              [
+                ['all', '全部来源'],
+                ['files', '文件'],
+                ['containers', '容器'],
+                ['scripts', '脚本'],
+                ['backup', '备份'],
+                ['system', '工作台'],
+              ] as const
+            ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -252,7 +323,7 @@ export function TasksView({
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${statusBadgeClass(task.status)}`}
                   >
-                    {STATUS_LABELS[task.status] ?? task.status}
+                    {task.paused ? '已暂停' : (STATUS_LABELS[task.status] ?? task.status)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-[var(--fg-3)] font-mono-num">
@@ -276,7 +347,8 @@ export function TasksView({
                     {(task.progress > 0 || (task.totalBytes ?? 0) > 0) && (
                       <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-num text-[var(--fg-3)]">
                         <span>
-                          {formatTaskBytes(task) || (task.status === 'queued' ? '等待开始' : '处理中')}
+                          {formatTaskBytes(task) ||
+                            (task.status === 'queued' ? '等待开始' : '处理中')}
                           {formatTaskSpeed(task) ? ` · ${formatTaskSpeed(task)}` : ''}
                         </span>
                         <span>{Math.min(100, Math.round(task.progress))}%</span>
@@ -288,9 +360,7 @@ export function TasksView({
             );
           })}
           {!visible.length && (
-            <div className="py-16 text-center text-xs text-[var(--fg-3)]">
-              暂无符合条件的任务
-            </div>
+            <div className="py-16 text-center text-xs text-[var(--fg-3)]">暂无符合条件的任务</div>
           )}
         </aside>
 
@@ -322,6 +392,29 @@ export function TasksView({
                 </div>
               )}
             </div>
+            {!!activeTask?.itemCount && (
+              <span className="text-xs">
+                {activeTask.doneItems ?? 0} / {activeTask.itemCount} 项
+              </span>
+            )}
+            {activeTask?.canPause && (
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={() => void control(activeTask, activeTask.paused ? 'resume' : 'pause')}
+              >
+                {activeTask.paused ? '继续' : '暂停'}
+              </button>
+            )}
+            {activeTask?.canRetry && selectedSummary?.canRetry && (
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={() => void control(activeTask, 'retry')}
+              >
+                重试未完成项
+              </button>
+            )}
             {activeTask?.canCancel && (
               <button
                 type="button"
@@ -349,10 +442,10 @@ export function TasksView({
           message="将取消排队任务或中止执行中的操作，请在终止后核对实际资源状态。"
           onClose={() => setCancelTarget(null)}
           onSubmit={async () => {
-            await request(
-              `/api/harbordesk/tasks/${encodeURIComponent(cancelTarget.id)}/cancel`,
-              { method: 'POST', body: '{}' },
-            );
+            await request(`/api/harbordesk/tasks/${encodeURIComponent(cancelTarget.id)}/cancel`, {
+              method: 'POST',
+              body: '{}',
+            });
           }}
         />
       )}

@@ -20,6 +20,7 @@ id_rsa
 
 # Virtual machine artifacts stay outside the source repository
 *.iso
+*.iso.release
 *.vmdk
 *.vmem
 *.vmss

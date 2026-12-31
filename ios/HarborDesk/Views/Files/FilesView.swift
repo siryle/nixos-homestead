@@ -3,6 +3,29 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct PickedMedia: Transferable, Sendable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .data) { received in
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension(received.file.pathExtension)
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return PickedMedia(url: dest)
+        }
+    }
+}
+
+private enum UploadSource {
+    case photo(PhotosPickerItem, String)
+    case file(URL)
+    var name: String {
+        switch self {
+        case .photo(_, let name): return name
+        case .file(let url): return url.lastPathComponent
+        }
+    }
+}
+
 private enum FilesSectionMode: String, CaseIterable {
     case browse
     case starred
@@ -44,6 +67,10 @@ struct FilesView: View {
     @State private var createdShareURL: String?
 
     // Uploads (PhotosPicker + iOS Files importer)
+    @State private var uploadTask: Task<Void, Never>?
+    @State private var retryBatch: [UploadSource] = []
+    @State private var retryDestination: (mount: String, folder: String, profile: String)?
+    @State private var uploadErrors: [String] = []
     @State private var showPhotoPicker: Bool = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter: Bool = false
@@ -80,6 +107,12 @@ struct FilesView: View {
                     }
                     if let uploadStatusText {
                         uploadProgressBanner(uploadStatusText)
+                    } else if let dest = retryDestination, !retryBatch.isEmpty, dest.profile == appState.activeProfile.id {
+                        DisclosureGroup("未上传 \(retryBatch.count) 项") {
+                            ForEach(uploadErrors.indices, id: \.self) { Text(uploadErrors[$0]).font(.caption) }
+                            Button("重试未完成项") { startUpload(retryBatch, mount: dest.mount, folder: dest.folder) }
+                            Button("清除本地列表") { retryBatch = []; uploadErrors = [] }
+                        }.padding(.horizontal)
                     }
 
                     contentArea
@@ -192,7 +225,8 @@ struct FilesView: View {
                 guard !items.isEmpty else { return }
                 let copy = items
                 selectedPhotoItems = []
-                Task { await uploadPhotoItems(copy) }
+                let batch = UUID().uuidString.prefix(8)
+                startUpload(copy.enumerated().map { .photo($0.element, "IMG_\(batch)_\($0.offset + 1)") }, mount: activeMount?.id, folder: currentFolder)
             }
             .fileImporter(
                 isPresented: $showFileImporter,
@@ -200,7 +234,7 @@ struct FilesView: View {
                 allowsMultipleSelection: true
             ) { result in
                 if case .success(let urls) = result {
-                    Task { await uploadFileURLs(urls) }
+                    startUpload(urls.map(UploadSource.file), mount: activeMount?.id, folder: currentFolder)
                 }
             }
             .alert("新建文件夹", isPresented: $showNewFolderAlert) {
@@ -384,6 +418,7 @@ struct FilesView: View {
                 .foregroundStyle(HDTheme.fg)
                 .lineLimit(1)
             Spacer()
+            Button("取消") { uploadTask?.cancel() }
             Text("\(Int((uploadProgress * 100).rounded()))%")
                 .font(.caption2.monospaced().weight(.bold))
                 .foregroundStyle(HDTheme.accent)
@@ -539,9 +574,9 @@ struct FilesView: View {
                                 }
                                 Spacer()
                                 HStack(spacing: 8) {
-                                    if let token = share.token {
+                                    if let link = appState.api.shareLink(share) {
                                         Button {
-                                            UIPasteboard.general.string = "\(appState.api.baseURL.absoluteString)/s/\(token)"
+                                            UIPasteboard.general.string = link
                                             appState.showToast("已复制分享链接")
                                         } label: {
                                             Image(systemName: "doc.on.doc")
@@ -552,9 +587,11 @@ struct FilesView: View {
                                     }
                                     Button(role: .destructive) {
                                         Task {
-                                            try? await appState.api.deleteShare(id: share.id)
-                                            appState.showToast("已取消外链分享")
-                                            await reloadCurrentView()
+                                            do {
+                                                try await appState.api.deleteShare(id: share.id)
+                                                appState.showToast("已取消外链分享")
+                                                await reloadCurrentView()
+                                            } catch { appState.showToast(error.localizedDescription, isError: true) }
                                         }
                                     } label: {
                                         Image(systemName: "trash")
@@ -596,9 +633,11 @@ struct FilesView: View {
                                 Spacer()
                                 Button("还原") {
                                     Task {
-                                        try? await appState.api.restoreTrashItem(id: item.id)
+                                        do {
+                                            try await appState.api.restoreTrashItem(id: item.id)
                                         appState.showToast("已还原「\(item.displayName)」")
                                         await reloadCurrentView()
+                                        } catch { appState.showToast(error.localizedDescription, isError: true) }
                                     }
                                 }
                                 .font(.caption.weight(.semibold))
@@ -800,18 +839,17 @@ struct FilesView: View {
         }
 
         do {
-            let cacheKey = "\(mid)::\(file.relPath)::\(file.size)::\(file.modTime ?? "")"
+            let cacheKey = file.modTime.flatMap { $0.isEmpty ? nil : "\(appState.activeProfile.id)::\(mid)::\(file.relPath)::\(file.size)::\($0)" } ?? ""
             let localURL = try await appState.api.downloadFileForPreview(
                 mountId: mid,
                 relPath: file.relPath,
                 fileName: file.name,
                 sizeHint: file.size,
-                cacheKey: cacheKey
+                cacheKey: cacheKey,
+                download: true
             ) { done, total in
-                Task { @MainActor in
-                    previewReceivedBytes = done
-                    if total > 0 { previewTotalBytes = total }
-                }
+                previewReceivedBytes = done
+                if total > 0 { previewTotalBytes = total }
             }
             try Task.checkCancellation()
             shareDownloadItem = ShareFileItem(url: localURL)
@@ -847,7 +885,7 @@ struct FilesView: View {
                 return
             }
 
-            let cacheKey = "\(mid)::\(file.relPath)::\(file.size)::\(file.modTime ?? "")"
+            let cacheKey = file.modTime.flatMap { $0.isEmpty ? nil : "\(appState.activeProfile.id)::\(mid)::\(file.relPath)::\(file.size)::\($0)" } ?? ""
             let localURL = try await appState.api.downloadFileForPreview(
                 mountId: mid,
                 relPath: file.relPath,
@@ -855,10 +893,8 @@ struct FilesView: View {
                 sizeHint: file.size,
                 cacheKey: cacheKey
             ) { done, total in
-                Task { @MainActor in
-                    previewReceivedBytes = done
-                    if total > 0 { previewTotalBytes = total }
-                }
+                previewReceivedBytes = done
+                if total > 0 { previewTotalBytes = total }
             }
             try Task.checkCancellation()
             quickLookURL = localURL
@@ -935,52 +971,62 @@ struct FilesView: View {
         }
     }
 
-    private func uploadPhotoItems(_ items: [PhotosPickerItem]) async {
-        guard let mid = activeMount?.id else { return }
+    private func startUpload(_ items: [UploadSource], mount: String?, folder: String) {
+        guard let mount, uploadTask == nil, !items.isEmpty else { return }
+        let api = appState.api
+        let profile = appState.activeProfile.id
+        retryDestination = (mount, folder, profile)
+        retryBatch = []
+        uploadErrors = []
         uploadProgress = 0
-        for (idx, item) in items.enumerated() {
-            uploadStatusText = "正在准备相册文件 (\(idx + 1)/\(items.count))…"
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                let stamp = Int(Date().timeIntervalSince1970)
-                let filename = "IMG_\(stamp)_\(idx + 1).\(ext)"
-                uploadStatusText = "正在上传 \(filename) (\(idx + 1)/\(items.count))"
-                try await appState.api.uploadData(mountId: mid, folder: currentFolder, fileName: filename, data: data) { p in
-                    Task { @MainActor in
-                        uploadProgress = (Double(idx) + p) / Double(items.count)
-                    }
+        uploadStatusText = "正在准备上传…"
+        uploadTask = Task { @MainActor in
+            defer { uploadStatusText = nil; uploadTask = nil }
+            var succeeded = 0
+            var failures: [UploadSource] = []
+            for (idx, item) in items.enumerated() {
+                guard !Task.isCancelled, appState.api === api else {
+                    failures.append(contentsOf: items.dropFirst(idx))
+                    break
                 }
-            } catch {
-                appState.showToast("上传失败：\(error.localizedDescription)", isError: true)
-            }
-        }
-        uploadStatusText = nil
-        appState.showToast("相册上传完成")
-        await reloadCurrentView()
-    }
-
-    private func uploadFileURLs(_ urls: [URL]) async {
-        guard let mid = activeMount?.id else { return }
-        uploadProgress = 0
-        for (idx, url) in urls.enumerated() {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let name = url.lastPathComponent
-                uploadStatusText = "正在上传 \(name) (\(idx + 1)/\(urls.count))"
-                try await appState.api.uploadData(mountId: mid, folder: currentFolder, fileName: name, data: data) { p in
-                    Task { @MainActor in
-                        uploadProgress = (Double(idx) + p) / Double(urls.count)
+                uploadStatusText = "\(idx + 1)/\(items.count) · \(item.name)"
+                do {
+                    let url: URL
+                    let filename: String
+                    let temporary: Bool
+                    switch item {
+                    case .photo(let picker, let name):
+                        guard let picked = try await picker.loadTransferable(type: PickedMedia.self) else { throw URLError(.cannotDecodeContentData) }
+                        url = picked.url
+                        let ext = url.pathExtension.isEmpty ? (picker.supportedContentTypes.first?.preferredFilenameExtension ?? "bin") : url.pathExtension
+                        filename = name + "." + ext
+                        temporary = true
+                    case .file(let selected):
+                        url = selected
+                        filename = item.name
+                        temporary = false
                     }
+                    let scoped = !temporary && url.startAccessingSecurityScopedResource()
+                    defer {
+                        if temporary { try? FileManager.default.removeItem(at: url) }
+                        if scoped { url.stopAccessingSecurityScopedResource() }
+                    }
+                    let count = items.count
+                    try await api.uploadFile(mountId: mount, folder: folder, fileName: filename, fileURL: url, profileID: profile) { progress in
+                        uploadProgress = (Double(idx) + progress) / Double(count)
+                    }
+                    succeeded += 1
+                } catch {
+                    failures.append(item)
+                    if error is CancellationError { continue }
+                    uploadErrors.append("\(item.name) · \(error.localizedDescription)")
                 }
-            } catch {
-                appState.showToast("上传失败：\(error.localizedDescription)", isError: true)
             }
+            retryBatch = failures
+            guard appState.api === api else { return }
+            let skipped = items.count - succeeded - uploadErrors.count
+            appState.showToast("上传成功 \(succeeded) 项，失败 \(uploadErrors.count) 项，跳过 \(skipped) 项", isError: !failures.isEmpty)
+            await reloadCurrentView()
         }
-        uploadStatusText = nil
-        appState.showToast("文件上传完成")
-        await reloadCurrentView()
     }
 }

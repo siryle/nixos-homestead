@@ -39,6 +39,11 @@ type workspaceTask struct {
 	TotalBytes int64   `json:"totalBytes,omitempty"`
 	SpeedBps   int64   `json:"speedBps,omitempty"`
 	Output     string  `json:"output,omitempty"`
+	CanPause   bool    `json:"canPause,omitempty"`
+	Paused     bool    `json:"paused,omitempty"`
+	CanRetry   bool    `json:"canRetry,omitempty"`
+	ItemCount  int     `json:"itemCount,omitempty"`
+	DoneItems  int     `json:"doneItems,omitempty"`
 	CanCancel  bool    `json:"canCancel"`
 }
 
@@ -93,7 +98,12 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 				output += "\n" + task.Error
 			}
 		}
+		finished := ""
+		if !taskActive(status) {
+			finished = task.UpdatedAt.UTC().Format(time.RFC3339Nano)
+		}
 		items = append(items, workspaceTask{
+			FinishedAt: finished, Paused: task.Paused, CanPause: task.CanPause && status == "running", CanRetry: task.CanRetry, ItemCount: task.ItemCount, DoneItems: task.DoneItems,
 			ID:         "task:" + task.ID,
 			Source:     source,
 			Type:       task.Type,
@@ -105,7 +115,7 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 			TotalBytes: task.TotalBytes,
 			SpeedBps:   task.SpeedBps,
 			Output:     output,
-			CanCancel:  taskActive(status) && (source == "files" || source == "scripts" || source == "backup"),
+			CanCancel:  taskActive(status) && task.Type != "upload" && (source == "files" || source == "scripts" || source == "backup"),
 		})
 	}
 	if user.Role == "admin" && s.spApp != nil {
@@ -133,6 +143,34 @@ func (s *Server) workspaceTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, action := r.PathValue("id"), r.PathValue("action")
+	if id == "limits" && action == "" && user.Role == "admin" && (r.Method == "POST" || r.Method == "GET") {
+		if r.Method == "POST" {
+			var v struct {
+				Concurrent int   `json:"concurrent"`
+				Rate       int64 `json:"rate"`
+			}
+			if !managementOriginOK(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&v) != nil || !s.fsServer.Tasks.SetLimits(v.Concurrent, v.Rate) {
+				writeJSON(w, 400, map[string]string{"error": "并发数或限速无效"})
+				return
+			}
+		}
+		n, rate := s.fsServer.Tasks.Limits()
+		writeJSON(w, 200, map[string]any{"concurrent": n, "rate": rate >> 20})
+		return
+	}
+	if r.Method == "POST" && strings.HasPrefix(id, "task:") && (action == "pause" || action == "resume" || action == "retry") {
+		if !managementOriginOK(r) {
+			writeJSON(w, 403, map[string]string{"error": "拒绝跨站请求"})
+			return
+		}
+		next, err := s.fsServer.Tasks.Control(strings.TrimPrefix(id, "task:"), user.ID, user.Role == "admin", action)
+		if err != nil {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]string{"id": "task:" + next})
+		return
+	}
 	if id == "finished" && r.Method == "DELETE" {
 		if user.Role == "admin" && s.spApp != nil {
 			if err := s.spApp.ClearFinishedTasks(); err != nil {

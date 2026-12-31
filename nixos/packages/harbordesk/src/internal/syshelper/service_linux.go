@@ -106,12 +106,46 @@ func NewService(cfg Config) (*Service, error) {
 	return &Service{cfg: cfg, allowedUIDs: allowedUIDs}, nil
 }
 
+// The default directory belongs to this service. A custom directory may be shared
+// (for example /tmp); never change its permissions or ownership if it already exists.
+func prepareSocketDir(socket string) (bool, error) {
+	dir := filepath.Dir(socket)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		return false, err
+	}
+	err := os.Mkdir(dir, 0o750)
+	if err == nil {
+		return true, nil
+	}
+	if !os.IsExist(err) {
+		return false, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("socket 父路径必须是目录")
+	}
+	return dir == filepath.Dir(DefaultSocketPath), nil
+}
+
 func (s *Service) Serve(ctx context.Context) error {
 	sockDir := filepath.Dir(s.cfg.SocketPath)
-	if err := os.MkdirAll(sockDir, 0o750); err != nil {
+	owned, err := prepareSocketDir(s.cfg.SocketPath)
+	if err != nil {
 		return fmt.Errorf("创建 socket 目录失败: %w", err)
 	}
-	_ = os.Remove(s.cfg.SocketPath)
+	if info, err := os.Lstat(s.cfg.SocketPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("拒绝覆盖已有的非 socket 文件")
+		}
+		if err := os.Remove(s.cfg.SocketPath); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	oldUmask := syscall.Umask(0o017)
 	ln, err := net.Listen("unix", s.cfg.SocketPath)
 	syscall.Umask(oldUmask)
@@ -126,14 +160,18 @@ func (s *Service) Serve(ctx context.Context) error {
 	if s.cfg.SocketGroup != "" {
 		if grp, err := user.LookupGroup(s.cfg.SocketGroup); err == nil {
 			if gid, err := strconv.Atoi(grp.Gid); err == nil {
-				_ = os.Chown(sockDir, 0, gid)
+				if owned {
+					_ = os.Chown(sockDir, 0, gid)
+				}
 				_ = os.Chown(s.cfg.SocketPath, 0, gid)
 			}
 		} else {
 			log.Printf("[syshelper] warning: group %q not found: %v", s.cfg.SocketGroup, err)
 		}
 	}
-	_ = os.Chmod(sockDir, 0o750)
+	if owned {
+		_ = os.Chmod(sockDir, 0o750)
+	}
 	_ = os.Chmod(s.cfg.SocketPath, 0o660)
 
 	go func() {

@@ -156,7 +156,7 @@ func TestSystemPowerForceDispatchAndBypass(t *testing.T) {
 		}
 	}
 	// Pretend harbordesk-nixos-job.service is active.
-	writeStub("systemctl", `if [ "$1" = "is-active" ]; then echo active; exit 0; fi; exit 0`)
+	writeStub("systemctl", `if [ "$1" = "is-active" ]; then echo active; exit 0; fi; if [ "$1" = "show" ]; then echo inactive; fi`)
 	writeStub("systemd-run", "exit 0")
 	t.Setenv("PATH", binDir)
 
