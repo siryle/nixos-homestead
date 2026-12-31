@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -131,15 +130,7 @@ func TestBackupTargetConfigBuildersAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected sftp extra args: err=%v extra=%v", err, sftpExtra)
 	}
 
-	// 4. Rclone visual WebDAV builder calls rclone obscure and synthesizes valid INI.
-	var obscureCalled bool
-	mgr.runCmd = func(_ context.Context, name string, args []string, _ []string) (string, error) {
-		if name == "rclone" && len(args) == 2 && args[0] == "obscure" && args[1] == "dav-plain-pw" {
-			obscureCalled = true
-			return "OBSCURED_TOKEN", nil
-		}
-		return "", os.ErrInvalid
-	}
+	// 4. Rclone visual WebDAV builder obscures password in-process (including leading '-') and synthesizes valid INI.
 	rcTarget, rcCfg, err := buildTargetFromConfig("restic", nil, &BackupTargetConfig{
 		Type:           "rclone",
 		RcloneRemote:   "alist",
@@ -148,7 +139,7 @@ func TestBackupTargetConfigBuildersAndSecurity(t *testing.T) {
 		WebDAVURL:      "https://dav.example.com/dav",
 		WebDAVVendor:   "other",
 		WebDAVUser:     "sean",
-		WebDAVPassword: "dav-plain-pw",
+		WebDAVPassword: "-dav-plain-pw",
 	}, false)
 	if err != nil {
 		t.Fatalf("rclone webdav build failed: %v", err)
@@ -160,17 +151,67 @@ func TestBackupTargetConfigBuildersAndSecurity(t *testing.T) {
 		Kind:         "restic",
 		Target:       rcTarget,
 		TargetConfig: rcCfg,
+		RcloneConfig: "[alist]\ntype = local\n\n[other]\ntype = memory\n",
 	})
-	if err != nil || !obscureCalled || !strings.Contains(conf, "pass = OBSCURED_TOKEN") || strings.Contains(conf, "dav-plain-pw") {
-		t.Fatalf("unexpected generated webdav conf: err=%v obscure=%v conf=%q", err, obscureCalled, conf)
+	if err != nil || !strings.Contains(conf, "type = webdav") || !strings.Contains(conf, "pass = ") || strings.Contains(conf, "-dav-plain-pw") {
+		t.Fatalf("unexpected generated webdav conf: err=%v conf=%q", err, conf)
+	}
+	if strings.Contains(conf, "type = local") || !strings.Contains(conf, "[other]") {
+		t.Fatalf("expected stale [alist] stripped while keeping [other], got %q", conf)
 	}
 	if err := validateRcloneConfig(conf, mgr.dataDir); err != nil {
 		t.Fatalf("generated rclone conf rejected: %v", err)
 	}
 
-	// 5. Reject INI/newline injection and embedded credentials in URLs.
+	// 4b. IPv6 Restic SFTP brackets host; Rclone SFTP preserves leading '/' for absolute paths.
+	v6Target, _, err := buildTargetFromConfig("restic", nil, &BackupTargetConfig{
+		Type:        "sftp",
+		SFTPHost:    "2001:db8::1",
+		SFTPPort:    2222,
+		SFTPUser:    "bak",
+		SFTPPath:    "/srv/my backups/nas",
+		SFTPKeyPath: "/root/.ssh/id_ed25519",
+	}, false)
+	if err != nil || v6Target != "sftp://bak@[2001:db8::1]:2222//srv/my%20backups/nas" {
+		t.Fatalf("unexpected ipv6 sftp target: err=%v target=%q", err, v6Target)
+	}
+	rcSftpTarget, _, err := buildTargetFromConfig("rclone", nil, &BackupTargetConfig{
+		Type:         "sftp",
+		SFTPHost:     "nas.local",
+		SFTPUser:     "bak",
+		SFTPPath:     "/srv/backups/nas",
+		SFTPPassword: "pw",
+	}, false)
+	if err != nil || rcSftpTarget != "hd_sftp:/srv/backups/nas" {
+		t.Fatalf("expected absolute rclone sftp path preserved, err=%v target=%q", err, rcSftpTarget)
+	}
+
+	// 4c. PUT omitting targetConfig preserves stored TargetConfig and secrets.
+	baseJob := DataBackupJobStored{
+		ID:             "bk-1",
+		Name:           "S3 Job",
+		Kind:           "restic",
+		SourcePaths:    []string{"/srv/storage"},
+		Target:         target,
+		TargetConfig:   cfg,
+		ResticPassword: "repo-pw",
+		Schedule:       "0 3 * * *",
+	}
+	updated, err := applyDataBackupJobInput(baseJob, DataBackupJobInput{
+		Name:        "S3 Job",
+		Kind:        "restic",
+		SourcePaths: []string{"/srv/storage"},
+		Target:      target,
+		Schedule:    "0 4 * * *",
+	}, false, "2026-12-31T00:00:00Z")
+	if err != nil || updated.TargetConfig == nil || updated.TargetConfig.S3SecretKey != "SECRET_S3_VALUE" {
+		t.Fatalf("expected PUT without targetConfig to preserve secrets, err=%v cfg=%+v", err, updated.TargetConfig)
+	}
+
+	// 5. Reject INI/newline injection and embedded credentials in URLs (including S3 endpoint).
 	for _, bad := range []*BackupTargetConfig{
 		{Type: "s3", S3Bucket: "b", S3AccessKey: "ak\ntype=local", S3SecretKey: "sk"},
+		{Type: "s3", S3Endpoint: "https://ak:sk@s3.example.com", S3Bucket: "b", S3AccessKey: "ak", S3SecretKey: "sk"},
 		{Type: "rest", RESTURL: "https://user:pass@backup.example.com/repo"},
 		{Type: "rclone", RcloneRemote: "bad remote", RcloneBackend: "custom", RclonePath: "x"},
 		{Type: "rclone", RcloneRemote: "ok", RcloneBackend: "webdav", RclonePath: "x", WebDAVURL: "https://u:p@dav.example.com", WebDAVUser: "u", WebDAVPassword: "p"},

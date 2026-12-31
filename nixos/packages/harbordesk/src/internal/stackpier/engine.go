@@ -39,6 +39,7 @@ type sample struct {
 	value           []containerStat
 	at, attemptedAt time.Time
 	pending         bool
+	recheck         bool
 	err             string
 }
 type collection struct {
@@ -194,7 +195,14 @@ func (e *Engine) RefreshSamplesForce() {
 	e.refreshSamples(true)
 }
 
-func mergeContainerStats(prev, next []containerStat, activeIDs []string) []containerStat {
+const carriedContainerStatTTL = 30 * time.Second
+
+func mergeContainerStats(prev, next []containerStat, activeIDs []string, now time.Time) []containerStat {
+	for i := range next {
+		if next[i].At.IsZero() {
+			next[i].At = now
+		}
+	}
 	if len(activeIDs) == 0 {
 		return next
 	}
@@ -213,7 +221,9 @@ func mergeContainerStats(prev, next []containerStat, activeIDs []string) []conta
 			continue
 		}
 		if old, ok := matched(prev, id); ok {
-			out = append(out, old)
+			if old.At.IsZero() || now.Sub(old.At) <= carriedContainerStatTTL {
+				out = append(out, old)
+			}
 		}
 	}
 	return out
@@ -237,11 +247,19 @@ func (e *Engine) refreshSamples(force bool) {
 		if s.err != "" {
 			ttl = 5 * time.Second
 		}
-		if s.pending || (!force && !s.attemptedAt.IsZero() && e.clock().Sub(s.attemptedAt) < ttl) {
+		if s.pending {
+			if force {
+				s.recheck = true
+			}
+			continue
+		}
+		if !force && !s.attemptedAt.IsZero() && e.clock().Sub(s.attemptedAt) < ttl {
 			continue
 		}
 		s.pending = true
+		s.recheck = false
 		s.attemptedAt = e.clock()
+		useCache := !force && e.cache != nil && e.cacheGeneration == e.generation
 		cached := e.cache
 		api := e.api
 		e.wg.Add(1)
@@ -252,7 +270,7 @@ func (e *Engine) refreshSamples(force bool) {
 			var err error
 			if api != nil {
 				started := time.Now()
-				if cached != nil {
+				if useCache && cached != nil {
 					for _, c := range cached.Containers {
 						if c.State == "running" || c.State == "paused" {
 							activeIDs = append(activeIDs, c.ID)
@@ -302,16 +320,22 @@ func (e *Engine) refreshSamples(force bool) {
 				}
 			}
 			e.mu.Lock()
-			defer e.mu.Unlock()
+			now := e.clock()
 			if err != nil {
 				s.err = err.Error()
 			} else {
-				s.value = mergeContainerStats(s.value, values, activeIDs)
-				s.at = e.clock()
+				s.value = mergeContainerStats(s.value, values, activeIDs, now)
+				s.at = now
 				s.err = ""
 			}
 			e.snapshotSeq++
 			s.pending = false
+			recheck := s.recheck
+			s.recheck = false
+			e.mu.Unlock()
+			if recheck {
+				e.refreshSamples(true)
+			}
 		}()
 	}
 }

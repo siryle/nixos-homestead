@@ -165,7 +165,6 @@ export function StacksView({
     | 'converter'
   >(() => (initialTab && (initialTab !== 'cli' || live) ? initialTab : 'stacks'));
   const lastTabSeqRef = useRef(initialTabSeq);
-  const subMountedRef = useRef(false);
   useEffect(() => {
     if (!initialTabSeq || initialTabSeq === lastTabSeqRef.current) return;
     lastTabSeqRef.current = initialTabSeq;
@@ -174,17 +173,11 @@ export function StacksView({
       setShowVolCleanup(false);
     }
   }, [initialTab, initialTabSeq, live]);
-  useEffect(() => {
-    if (!subMountedRef.current) {
-      subMountedRef.current = true;
-      return;
-    }
-    if (!live || sub === 'converter' || sub === 'cli' || sub === 'maintenance') return;
-    window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
-  }, [sub, live]);
   const [autoDraft, setAutoDraft] = useState<DemoAutomation>(automation);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [volCleanBusy, setVolCleanBusy] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
   const [regPlatform, setRegPlatform] = useState<'Docker Hub' | 'GitHub (GHCR)' | 'Gitea' | '自定义 OCI'>('Docker Hub');
   const [regServer, setRegServer] = useState('docker.io');
   const [regUser, setRegUser] = useState('');
@@ -1681,15 +1674,18 @@ export function StacksView({
               </button>
               <button
                 type="button"
-                disabled={unusedVols.length === 0}
-                onClick={() =>
+                disabled={unusedVols.length === 0 || volCleanBusy}
+                onClick={() => {
+                  if (volCleanBusy) return;
+                  setVolCleanBusy(true);
                   void onAction('volumes.cleanup', { names: unusedVols })
                     .then(() => setShowVolCleanup(false))
                     .catch(() => {})
-                }
+                    .finally(() => setVolCleanBusy(false));
+                }}
                 className="h-8 px-3.5 rounded-lg bg-[var(--danger-btn)] hover:bg-[var(--danger-btn-hover)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors"
               >
-                确认删除清单（{unusedVols.length}）
+                {volCleanBusy ? '提交中…' : `确认删除清单（${unusedVols.length}）`}
               </button>
             </>
           }
@@ -1760,9 +1756,11 @@ export function StacksView({
                       <span className="text-[var(--fg-2)]">{s.desc}</span>
                     </span>
                   </span>
-                  <span className="text-[var(--fg-2)] font-mono-num">
-                    :{s.port}
-                  </span>
+                  {s.port > 0 && (
+                    <span className="text-[var(--fg-2)] font-mono-num">
+                      :{s.port}
+                    </span>
+                  )}
                 </label>
               );
             })}
@@ -1787,8 +1785,10 @@ export function StacksView({
               </button>
               <button
                 type="button"
-                disabled={!regServer.trim() || !regUser.trim() || !regPass}
+                disabled={!regServer.trim() || !regUser.trim() || !regPass || loginBusy}
                 onClick={() => {
+                  if (loginBusy) return;
+                  setLoginBusy(true);
                   void onAction('registry.login', {
                     platform: regPlatform,
                     server: regServer.trim(),
@@ -1799,11 +1799,12 @@ export function StacksView({
                       setLoginOpen(false);
                       setRegPass('');
                     })
-                    .catch(() => {});
+                    .catch(() => {})
+                    .finally(() => setLoginBusy(false));
                 }}
                 className="h-8 px-3.5 rounded-[10px] hd-btn-primary text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
-                保存并登录
+                {loginBusy ? '登录中…' : '保存并登录'}
               </button>
             </>
           }

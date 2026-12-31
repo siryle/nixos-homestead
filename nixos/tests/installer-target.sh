@@ -44,4 +44,19 @@ umount "$dir"
 # shellcheck disable=SC2034
 target_seq=0
 expect_block
+
+# Verify cleanup_install_mounts unmounts $RECOVERY_SCRATCH/original and preserves its files.
+RECOVERY_SCRATCH=$(mktemp -d ./recovery-scratch.XXXXXX)
+mkdir -p "$RECOVERY_SCRATCH/original"
+mount "$TARGET_DISK" "$RECOVERY_SCRATCH/original"
+echo "precious-data" > "$RECOVERY_SCRATCH/original/keep.txt"
+# shellcheck disable=SC1090
+source <(sed -n '/^cleanup_install_mounts() {/,/^}/p' "$installer")
+# shellcheck disable=SC2034
+part2="/dev/null"
+(set +e; false; cleanup_install_mounts)
+! mountpoint -q "$RECOVERY_SCRATCH/original" 2>/dev/null
+mount "$TARGET_DISK" "$dir"
+[[ "$(cat "$dir/keep.txt")" == "precious-data" ]]
+umount "$dir"
 echo 'DISK GUARDS PASS'

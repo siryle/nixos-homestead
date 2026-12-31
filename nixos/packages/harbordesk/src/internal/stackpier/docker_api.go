@@ -400,6 +400,7 @@ type containerStat struct {
 	HasCPU   bool
 	MemMB    float64
 	HasMemMB bool
+	At       time.Time
 }
 
 func (c *dockerAPIClient) containerStats(ctx context.Context, ids []string) ([]containerStat, error) {
@@ -893,6 +894,7 @@ func (e *Engine) streamEventsOnce() error {
 	e.mu.Lock()
 	e.eventsConnected = true
 	e.mu.Unlock()
+	e.Invalidate()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 	for scanner.Scan() {

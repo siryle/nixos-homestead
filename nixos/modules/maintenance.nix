@@ -3,22 +3,18 @@
 let
   homestead = config.homestead;
   cfg = homestead.maintenance;
-  adminName = homestead.admin.name;
-  alertQueuePath = "/var/lib/harbordesk-alerts";
+  alertEnqueue = homestead.harbordesk.alertEnqueueScript;
 
   # Always enqueue a SMART alert JSON for HarborDesk into /var/lib/harbordesk-alerts,
   # and optionally deliver via sendmail if cfg.smartd.email is configured.
   smartdNotify = pkgs.writeShellScript "harbordesk-smartd-notify" ''
     set -eu
-    admin_user=${lib.escapeShellArg adminName}
     email_to=${lib.escapeShellArg cfg.smartd.email}
-    queue_dir=${lib.escapeShellArg alertQueuePath}
 
     failtype="''${SMARTD_FAILTYPE:-Health}"
     device="''${SMARTD_DEVICESTRING:-''${SMARTD_DEVICE:-unknown}}"
     message="''${SMARTD_MESSAGE:-SMART alert triggered}"
     full_msg="''${SMARTD_FULLMESSAGE:-$message}"
-    at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
     safe_dev="$(printf '%s' "$device" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
     safe_fail="$(printf '%s' "$failtype" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
     dedup_key="smart:$safe_dev:$safe_fail"
@@ -38,33 +34,7 @@ let
 
     title="SMART alert ($failtype): $device"
 
-    can_queue=1
-    if [ ! -d "$queue_dir" ]; then
-      ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || can_queue=0
-    fi
-    if [ "$can_queue" -eq 1 ]; then
-      tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/smart-XXXXXX.json.tmp" 2>/dev/null || true)"
-      if [ -n "$tmp" ]; then
-        suffix="''${tmp##*/}"
-        suffix="''${suffix#smart-}"
-        suffix="''${suffix%.json.tmp}"
-        dest="$queue_dir/smart-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$$-$suffix.json"
-        if ${pkgs.jq}/bin/jq -n \
-          --arg event "smart" \
-          --arg severity "$severity" \
-          --arg title "$title" \
-          --arg body "$full_msg" \
-          --arg at "$at" \
-          --arg dedupKey "$dedup_key" \
-          '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
-          ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
-          ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
-          ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
-        else
-          ${pkgs.coreutils}/bin/rm -f "$tmp"
-        fi
-      fi
-    fi
+    ${alertEnqueue} "smart" "smart" "$severity" "$title" "$full_msg" "$dedup_key" "false" "1" || true
 
     if [ -n "$email_to" ]; then
       sendmail_bin="$(command -v sendmail 2>/dev/null || true)"
@@ -95,14 +65,7 @@ let
   harbordeskUnitAlert = pkgs.writeShellScript "harbordesk-unit-alert" ''
     set -eu
     unit="''${1:-unknown}"
-    admin_user=${lib.escapeShellArg adminName}
-    queue_dir=${lib.escapeShellArg alertQueuePath}
 
-    if [ ! -d "$queue_dir" ]; then
-      ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || exit 0
-    fi
-
-    at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
     safe_unit="$(printf '%s' "$unit" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
     title="系统服务异常：$unit"
     dedup_key="systemd:$unit"
@@ -119,39 +82,9 @@ let
       fi
     fi
 
-    tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/unit-XXXXXX.json.tmp" 2>/dev/null || true)"
-    if [ -z "$tmp" ]; then
-      exit 0
+    if ! ${alertEnqueue} "unit-$safe_unit" "systemd" "critical" "$title" "$body" "$dedup_key" "false" "1"; then
+      ${alertEnqueue} "unit-$safe_unit" "systemd" "critical" "$title" "Service $unit failed. Check: journalctl -u $unit -n 20 --no-pager" "$dedup_key" "false" "1" || true
     fi
-    suffix="''${tmp##*/}"
-    suffix="''${suffix#unit-}"
-    suffix="''${suffix%.json.tmp}"
-    dest="$queue_dir/unit-$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-$safe_unit-$$-$suffix.json"
-
-    if ! ${pkgs.jq}/bin/jq -n \
-      --arg event "systemd" \
-      --arg severity "critical" \
-      --arg title "$title" \
-      --arg body "$body" \
-      --arg at "$at" \
-      --arg dedupKey "$dedup_key" \
-      '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp" 2>/dev/null; then
-      # Fallback if journal output contains invalid UTF-8 bytes.
-      if ! ${pkgs.jq}/bin/jq -n \
-        --arg event "systemd" \
-        --arg severity "critical" \
-        --arg title "$title" \
-        --arg body "Service $unit failed. Check: journalctl -u $unit -n 20 --no-pager" \
-        --arg at "$at" \
-        --arg dedupKey "$dedup_key" \
-        '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp" 2>/dev/null; then
-        ${pkgs.coreutils}/bin/rm -f "$tmp"
-        exit 0
-      fi
-    fi
-    ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
-    ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
-    ${pkgs.coreutils}/bin/mv "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
   '';
 
   # Guard OnFailure attachment using homestead options directly to avoid module
@@ -220,7 +153,7 @@ in
       autodetected = smartdMonitoredOpts;
     };
     notifications = {
-      wall.enable = lib.mkIf (cfg.smartd.email == "") false;
+      wall.enable = false;
       # Mail delivery is performed inside smartdNotify so setting email never
       # disables HarborDesk alert-queue ingestion.
       mail.enable = false;
@@ -242,6 +175,12 @@ in
           serviceConfig = {
             Type = "oneshot";
             ExecStart = "${harbordeskUnitAlert} %i";
+            PrivateTmp = true;
+            ProtectHome = true;
+            NoNewPrivileges = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            SystemCallArchitectures = "native";
           };
         };
       })

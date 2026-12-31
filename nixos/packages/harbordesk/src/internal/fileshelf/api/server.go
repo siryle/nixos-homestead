@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.6.2"
+const Version = "1.6.3"
 
 type ctxKey string
 
@@ -51,6 +51,7 @@ type Server struct {
 	authLimiter  *auth.AttemptLimiter
 	shareLeaseMu sync.Mutex
 	shareLeases  map[string]time.Time
+	zipSem       chan struct{}
 }
 
 func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
@@ -114,11 +115,18 @@ func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {
 		WebDAV:      wd,
 		WebFS:       webFS,
 		authLimiter: limiter,
+		zipSem:      make(chan struct{}, 3),
 	}
 }
 
 func (s *Server) Close() error {
-	if s == nil || s.Indexer == nil {
+	if s == nil {
+		return nil
+	}
+	if s.Preview != nil {
+		s.Preview.Close()
+	}
+	if s.Indexer == nil {
 		return nil
 	}
 	return s.Indexer.Close()

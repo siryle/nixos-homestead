@@ -6,6 +6,7 @@ private enum MetricsRange: Int, CaseIterable, Identifiable {
     case sixHours = 6
     case oneDay = 24
     case sevenDays = 168
+    case thirtyDays = 720
 
     var id: Int { rawValue }
 
@@ -15,6 +16,7 @@ private enum MetricsRange: Int, CaseIterable, Identifiable {
         case .sixHours: return "6h"
         case .oneDay: return "24h"
         case .sevenDays: return "7d"
+        case .thirtyDays: return "30d"
         }
     }
 }
@@ -25,8 +27,19 @@ struct MonitorView: View {
     @State private var range: MetricsRange = .oneHour
     @State private var points: [MetricsPoint] = []
     @State private var isLoading: Bool = false
+    @State private var loadError: String?
 
     private var latestPoint: MetricsPoint? { points.last }
+
+    private func formatBpsAxis(_ bps: Double) -> String {
+        if bps >= 1024 * 1024 {
+            return String(format: "%.1fM", bps / (1024 * 1024))
+        }
+        if bps >= 1024 {
+            return String(format: "%.0fK", bps / 1024)
+        }
+        return String(format: "%.0fB", bps)
+    }
 
     var body: some View {
         NavigationStack {
@@ -180,32 +193,34 @@ struct MonitorView: View {
                     emptyChartPlaceholder
                 } else {
                     Chart(points) { pt in
-                        let rxMB = (pt.netRxBps ?? 0) / (1024 * 1024)
-                        let txMB = (pt.netTxBps ?? 0) / (1024 * 1024)
-                        AreaMark(
-                            x: .value("时间", pt.date),
-                            y: .value("下载", rxMB)
-                        )
-                        .foregroundStyle(HDTheme.success.opacity(0.18))
-                        .interpolationMethod(.catmullRom)
+                        if let rx = pt.netRxBps {
+                            AreaMark(
+                                x: .value("时间", pt.date),
+                                y: .value("下载", rx)
+                            )
+                            .foregroundStyle(HDTheme.success.opacity(0.18))
+                            .interpolationMethod(.catmullRom)
 
-                        LineMark(
-                            x: .value("时间", pt.date),
-                            y: .value("下载", rxMB),
-                            series: .value("方向", "下载")
-                        )
-                        .foregroundStyle(HDTheme.success)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
-                        .interpolationMethod(.catmullRom)
+                            LineMark(
+                                x: .value("时间", pt.date),
+                                y: .value("下载", rx),
+                                series: .value("方向", "下载")
+                            )
+                            .foregroundStyle(HDTheme.success)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .interpolationMethod(.catmullRom)
+                        }
 
-                        LineMark(
-                            x: .value("时间", pt.date),
-                            y: .value("上传", txMB),
-                            series: .value("方向", "上传")
-                        )
-                        .foregroundStyle(HDTheme.accent)
-                        .lineStyle(StrokeStyle(lineWidth: 1.7))
-                        .interpolationMethod(.catmullRom)
+                        if let tx = pt.netTxBps {
+                            LineMark(
+                                x: .value("时间", pt.date),
+                                y: .value("上传", tx),
+                                series: .value("方向", "上传")
+                            )
+                            .foregroundStyle(HDTheme.accent)
+                            .lineStyle(StrokeStyle(lineWidth: 1.7))
+                            .interpolationMethod(.catmullRom)
+                        }
                     }
                     .chartXAxis(.hidden)
                     .chartYAxis {
@@ -213,7 +228,7 @@ struct MonitorView: View {
                             AxisGridLine().foregroundStyle(HDTheme.border)
                             AxisValueLabel {
                                 if let n = val.as(Double.self) {
-                                    Text(String(format: "%.0fM", n)).font(.caption2.monospaced()).foregroundStyle(HDTheme.fgTertiary)
+                                    Text(formatBpsAxis(n)).font(.caption2.monospaced()).foregroundStyle(HDTheme.fgTertiary)
                                 }
                             }
                         }
@@ -241,25 +256,26 @@ struct MonitorView: View {
                     emptyChartPlaceholder
                 } else {
                     Chart(points) { pt in
-                        let readMB = (pt.diskReadBps ?? 0) / (1024 * 1024)
-                        let writeMB = (pt.diskWriteBps ?? 0) / (1024 * 1024)
-                        LineMark(
-                            x: .value("时间", pt.date),
-                            y: .value("读", readMB),
-                            series: .value("IO", "读")
-                        )
-                        .foregroundStyle(HDTheme.cyan)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
-                        .interpolationMethod(.catmullRom)
-
-                        LineMark(
-                            x: .value("时间", pt.date),
-                            y: .value("写", writeMB),
-                            series: .value("IO", "写")
-                        )
-                        .foregroundStyle(HDTheme.warning)
-                        .lineStyle(StrokeStyle(lineWidth: 1.8))
-                        .interpolationMethod(.catmullRom)
+                        if let readBps = pt.diskReadBps {
+                            LineMark(
+                                x: .value("时间", pt.date),
+                                y: .value("读", readBps),
+                                series: .value("IO", "读")
+                            )
+                            .foregroundStyle(HDTheme.cyan)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .interpolationMethod(.catmullRom)
+                        }
+                        if let writeBps = pt.diskWriteBps {
+                            LineMark(
+                                x: .value("时间", pt.date),
+                                y: .value("写", writeBps),
+                                series: .value("IO", "写")
+                            )
+                            .foregroundStyle(HDTheme.warning)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8))
+                            .interpolationMethod(.catmullRom)
+                        }
                     }
                     .chartXAxis(.hidden)
                     .chartYAxis {
@@ -267,7 +283,7 @@ struct MonitorView: View {
                             AxisGridLine().foregroundStyle(HDTheme.border)
                             AxisValueLabel {
                                 if let n = val.as(Double.self) {
-                                    Text(String(format: "%.0fM", n)).font(.caption2.monospaced()).foregroundStyle(HDTheme.fgTertiary)
+                                    Text(formatBpsAxis(n)).font(.caption2.monospaced()).foregroundStyle(HDTheme.fgTertiary)
                                 }
                             }
                         }
@@ -342,9 +358,10 @@ struct MonitorView: View {
                     HDCard(padding: 11) {
                         VStack(alignment: .leading, spacing: 6) {
                             let bk = appState.infra?.backup
+                            let bkAlert = bk?.lastStatus == "error" || bk?.needsAttention == true || (bk?.overdueCount ?? 0) > 0 || (bk?.unhealthyCount ?? 0) > 0
                             HDStatusPill(
-                                text: bk?.lastStatus == "error" ? "异常" : ((bk?.jobCount ?? 0) > 0 ? "正常" : "待配置"),
-                                tone: bk?.lastStatus == "error" ? .danger : ((bk?.jobCount ?? 0) > 0 ? .success : .neutral)
+                                text: bkAlert ? "需关注" : ((bk?.jobCount ?? 0) > 0 ? "正常" : "待配置"),
+                                tone: bkAlert ? .danger : ((bk?.jobCount ?? 0) > 0 ? .success : .neutral)
                             )
                             Text("数据备份")
                                 .font(.footnote.weight(.semibold))
@@ -364,13 +381,33 @@ struct MonitorView: View {
                     HDCard(padding: 11) {
                         VStack(alignment: .leading, spacing: 6) {
                             let ups = appState.infra?.ups
-                            let upsTone: HDPillTone = ups?.enabled != true ? .neutral : (ups?.state == "online" ? .success : .warning)
-                            let upsBadge = ups?.enabled != true ? "未启用" : (ups?.chargePct.map { "\(Int($0.rounded()))%" } ?? "在线")
+                            let upsTone: HDPillTone = {
+                                guard ups?.enabled == true else { return .neutral }
+                                switch ups?.state {
+                                case "online": return .success
+                                case "low_battery", "unreachable": return .danger
+                                case "on_battery": return .warning
+                                default: return .neutral
+                                }
+                            }()
+                            let upsBadge = ups?.enabled != true
+                                ? "未启用"
+                                : (ups?.state == "unreachable" ? "中断" : (ups?.chargePct.map { "\(Int($0.rounded()))%" } ?? "在线"))
+                            let upsSub: String = {
+                                guard ups?.enabled == true else { return "NUT 服务" }
+                                switch ups?.state {
+                                case "online": return "市电在线"
+                                case "on_battery": return "电池供电"
+                                case "low_battery": return "电量告急"
+                                case "unreachable": return "通信中断"
+                                default: return "状态未知"
+                                }
+                            }()
                             HDStatusPill(text: upsBadge, tone: upsTone)
                             Text("UPS 保护")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(HDTheme.fg)
-                            Text(ups?.enabled == true ? (ups?.state == "online" ? "市电在线" : "电池供电") : "NUT 服务")
+                            Text(upsSub)
                                 .font(.caption2)
                                 .foregroundStyle(HDTheme.fgSecondary)
                         }
@@ -410,6 +447,10 @@ struct MonitorView: View {
             Spacer()
             if isLoading {
                 ProgressView()
+            } else if let loadError {
+                Text("读取失败：\(loadError)")
+                    .font(.caption)
+                    .foregroundStyle(HDTheme.danger)
             } else {
                 Text("暂无历史采样数据")
                     .font(.caption)
@@ -425,14 +466,20 @@ struct MonitorView: View {
         defer { isLoading = false }
         let api = appState.api
         let hours = range.rawValue
-        async let histTask = try? api.fetchMetricsHistory(hours: hours)
         async let hwTask = try? api.fetchHardware()
         async let infraTask = try? api.fetchInfraStatus()
 
-        let (history, hardware, infra) = await (histTask, hwTask, infraTask)
-        guard appState.api === api, range.rawValue == hours, !Task.isCancelled else { return }
-        if let history { points = history.points ?? [] }
-        if let hardware { appState.hardware = hardware }
-        if let infra { appState.infra = infra }
+        do {
+            let history = try await api.fetchMetricsHistory(hours: hours)
+            let (hardware, infra) = await (hwTask, infraTask)
+            guard appState.api === api, range.rawValue == hours, !Task.isCancelled else { return }
+            points = history.points ?? []
+            loadError = nil
+            if let hardware { appState.hardware = hardware }
+            if let infra { appState.infra = infra }
+        } catch {
+            guard appState.api === api, range.rawValue == hours, !Task.isCancelled else { return }
+            loadError = error.localizedDescription
+        }
     }
 }

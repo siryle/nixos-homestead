@@ -983,20 +983,38 @@ export default function App() {
         }
         const message = await runLiveAction(type, payload);
         showToast(message);
-        window.dispatchEvent(new Event('harbordesk:files-refresh'));
-        if (authUser) {
-          const isDockerAction =
-            type.startsWith('stack.') ||
-            type.startsWith('container.') ||
-            type.startsWith('image.') ||
-            type.startsWith('volume') ||
-            type.startsWith('network.') ||
-            type.startsWith('registry.') ||
-            type.startsWith('updates.') ||
-            type === 'backup.create' ||
-            type === 'backup.restore' ||
-            type === 'backup.delete' ||
-            type === 'docker.cli';
+        const isDockerAction =
+          type.startsWith('stack.') ||
+          type.startsWith('container.') ||
+          type.startsWith('image.') ||
+          type.startsWith('volume') ||
+          type.startsWith('network.') ||
+          type.startsWith('registry.') ||
+          type.startsWith('updates.') ||
+          type === 'backup.create' ||
+          type === 'backup.restore' ||
+          type === 'backup.delete' ||
+          type === 'docker.cli';
+        if (!isDockerAction) {
+          window.dispatchEvent(new Event('harbordesk:files-refresh'));
+        }
+        const isAsyncDockerTaskAction =
+          type === 'stack.state' ||
+          type === 'stack.restart' ||
+          type === 'stack.update' ||
+          type === 'container.action' ||
+          type === 'image.pull' ||
+          type === 'image.push' ||
+          type === 'image.prune' ||
+          type === 'image.remove' ||
+          type === 'volumes.cleanup' ||
+          type === 'updates.check' ||
+          type === 'updates.auto' ||
+          type === 'backup.create' ||
+          type === 'backup.restore' ||
+          type === 'volume.backup' ||
+          type === 'docker.cli';
+        if (authUser && !isAsyncDockerTaskAction) {
           await refreshLive(authUser, isDockerAction ? { fresh: true } : undefined);
         }
       } catch (e) {

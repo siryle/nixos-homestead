@@ -2,15 +2,91 @@ package server
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	fsstore "harbordesk/internal/fileshelf/store"
 )
+
+// rcloneObscureKey is rclone's documented public fixed AES-256 key for config password obscuring.
+var rcloneObscureKey = []byte{
+	0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d,
+	0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9, 0x2b,
+	0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb,
+	0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95, 0xf6, 0x38,
+}
+
+func rcloneObscure(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
+	block, err := aes.NewCipher(rcloneObscureKey)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]byte, aes.BlockSize+len(plain))
+	iv := buf[:aes.BlockSize]
+	if _, err := io.ReadFull(rand.Reader, iv); err != nil {
+		return "", err
+	}
+	cipher.NewCTR(block, iv).XORKeyStream(buf[aes.BlockSize:], []byte(plain))
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func formatSFTPRclonePath(raw string) string {
+	p := path.Clean(strings.TrimSpace(raw))
+	if p == "" || p == "." {
+		return ""
+	}
+	return p
+}
+
+func encodeResticSFTPPath(raw string) string {
+	p := path.Clean(strings.TrimSpace(raw))
+	abs := strings.HasPrefix(p, "/")
+	trimmed := strings.TrimPrefix(p, "/")
+	var parts []string
+	if trimmed != "" && trimmed != "." {
+		for _, seg := range strings.Split(trimmed, "/") {
+			parts = append(parts, url.PathEscape(seg))
+		}
+	}
+	encoded := strings.Join(parts, "/")
+	if abs {
+		return "//" + encoded
+	}
+	return "/" + encoded
+}
+
+func stripINISection(conf, section string) string {
+	if strings.TrimSpace(conf) == "" || section == "" {
+		return strings.TrimSpace(conf)
+	}
+	targetHeader := "[" + strings.ToLower(strings.TrimSpace(section)) + "]"
+	var out []string
+	skipping := false
+	for _, line := range strings.Split(conf, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			skipping = strings.ToLower(trimmed) == targetHeader
+		}
+		if !skipping {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
 
 // BackupTargetConfig stores structured visual configuration for backup targets
 // (local / s3 / sftp / rest / rclone), eliminating the need to hand-write
@@ -267,6 +343,9 @@ func buildTargetFromConfig(kind string, prev *BackupTargetConfig, in *BackupTarg
 			if uerr != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 				return errors.New("S3 Endpoint 格式无效（例如 https://s3.example.com 或 s3.amazonaws.com）")
 			}
+			if u.User != nil {
+				return errors.New("请勿将 Access Key / Secret Key 写入 S3 Endpoint URL，请填写在下方密钥栏")
+			}
 			out.S3Endpoint = strings.TrimRight(u.String(), "/")
 		}
 		if strings.Contains(out.S3Bucket, "/") || strings.Contains(out.S3Bucket, "..") {
@@ -388,16 +467,11 @@ func buildTargetFromConfig(kind string, prev *BackupTargetConfig, in *BackupTarg
 			if out.SFTPPassword != "" && out.SFTPKeyPath == "" {
 				return "", nil, errors.New("Restic SFTP 模式请使用 SSH 私钥免密认证（可留空密码）；如需密码认证，请切换为 rclone: 目标并选择 SFTP 后端")
 			}
-			p := path.Clean(out.SFTPPath)
-			var urlPath string
-			if strings.HasPrefix(p, "/") {
-				urlPath = "//" + strings.TrimPrefix(p, "/")
-			} else {
-				urlPath = "/" + p
-			}
-			return fmt.Sprintf("sftp://%s@%s:%d%s", url.PathEscape(out.SFTPUser), out.SFTPHost, out.SFTPPort, urlPath), &out, nil
+			urlPath := encodeResticSFTPPath(out.SFTPPath)
+			hostPort := net.JoinHostPort(strings.Trim(out.SFTPHost, "[]"), strconv.Itoa(out.SFTPPort))
+			return fmt.Sprintf("sftp://%s@%s%s", url.PathEscape(out.SFTPUser), hostPort, urlPath), &out, nil
 		}
-		return "hd_sftp:" + strings.TrimLeft(path.Clean(out.SFTPPath), "/"), &out, nil
+		return "hd_sftp:" + formatSFTPRclonePath(out.SFTPPath), &out, nil
 
 	case "rest":
 		if kind != "restic" {
@@ -469,7 +543,7 @@ func buildTargetFromConfig(kind string, prev *BackupTargetConfig, in *BackupTarg
 			if out.SFTPPassword == "" && out.SFTPKeyPath == "" {
 				return "", nil, errors.New("请填写 SFTP 密码或 SSH 私钥路径")
 			}
-			out.RclonePath = strings.TrimLeft(path.Clean(out.SFTPPath), "/")
+			out.RclonePath = formatSFTPRclonePath(out.SFTPPath)
 		case "webdav":
 			if err := validateWebDAV(); err != nil {
 				return "", nil, err
@@ -528,16 +602,9 @@ func (m *dataBackupManager) buildEffectiveRcloneConfig(ctx context.Context, job 
 		if plain == "" {
 			return "", nil
 		}
-		if _, err := m.lookPath("rclone"); err != nil {
-			return "", errors.New("宿主机未安装 rclone，无法加密远端密码")
-		}
-		out, err := m.runCmd(ctx, "rclone", []string{"obscure", plain}, nil)
+		obs, err := rcloneObscure(plain)
 		if err != nil {
-			return "", fmt.Errorf("rclone obscure 失败：%w", err)
-		}
-		obs := strings.TrimSpace(out)
-		if obs == "" || hasControlOrNewline(obs) {
-			return "", errors.New("rclone obscure 返回结果无效")
+			return "", fmt.Errorf("加密远端密码失败：%w", err)
 		}
 		return obs, nil
 	}
@@ -602,9 +669,9 @@ func (m *dataBackupManager) buildEffectiveRcloneConfig(ctx context.Context, job 
 		return job.RcloneConfig, nil
 	}
 
-	if strings.TrimSpace(job.RcloneConfig) != "" {
+	if extraConf := stripINISection(job.RcloneConfig, sec); extraConf != "" {
 		b.WriteString("\n")
-		b.WriteString(strings.TrimSpace(job.RcloneConfig))
+		b.WriteString(extraConf)
 		b.WriteString("\n")
 	}
 	return b.String(), nil

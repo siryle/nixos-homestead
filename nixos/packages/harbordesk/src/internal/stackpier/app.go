@@ -525,9 +525,11 @@ func (a *App) routes() {
 			s = cloneSnapshot(*a.db.Demo)
 			a.mu.Unlock()
 		} else if fresh {
-			a.engine.RefreshSamplesForce()
 			s, err = a.engine.Snapshot(r.Context(), true)
-			s.Freshness = &Freshness{UpdatedAt: now(), Error: optional(s.Info.Error)}
+			if err == nil {
+				a.engine.RefreshSamplesForce()
+				s.Freshness = &Freshness{UpdatedAt: now(), Error: optional(s.Info.Error)}
+			}
 		} else {
 			s, err = a.engine.ReadState(r.Context())
 		}

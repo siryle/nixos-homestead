@@ -85,9 +85,7 @@ struct DockerView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .task {
-                if appState.dockerState == nil {
-                    await refreshDocker()
-                }
+                await refreshDocker(fresh: appState.dockerState != nil)
             }
             .sheet(item: $logContainer) { ctr in
                 ContainerLogsSheet(container: ctr)
@@ -291,18 +289,20 @@ struct DockerView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
 
-                            Button {
-                                Task { await runContainerAction(ctr, action: ctr.isRunning ? "restart" : "start") }
-                            } label: {
-                                Label(ctr.isRunning ? "重启" : "启动", systemImage: ctr.isRunning ? "arrow.clockwise" : "play.fill")
-                                    .font(.caption.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(HDTheme.surfaceSecondary)
-                                    .foregroundStyle(HDTheme.fg)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            if ctr.isRunning {
+                                Button {
+                                    Task { await runContainerAction(ctr, action: "restart") }
+                                } label: {
+                                    Label("重启", systemImage: "arrow.clockwise")
+                                        .font(.caption.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(HDTheme.surfaceSecondary)
+                                        .foregroundStyle(HDTheme.fg)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .disabled(busyIds.contains(ctr.id))
                             }
-                            .disabled(busyIds.contains(ctr.id))
                         }
                         .buttonStyle(.plain)
                     }
@@ -485,15 +485,18 @@ struct DockerView: View {
         let host = appState.dockerState?.hostIp?.isEmpty == false
             ? appState.dockerState!.hostIp!
             : (appState.api.baseURL.host ?? "10.10.10.10")
-        let scheme = appState.api.baseURL.scheme ?? "http"
-        if let url = URL(string: "\(scheme)://\(host):\(port)") {
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = host
+        comps.port = Int(port)
+        if let url = comps.url {
             openURL(url)
         }
     }
 
-    private func refreshDocker() async {
+    private func refreshDocker(fresh: Bool = true) async {
         do {
-            appState.dockerState = try await appState.api.fetchDockerState()
+            appState.dockerState = try await appState.api.fetchDockerState(fresh: fresh)
         } catch {
             appState.showToast(error.localizedDescription, isError: true)
         }
@@ -506,7 +509,7 @@ struct DockerView: View {
             try await appState.api.containerAction(id: ctr.id, action: action)
             appState.showToast("已提交 \(ctr.name) \(action) 任务")
             try? await Task.sleep(for: .milliseconds(700))
-            await refreshDocker()
+            await refreshDocker(fresh: true)
         } catch {
             appState.showToast(error.localizedDescription, isError: true)
         }
@@ -520,7 +523,7 @@ struct DockerView: View {
             try await appState.api.stackAction(name: stack.name, action: action)
             appState.showToast("已提交应用栈 \(stack.name) \(action)")
             try? await Task.sleep(for: .milliseconds(800))
-            await refreshDocker()
+            await refreshDocker(fresh: true)
         } catch {
             appState.showToast(error.localizedDescription, isError: true)
         }

@@ -220,6 +220,12 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
     serviceConfig = {
       Type = "oneshot";
       ExecStart = recycleCleanupScript;
+      PrivateTmp = true;
+      ProtectHome = true;
+      NoNewPrivileges = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      SystemCallArchitectures = "native";
     };
   };
 

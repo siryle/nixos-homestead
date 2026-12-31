@@ -72,7 +72,7 @@ function fileKind(
   if (lower.endsWith('.docx')) return { kind: 'docx', cat: 'code' };
   if (lower.endsWith('.xlsx')) return { kind: 'xlsx', cat: 'code' };
   if (lower.endsWith('.pptx')) return { kind: 'pptx', cat: 'code' };
-  if (/\.(zip|tar|tgz|gz)$/.test(lower))
+  if (/\.(zip|tar|tgz|gz|rar)$/i.test(lower))
     return { kind: 'archive', cat: 'archive' };
   if (/\.(ya?ml)$/.test(lower)) return { kind: 'yaml', cat: 'code' };
   if (lower.endsWith('.json')) return { kind: 'json', cat: 'code' };
@@ -657,13 +657,15 @@ export async function runLiveAction(
     }
     case 'stack.blacklist': {
       const name = String(payload.name ?? '');
-      const current = await apiReq<{
-        settings: { autoUpdateBlacklist: string[] };
-      }>('/api/docker/state');
-      const add =
-        payload.add === undefined
-          ? !current.settings.autoUpdateBlacklist.includes(name)
-          : Boolean(payload.add);
+      let add: boolean;
+      if (payload.add !== undefined) {
+        add = Boolean(payload.add);
+      } else {
+        const current = await apiReq<{
+          settings: { autoUpdateBlacklist: string[] };
+        }>('/api/docker/state');
+        add = !current.settings.autoUpdateBlacklist.includes(name);
+      }
       await apiReq('/api/docker/settings/blacklist', {
         method: 'PATCH',
         body: JSON.stringify({ name, add }),
@@ -780,7 +782,10 @@ export async function runLiveAction(
 }
 
 export function liveFileQuery(item: DemoFile): string {
-  const path = item.relPath ?? item.id.slice(item.id.indexOf('::') + 2);
+  if (!item.mount || item.mount === 'share') return '';
+  const sep = item.id.indexOf('::');
+  const path = item.relPath ?? (sep >= 0 ? item.id.slice(sep + 2) : '');
+  if (!path && sep < 0 && item.relPath === undefined) return '';
   return new URLSearchParams({ mountId: item.mount, path }).toString();
 }
 export function mapLiveFile(

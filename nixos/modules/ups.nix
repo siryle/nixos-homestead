@@ -74,46 +74,10 @@ let
       esac
 
       if [ -d "$queue_dir" ] && [ -w "$queue_dir" ]; then
-        tmp="$(mktemp "$queue_dir/.ups-XXXXXX.tmp")"
-        now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        if jq -n \
-          --arg event "ups" \
-          --arg severity "$severity" \
-          --arg title "$title" \
-          --arg body "设备：''${UPS_NAME}；''${MSG}" \
-          --arg at "$now_iso" \
-          --arg dedup "$dedup" \
-          --argjson resolve "$is_resolve" \
-          '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:$resolve}' > "$tmp"; then
-          chmod 0660 "$tmp" || true
-          suffix="''${tmp##*/}"
-          suffix="''${suffix#.ups-}"
-          suffix="''${suffix%.tmp}"
-          mv -f "$tmp" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-$$-$suffix.json"
-        else
-          rm -f "$tmp"
-        fi
+        ${homestead.harbordesk.alertEnqueueScript} "ups" "ups" "$severity" "$title" "设备：''${UPS_NAME}；''${MSG}" "$dedup" "$is_resolve" "0" || true
         # When power returns to ONLINE, also resolve any lingering low-battery alert.
         if [ "$NOTIFY_TYPE" = "ONLINE" ]; then
-          tmp_bat="$(mktemp "$queue_dir/.ups-bat-XXXXXX.tmp" 2>/dev/null || true)"
-          if [ -n "$tmp_bat" ]; then
-            if jq -n \
-              --arg event "ups" \
-              --arg severity "info" \
-              --arg title "市电恢复，低电量告警已解除" \
-              --arg body "设备：''${UPS_NAME}；''${MSG}" \
-              --arg at "$now_iso" \
-              --arg dedup "ups:battery" \
-              '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:true}' > "$tmp_bat"; then
-              chmod 0660 "$tmp_bat" || true
-              bat_suffix="''${tmp_bat##*/}"
-              bat_suffix="''${bat_suffix#.ups-bat-}"
-              bat_suffix="''${bat_suffix%.tmp}"
-              mv -f "$tmp_bat" "$queue_dir/$(date -u +%Y%m%dT%H%M%SZ)-ups-bat-$$-$bat_suffix.json"
-            else
-              rm -f "$tmp_bat"
-            fi
-          fi
+          ${homestead.harbordesk.alertEnqueueScript} "ups-bat" "ups" "info" "市电恢复，低电量告警已解除" "设备：''${UPS_NAME}；''${MSG}" "ups:battery" "true" "0" || true
         fi
       else
         echo "WARNING: UPS alert queue $queue_dir is unavailable or not writable; dropped event=$NOTIFY_TYPE ($title)" >&2

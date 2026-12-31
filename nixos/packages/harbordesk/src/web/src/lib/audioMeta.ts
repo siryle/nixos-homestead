@@ -87,16 +87,21 @@ export function parseCueSheet(raw: string): CueSheet {
       continue;
     }
 
-    const trackMatch = /^TRACK\s+(\d+)\s+AUDIO/i.exec(line);
+    const trackMatch = /^TRACK\s+(\d+)\s+(\S+)/i.exec(line);
     if (trackMatch) {
       if (currentTrack) sheet.tracks.push(currentTrack);
-      currentTrack = {
-        number: Number(trackMatch[1]),
-        title: '',
-        performer: '',
-        file: currentFile,
-        startSec: 0,
-      };
+      if (trackMatch[2].toUpperCase() === 'AUDIO') {
+        currentTrack = {
+          number: Number(trackMatch[1]),
+          title: '',
+          performer: '',
+          file: currentFile,
+          startSec: 0,
+        };
+      } else {
+        // Non-AUDIO track (e.g. MODE1/2352 data track on CD-Extra): stop attaching metadata to prior track.
+        currentTrack = null;
+      }
       continue;
     }
 
@@ -616,15 +621,17 @@ function parseMp4(buf: Uint8Array, meta: AudioMetadata): void {
     let pos = start;
     while (pos + 8 <= end) {
       const size = readU32BE(buf, pos);
-      if (size < 8 || pos + size > end) break;
+      if (size < 8) break;
+      const boxEnd = Math.min(pos + size, end);
       const name = String.fromCharCode(buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]);
       if (name === 'moov' || name === 'udta') {
-        walk(pos + 8, pos + size);
-      } else if (name === 'meta' && pos + 12 < pos + size) {
-        walk(pos + 12, pos + size);
+        walk(pos + 8, boxEnd);
+      } else if (name === 'meta' && pos + 12 < boxEnd) {
+        walk(pos + 12, boxEnd);
       } else if (name === 'ilst') {
-        parseMp4Ilst(buf, pos + 8, pos + size, meta);
+        parseMp4Ilst(buf, pos + 8, boxEnd, meta);
       }
+      if (pos + size > end) break;
       pos += size;
     }
   };

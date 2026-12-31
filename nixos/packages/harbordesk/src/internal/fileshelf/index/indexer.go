@@ -605,7 +605,47 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 	if err != nil {
 		return err
 	}
-	var entries []scannedEntry
+	epoch := idx.nextEpoch()
+	const batchLimit = 500
+	const syncEntryCap = 2000
+	batch := make([]scannedEntry, 0, batchLimit)
+	total := 0
+	exceededCap := false
+
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(mount_id, rel_path) DO UPDATE SET
+				name=excluded.name, ext=excluded.ext, kind=excluded.kind,
+				size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
+				scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, e := range batch {
+			kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
+			d := 0
+			if e.isDir {
+				d = 1
+			}
+			if _, err := stmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime, epoch); err != nil {
+				return err
+			}
+		}
+		batch = batch[:0]
+		return tx.Commit()
+	}
+
 	err = filepath.WalkDir(full, func(p string, d os.DirEntry, werr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -640,49 +680,41 @@ func (idx *Indexer) UpsertLocalTree(ctx context.Context, mountID int64, mountRoo
 			}
 			rel = filepath.ToSlash(r)
 		}
-		entries = append(entries, scannedEntry{
+		batch = append(batch, scannedEntry{
 			rel:   rel,
 			name:  info.Name(),
 			isDir: info.IsDir(),
 			size:  info.Size(),
 			mtime: info.ModTime().Unix(),
 		})
+		total++
+		if len(batch) >= batchLimit {
+			if ferr := flushBatch(); ferr != nil {
+				return ferr
+			}
+		}
+		if total >= syncEntryCap {
+			exceededCap = true
+			return filepath.SkipAll
+		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
-		return nil
-	}
-	epoch := idx.nextEpoch()
-	tx, err := idx.searchDB.SQL.BeginTx(ctx, nil)
-	if err != nil {
+	if err := flushBatch(); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO file_entries(mount_id, rel_path, name, ext, kind, size, is_dir, mtime, scan_epoch)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(mount_id, rel_path) DO UPDATE SET
-			name=excluded.name, ext=excluded.ext, kind=excluded.kind,
-			size=excluded.size, is_dir=excluded.is_dir, mtime=excluded.mtime,
-			scan_epoch=MAX(file_entries.scan_epoch, excluded.scan_epoch)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, e := range entries {
-		kind, ext, _, _ := fsops.ClassifyFile(e.name, e.isDir)
-		d := 0
-		if e.isDir {
-			d = 1
-		}
-		if _, err := stmt.ExecContext(ctx, mountID, e.rel, e.name, ext, kind, e.size, d, e.mtime, epoch); err != nil {
-			return err
+	if exceededCap && idx.db != nil {
+		if m, merr := idx.db.GetMountByID(mountID); merr == nil && m != nil {
+			go func() {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+				defer cancel()
+				_ = idx.ReindexMount(bgCtx, m, nil)
+			}()
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (idx *Indexer) DeleteSubtree(mountID int64, relPath string) {
@@ -704,93 +736,118 @@ func (idx *Indexer) Search(ctx context.Context, query, kind string, mountID int6
 		limit = 60
 	}
 
-	var baseArgs []any
-	var baseWhere []string
-
+	var commonWhere []string
+	var commonArgs []any
 	if mountID > 0 {
-		baseWhere = append(baseWhere, "e.mount_id = ?")
-		baseArgs = append(baseArgs, mountID)
+		commonWhere = append(commonWhere, "e.mount_id = ?")
+		commonArgs = append(commonArgs, mountID)
 	}
 	if kind != "" && kind != "all" {
-		baseWhere = append(baseWhere, "e.kind = ?")
-		baseArgs = append(baseArgs, kind)
+		commonWhere = append(commonWhere, "e.kind = ?")
+		commonArgs = append(commonArgs, kind)
 	}
 
-	if query != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
-		likePattern := "%" + escaped + "%"
-		ftsExpr := buildFTSQuery(query)
-		if ftsExpr != "" {
-			baseWhere = append(baseWhere, "(e.id IN (SELECT rowid FROM file_entries_fts WHERE file_entries_fts MATCH ?) OR e.name LIKE ? ESCAPE '\\' OR e.rel_path LIKE ? ESCAPE '\\')")
-			baseArgs = append(baseArgs, ftsExpr, likePattern, likePattern)
-		} else {
-			baseWhere = append(baseWhere, "(e.name LIKE ? ESCAPE '\\' OR e.rel_path LIKE ? ESCAPE '\\')")
-			baseArgs = append(baseArgs, likePattern, likePattern)
+	runPass := func(extraWhere string, extraArgs []any, seen map[int64]bool, out []store.IndexedEntry) ([]store.IndexedEntry, error) {
+		baseWhere := append([]string(nil), commonWhere...)
+		baseArgs := append([]any(nil), commonArgs...)
+		if extraWhere != "" {
+			baseWhere = append(baseWhere, extraWhere)
+			baseArgs = append(baseArgs, extraArgs...)
 		}
-	}
-
-	batchSize := limit * 4
-	if batchSize < 200 {
-		batchSize = 200
-	}
-	if batchSize > 500 {
-		batchSize = 500
-	}
-
-	var out []store.IndexedEntry
-	hasCursor := false
-	var lastIsDir int
-	var lastMtime, lastID int64
-
-	for len(out) < limit {
-		where := append([]string(nil), baseWhere...)
-		args := append([]any(nil), baseArgs...)
-		if hasCursor {
-			where = append(where, "(e.is_dir < ? OR (e.is_dir = ? AND (e.mtime < ? OR (e.mtime = ? AND e.id < ?))))")
-			args = append(args, lastIsDir, lastIsDir, lastMtime, lastMtime, lastID)
+		batchSize := limit * 4
+		if batchSize < 200 {
+			batchSize = 200
 		}
-		sqlStr := `SELECT e.id, e.mount_id, e.rel_path, e.name, e.ext, e.kind, e.size, e.is_dir, e.mtime FROM file_entries e`
-		if len(where) > 0 {
-			sqlStr += " WHERE " + strings.Join(where, " AND ")
+		if batchSize > 500 {
+			batchSize = 500
 		}
-		sqlStr += " ORDER BY e.is_dir DESC, e.mtime DESC, e.id DESC LIMIT ?"
-		args = append(args, batchSize)
+		hasCursor := false
+		var lastIsDir int
+		var lastMtime, lastID int64
+		for len(out) < limit {
+			where := append([]string(nil), baseWhere...)
+			args := append([]any(nil), baseArgs...)
+			if hasCursor {
+				where = append(where, "(e.is_dir < ? OR (e.is_dir = ? AND (e.mtime < ? OR (e.mtime = ? AND e.id < ?))))")
+				args = append(args, lastIsDir, lastIsDir, lastMtime, lastMtime, lastID)
+			}
+			sqlStr := `SELECT e.id, e.mount_id, e.rel_path, e.name, e.ext, e.kind, e.size, e.is_dir, e.mtime FROM file_entries e`
+			if len(where) > 0 {
+				sqlStr += " WHERE " + strings.Join(where, " AND ")
+			}
+			sqlStr += " ORDER BY e.is_dir DESC, e.mtime DESC, e.id DESC LIMIT ?"
+			args = append(args, batchSize)
 
-		rows, err := idx.searchDB.Reader().QueryContext(ctx, sqlStr, args...)
-		if err != nil {
-			return nil, err
-		}
-		fetched := 0
-		for rows.Next() {
-			var e store.IndexedEntry
-			var isDir int
-			if err := rows.Scan(&e.ID, &e.MountID, &e.RelPath, &e.Name, &e.Ext, &e.Kind, &e.Size, &isDir, &e.Mtime); err != nil {
+			rows, err := idx.searchDB.Reader().QueryContext(ctx, sqlStr, args...)
+			if err != nil {
+				return nil, err
+			}
+			fetched := 0
+			for rows.Next() {
+				var e store.IndexedEntry
+				var isDir int
+				if err := rows.Scan(&e.ID, &e.MountID, &e.RelPath, &e.Name, &e.Ext, &e.Kind, &e.Size, &isDir, &e.Mtime); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				fetched++
+				lastIsDir = isDir
+				lastMtime = e.Mtime
+				lastID = e.ID
+				hasCursor = true
+				if seen[e.ID] {
+					continue
+				}
+				e.IsDir = isDir == 1
+				if visible == nil || visible(e) {
+					seen[e.ID] = true
+					out = append(out, e)
+					if len(out) == limit {
+						break
+					}
+				}
+			}
+			if err := rows.Err(); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
-			fetched++
-			lastIsDir = isDir
-			lastMtime = e.Mtime
-			lastID = e.ID
-			hasCursor = true
-			e.IsDir = isDir == 1
-			if visible == nil || visible(e) {
-				out = append(out, e)
-				if len(out) == limit {
-					break
-				}
+			_ = rows.Close()
+			if fetched < batchSize || len(out) == limit {
+				break
 			}
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
+		return out, nil
+	}
+
+	seen := make(map[int64]bool, limit)
+	var out []store.IndexedEntry
+	if query == "" {
+		return runPass("", nil, seen, out)
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+	likePattern := "%" + escaped + "%"
+	ftsExpr := buildFTSQuery(query)
+	if ftsExpr != "" {
+		var err error
+		out, err = runPass(
+			"e.id IN (SELECT rowid FROM file_entries_fts WHERE file_entries_fts MATCH ?)",
+			[]any{ftsExpr},
+			seen,
+			out,
+		)
+		if err != nil {
 			return nil, err
 		}
-		_ = rows.Close()
-		if fetched < batchSize || len(out) == limit {
-			break
+		if len(out) >= limit {
+			return out, nil
 		}
 	}
-	return out, nil
+	return runPass(
+		"(e.name LIKE ? ESCAPE '\\' OR e.rel_path LIKE ? ESCAPE '\\')",
+		[]any{likePattern, likePattern},
+		seen,
+		out,
+	)
 }
 
 func buildFTSQuery(raw string) string {

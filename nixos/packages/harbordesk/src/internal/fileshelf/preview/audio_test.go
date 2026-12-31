@@ -48,7 +48,7 @@ func TestNeedsVideoTranscodeAndMissingFFmpeg(t *testing.T) {
 	if err := os.WriteFile(src, []byte("FLV\x01"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc := &Service{cacheDir: filepath.Join(tmp, "cache"), ffmpegPath: "", videoSem: make(chan struct{}, 1)}
+	svc := &Service{cacheDir: filepath.Join(tmp, "cache"), ffmpegPath: "", videoTranscodeSem: make(chan struct{}, 1)}
 	if _, err := svc.GetPlayableVideo(context.Background(), src); err == nil {
 		t.Fatal("expected error when ffmpeg is unavailable")
 	}

@@ -420,14 +420,17 @@ func (v *virtualFS) OpenFile(ctx context.Context, name string, flag int, perm os
 	}
 
 	if m.Kind == store.MountKindLocal || m.Kind == "" {
-		if writing && v.put {
+		if writing && (v.put || v.copying) {
 			if rel == "" {
 				return nil, os.ErrPermission
 			}
 			mode := os.FileMode(0644)
 			existing, err := os.Lstat(full)
 			if err == nil {
-				if existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
+				if v.copying || existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
+					if v.copying {
+						return nil, os.ErrExist
+					}
 					return nil, os.ErrPermission
 				}
 				mode = existing.Mode().Perm()
@@ -453,10 +456,11 @@ func (v *virtualFS) OpenFile(ctx context.Context, name string, flag int, perm os
 					v.hooks.OnUpsert(ctx, &mc, relCopy, false, size, mtime)
 				}
 			}
-			return &stagedPut{File: tmp, ctx: ctx, dest: full, mode: mode, length: v.length, exclusive: existing == nil, onComplete: onComplete}, nil
-		}
-		if writing && v.copying {
-			flag |= os.O_EXCL
+			length := v.length
+			if v.copying {
+				length = -1
+			}
+			return &stagedPut{File: tmp, ctx: ctx, mountRoot: m.Path, rel: rel, dest: full, mode: mode, length: length, exclusive: existing == nil || v.copying, onComplete: onComplete}, nil
 		}
 		f, err := os.OpenFile(full, flag, perm)
 		if err != nil {
@@ -610,6 +614,8 @@ func (v *virtualFS) Stat(ctx context.Context, name string) (os.FileInfo, error) 
 type stagedPut struct {
 	*os.File
 	ctx                 context.Context
+	mountRoot           string
+	rel                 string
 	dest                string
 	mode                os.FileMode
 	length              int64
@@ -667,6 +673,13 @@ func (f *stagedPut) Close() error {
 	}
 	if err := errors.Join(f.Chmod(f.mode), f.Sync(), f.File.Close(), f.ctx.Err()); err != nil {
 		return err
+	}
+	if f.mountRoot != "" && f.rel != "" {
+		checkedDest, _, jerr := fsops.SafeJoin(f.mountRoot, f.rel)
+		if jerr != nil {
+			return jerr
+		}
+		f.dest = checkedDest
 	}
 	var err error
 	if f.exclusive {

@@ -150,15 +150,16 @@ func TestEnsureNTFSWritableRepairAndHibernationGuard(t *testing.T) {
 		t.Fatalf("expected clean probe only, err=%v calls=%v", err, calls)
 	}
 
-	// 2. Dirty NTFS triggers ntfsfix -d then re-probes and succeeds for rw mount.
+	// 2. Dirty NTFS (exit 15) triggers ntfsfix -d then re-probes and succeeds for rw mount.
 	calls = nil
 	probeCount := 0
+	exit15 := makeExitError(t, 15)
 	err = ensureNTFSWritable(t.Context(), "/dev/sdb1", func(_ context.Context, _ time.Duration, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		if name == "ntfs-3g.probe" {
 			probeCount++
 			if probeCount == 1 {
-				return []byte("The disk contains an unclean file system"), errors.New("exit status 15")
+				return []byte("The disk contains an unclean file system"), &toolError{msg: "ntfs-3g.probe 失败: unclean", err: exit15}
 			}
 			return nil, nil
 		}
@@ -168,11 +169,12 @@ func TestEnsureNTFSWritableRepairAndHibernationGuard(t *testing.T) {
 		t.Fatalf("expected ntfsfix -d repair and rw pass, err=%v calls=%v", err, calls)
 	}
 
-	// 3. Windows hibernated NTFS NEVER runs ntfsfix and returns clear hibernation error.
+	// 3. Windows hibernated NTFS (exit 14) NEVER runs ntfsfix and returns clear hibernation error.
 	calls = nil
+	exit14 := makeExitError(t, 14)
 	err = ensureNTFSWritable(t.Context(), "/dev/sdb1", func(_ context.Context, _ time.Duration, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name)
-		return []byte("Windows is hibernated, refused to mount"), errors.New("exit status 14")
+		return []byte("Windows is hibernated, refused to mount"), &toolError{msg: "ntfs-3g.probe 失败: hibernated", err: exit14}
 	})
 	if err == nil || !strings.Contains(err.Error(), "休眠") || len(calls) != 1 {
 		t.Fatalf("expected hibernation guard without ntfsfix, err=%v calls=%v", err, calls)

@@ -129,7 +129,7 @@ jobs:
         with:
           go-version-file: nixos/packages/harbordesk/src/go.mod
 
-      - name: Run offline Go unit tests
+      - name: Run offline Go unit tests and loopback smoke test
         working-directory: nixos/packages/harbordesk/src
         run: |
           if ! command -v go >/dev/null 2>&1; then
@@ -149,6 +149,14 @@ jobs:
             ./internal/server \
             ./cmd/harbordesk-syshelper \
             ./cmd/harbordesk
+          go test -race -count=1 \
+            ./internal/fileshelf/tasks \
+            ./internal/fileshelf/preview \
+            ./internal/stackpier \
+            ./internal/syshelper
+          go build -o "$RUNNER_TEMP/harbordesk" ./cmd/harbordesk
+          cd ../../..
+          bash scripts/test-harbordesk-vm.sh "$RUNNER_TEMP/harbordesk"
 
   nix-eval:
     name: Nix Flake Check (no build)

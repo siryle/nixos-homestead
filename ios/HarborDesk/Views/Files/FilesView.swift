@@ -48,6 +48,7 @@ struct FilesView: View {
 
     // Preview, Download & Sheets
     @State private var quickLookURL: URL?
+    @State private var mediaStreamItem: MediaStreamItem?
     @State private var shareDownloadItem: ShareFileItem?
     @State private var textPreviewItem: TextPreviewItem?
     @State private var isDownloadingPreview: Bool = false
@@ -67,6 +68,8 @@ struct FilesView: View {
     @State private var sharePassword: String = ""
     @State private var shareExpireHours: Int = 168
     @State private var createdShareURL: String?
+    @State private var isCreatingShare: Bool = false
+    @State private var currentFolderAccess: String?
 
     // Uploads (PhotosPicker + iOS Files importer)
     @State private var uploadTask: Task<Void, Never>?
@@ -81,6 +84,13 @@ struct FilesView: View {
 
     private var activeMount: MountItem? {
         appState.mounts.first(where: { $0.id == appState.selectedMountId }) ?? appState.mounts.first
+    }
+
+    private var canWriteCurrentFolder: Bool {
+        if let acc = currentFolderAccess, !acc.isEmpty {
+            return acc == "rw" && activeMount?.kind != "115"
+        }
+        return activeMount?.isWritable == true
     }
 
     private func mountForItem(_ item: FileItem) -> MountItem? {
@@ -128,7 +138,7 @@ struct FilesView: View {
                 }
 
                 // Floating "+" Action Menu in Browse Mode (anchored directly to "+" button)
-                if sectionMode == .browse, activeMount?.isWritable == true {
+                if sectionMode == .browse, canWriteCurrentFolder {
                     Menu {
                         Button {
                             showPhotoPicker = true
@@ -217,6 +227,9 @@ struct FilesView: View {
                 await reloadCurrentView()
             }
             .quickLookPreview($quickLookURL)
+            .fullScreenCover(item: $mediaStreamItem) { item in
+                NativeMediaPlayerSheet(item: item)
+            }
             .sheet(item: $textPreviewItem) { item in
                 TextPreviewSheet(item: item)
             }
@@ -228,12 +241,17 @@ struct FilesView: View {
                 isPresented: $showPhotoPicker,
                 selection: $selectedPhotoItems,
                 maxSelectionCount: 20,
-                matching: .any(of: [.images, .videos])
+                matching: .any(of: [.images, .videos]),
+                photoLibrary: .shared()
             )
             .onChange(of: selectedPhotoItems) { _, items in
                 guard !items.isEmpty else { return }
                 let copy = items
                 selectedPhotoItems = []
+                if uploadTask != nil {
+                    appState.showToast("当前已有上传任务进行中，请等待完成或取消后再试", isError: true)
+                    return
+                }
                 let batch = UUID().uuidString.prefix(8)
                 startUpload(copy.enumerated().map { idx, item in
                     let stableStem: String
@@ -253,10 +271,18 @@ struct FilesView: View {
             ) { result in
                 switch result {
                 case .success(let urls):
+                    if uploadTask != nil {
+                        appState.showToast("当前已有上传任务进行中，请等待完成或取消后再试", isError: true)
+                        return
+                    }
                     startUpload(urls.map(UploadSource.file), mount: activeMount?.id, folder: currentFolder)
                 case .failure(let err):
                     appState.showToast("选择文件失败：\(err.localizedDescription)", isError: true)
                 }
+            }
+            .onAppear { consumePendingNavigation() }
+            .onChange(of: appState.pendingFileNavigation) { _, _ in
+                consumePendingNavigation()
             }
             .onChange(of: appState.isAuthenticated) { _, authed in
                 if !authed {
@@ -762,9 +788,10 @@ struct FilesView: View {
                     Button("关闭") { showShareSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("生成") {
+                    Button(isCreatingShare ? "生成中…" : "生成") {
                         Task { await createShareLink() }
                     }
+                    .disabled(isCreatingShare)
                 }
             }
         }
@@ -778,13 +805,27 @@ struct FilesView: View {
         return "\(sizeText) · \(timeText)"
     }
 
+    private func consumePendingNavigation() {
+        guard let nav = appState.pendingFileNavigation else { return }
+        appState.pendingFileNavigation = nil
+        sectionMode = .browse
+        appState.selectedMountId = nav.mountId
+        currentFolder = nav.folder
+        if let rel = nav.highlightRelPath, !rel.isEmpty {
+            let fileName = (rel as NSString).lastPathComponent
+            if !fileName.isEmpty {
+                searchText = fileName
+            }
+        }
+    }
+
     private func handleFileTap(_ file: FileItem) {
         if file.isDir {
             sectionMode = .browse
             if let mid = file.mountId { appState.selectedMountId = mid }
             currentFolder = file.relPath
         } else {
-            startPreview(file, delayAfterDialog: false)
+            startPreview(file)
         }
     }
 
@@ -802,14 +843,20 @@ struct FilesView: View {
                 }
                 guard let mid = activeMount?.id else {
                     files = []
+                    currentFolderAccess = nil
                     return
                 }
-                files = try await appState.api.fetchFiles(mountId: mid, path: currentFolder)
+                let result = try await appState.api.fetchFiles(mountId: mid, path: currentFolder)
+                files = result.items
+                currentFolderAccess = result.access
             case .starred:
+                currentFolderAccess = nil
                 files = try await appState.api.fetchFavorites()
             case .shares:
+                currentFolderAccess = nil
                 shares = try await appState.api.fetchShares()
             case .trash:
+                currentFolderAccess = nil
                 trash = try await appState.api.fetchTrash()
             }
         } catch {
@@ -823,6 +870,14 @@ struct FilesView: View {
         "go", "rs", "py", "js", "ts", "tsx", "jsx", "swift", "c", "h", "cpp", "java", "css", "html"
     ]
 
+    private static let streamVideoExtensions: Set<String> = [
+        "mp4", "m4v", "mov", "mkv", "avi", "flv", "webm", "wmv", "rmvb", "rm", "vob", "mpg", "mpeg", "m2ts", "ts", "asf"
+    ]
+
+    private static let streamAudioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "ape", "wma", "aiff"
+    ]
+
     private func cancelPreviewDownload() {
         previewTask?.cancel()
         previewTask = nil
@@ -832,13 +887,24 @@ struct FilesView: View {
         previewTotalBytes = 0
     }
 
-    private func startPreview(_ file: FileItem, delayAfterDialog: Bool) {
+    private func startPreview(_ file: FileItem) {
         guard !isDownloadingPreview else { return }
+        if let mid = file.mountId ?? activeMount?.id {
+            let ext = file.fileExtension
+            if Self.streamVideoExtensions.contains(ext) {
+                if let stream = try? appState.api.mediaStreamRequest(mountId: mid, relPath: file.relPath, kind: "video") {
+                    mediaStreamItem = MediaStreamItem(title: file.name, url: stream.url, headers: stream.headers, isAudio: false)
+                    return
+                }
+            } else if Self.streamAudioExtensions.contains(ext) {
+                if let stream = try? appState.api.mediaStreamRequest(mountId: mid, relPath: file.relPath, kind: "audio") {
+                    mediaStreamItem = MediaStreamItem(title: file.name, url: stream.url, headers: stream.headers, isAudio: true)
+                    return
+                }
+            }
+        }
         previewTask?.cancel()
         previewTask = Task {
-            if delayAfterDialog {
-                try? await Task.sleep(for: .milliseconds(220))
-            }
             await openQuickLook(file)
         }
     }
@@ -847,7 +913,7 @@ struct FilesView: View {
     private func fileActionMenuItems(for item: FileItem) -> some View {
         if !item.isDir {
             Button {
-                startPreview(item, delayAfterDialog: false)
+                startPreview(item)
             } label: {
                 Label("预览 / 打开", systemImage: "eye")
             }
@@ -872,7 +938,8 @@ struct FilesView: View {
         }
         let itemMount = mountForItem(item)
         let isRemoteMount = itemMount?.kind == "smb" || itemMount?.kind == "115"
-        if itemMount?.isWritable == true {
+        let writable = sectionMode == .browse ? canWriteCurrentFolder : (itemMount?.isWritable == true)
+        if writable {
             Divider()
             Button {
                 actionTarget = item
@@ -1031,7 +1098,9 @@ struct FilesView: View {
     }
 
     private func createShareLink() async {
-        guard let item = actionTarget, let mid = item.mountId ?? activeMount?.id else { return }
+        guard !isCreatingShare, let item = actionTarget, let mid = item.mountId ?? activeMount?.id else { return }
+        isCreatingShare = true
+        defer { isCreatingShare = false }
         do {
             let link = try await appState.api.createShare(
                 mountId: mid,

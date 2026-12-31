@@ -133,7 +133,9 @@ CREATE TRIGGER IF NOT EXISTS file_entries_ad AFTER DELETE ON file_entries BEGIN
 END;
 
 DROP TRIGGER IF EXISTS file_entries_au;
-CREATE TRIGGER file_entries_au AFTER UPDATE OF name, rel_path, ext ON file_entries BEGIN
+CREATE TRIGGER file_entries_au AFTER UPDATE OF name, rel_path, ext ON file_entries
+WHEN old.name != new.name OR old.rel_path != new.rel_path OR old.ext != new.ext
+BEGIN
 	INSERT INTO file_entries_fts(file_entries_fts, rowid, name, rel_path, ext) VALUES('delete', old.id, old.name, old.rel_path, old.ext);
 	INSERT INTO file_entries_fts(rowid, name, rel_path, ext) VALUES (new.id, new.name, new.rel_path, new.ext);
 END;

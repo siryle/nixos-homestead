@@ -313,22 +313,24 @@ func prepareVolumeDir(mp string) error {
 type toolRunner func(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error)
 
 // ensureNTFSWritable verifies an NTFS volume is safe for rw mount.
-// ntfs-3g.probe exit codes: 14 = Windows hibernated (never touch),
+// ntfs-3g.probe exit codes: 14 = Windows hibernated / Fast Startup (never touch),
 // 15 = unclean unmount / dirty flag (safe to clear with `ntfsfix -d`).
 func ensureNTFSWritable(ctx context.Context, device string, run toolRunner) error {
 	out, err := run(ctx, 10*time.Second, "ntfs-3g.probe", "--readwrite", device)
 	if err == nil {
 		return nil
 	}
+	low := strings.ToLower(string(out) + " " + err.Error())
 	var exit *exec.ExitError
-	isHibernated := errors.As(err, &exit) && exit.ExitCode() == 14
-	isDirty := errors.As(err, &exit) && exit.ExitCode() == 15
-	if !isHibernated && !isDirty {
-		low := strings.ToLower(string(out) + " " + err.Error())
-		isHibernated = strings.Contains(low, "hibernat") || strings.Contains(low, "fast restart")
-		isDirty = !isHibernated && (strings.Contains(low, "unclean") || strings.Contains(low, "dirty"))
-	}
-	if isDirty && !isHibernated {
+	hasExit := errors.As(err, &exit)
+	isHibernated := (hasExit && exit.ExitCode() == 14) ||
+		strings.Contains(low, "hibernat") ||
+		strings.Contains(low, "fast restart") ||
+		strings.Contains(low, "windows cache") ||
+		strings.Contains(low, "refused to mount") ||
+		strings.Contains(low, "unsafe state")
+	isDirty := !isHibernated && hasExit && exit.ExitCode() == 15
+	if isDirty {
 		if _, fixErr := run(ctx, 20*time.Second, "ntfsfix", "-d", device); fixErr == nil {
 			if _, reErr := run(ctx, 10*time.Second, "ntfs-3g.probe", "--readwrite", device); reErr == nil {
 				return nil
@@ -541,7 +543,7 @@ func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaV
 		return err
 	}
 	for _, m := range targets {
-		if _, err := runTool(ctx, 10*time.Second, "sync", "-f", m.MountPoint); err != nil {
+		if _, err := runTool(ctx, 60*time.Second, "sync", "-f", m.MountPoint); err != nil {
 			return err
 		}
 	}

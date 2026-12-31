@@ -199,7 +199,7 @@ func removeAllWritable(dir string) {
 }
 
 // Only restore a bounded regular file with a literal absolute path. Never restore into the source tree.
-func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJobStored, env []string) (string, error) {
+func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJobStored, env, extraArgs []string) (string, error) {
 	id, err := m.resolveJobSnapshot(ctx, job, "latest")
 	if err != nil {
 		return "", err
@@ -224,11 +224,7 @@ func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJob
 			return "", err
 		}
 		defer removeAllWritable(dir)
-		var restoreExtra []string
-		if job.TargetConfig != nil && job.TargetConfig.Type == "sftp" && job.TargetConfig.SFTPKeyPath != "" {
-			restoreExtra = []string{"-o", "sftp.args=-i " + job.TargetConfig.SFTPKeyPath + " -o BatchMode=yes"}
-		}
-		if _, err = m.runCmd(ctx, "restic", prependResticExtraArgs(restoreExtra, []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}), env); err != nil {
+		if _, err = m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}), env); err != nil {
 			return "", fmt.Errorf("恢复演练失败：%w", err)
 		}
 		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f.Path)))

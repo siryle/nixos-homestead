@@ -145,6 +145,7 @@ function sanitizeCssText(css: string): string {
     out = next;
   }
   out = out
+    .replace(/<\/style/gi, '<\\/style')
     .replace(/expression\s*\([^)]*\)/gi, '')
     .replace(/vbscript:/gi, '')
     .replace(/javascript:/gi, '')

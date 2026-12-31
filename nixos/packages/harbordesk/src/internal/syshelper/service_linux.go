@@ -724,6 +724,14 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmpName, path)
 }
 
+type toolError struct {
+	msg string
+	err error
+}
+
+func (e *toolError) Error() string { return e.msg }
+func (e *toolError) Unwrap() error { return e.err }
+
 func runTool(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
 	bin := findTool(name)
 	if bin == "" {
@@ -739,7 +747,7 @@ func runTool(ctx context.Context, timeout time.Duration, name string, args ...st
 		}
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
-			return out, fmt.Errorf("%s 失败: %s", name, msg)
+			return out, &toolError{msg: fmt.Sprintf("%s 失败: %s", name, msg), err: err}
 		}
 		return out, fmt.Errorf("%s 失败: %w", name, err)
 	}

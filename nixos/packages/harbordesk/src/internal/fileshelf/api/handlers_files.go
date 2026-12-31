@@ -324,6 +324,15 @@ func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
 	s.Storage.ServeDownload(w, r, target, download)
 }
 
+const (
+	maxRemoteTranscodeBytes = int64(512) << 20
+	maxLocalForceVideoBytes = int64(4) << 30
+)
+
+func (s *Server) materializeRemoteMedia(ctx context.Context, m *store.Mount, cleanRel, prefix string) (string, func(), error) {
+	return s.Storage.CopyToTempFile(ctx, m, cleanRel, maxRemoteTranscodeBytes, prefix)
+}
+
 func (s *Server) handlePlayableAudio(w http.ResponseWriter, r *http.Request) {
 	mountID := parseMountID(r.URL.Query().Get("mountId"))
 	relPath := r.URL.Query().Get("path")
@@ -346,38 +355,57 @@ func (s *Server) handlePlayableAudio(w http.ResponseWriter, r *http.Request) {
 
 	var flacPath string
 	var err error
-	if m.Kind == store.MountKindLocal {
+	isLocal := m.Kind == store.MountKindLocal || m.Kind == ""
+	if isLocal {
+		info, statErr := os.Stat(full)
+		if statErr != nil {
+			writeError(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		if r.Method == http.MethodHead {
+			if cached, ok := s.Preview.LookupCachedAudio(full, info.Size(), info.ModTime()); ok {
+				w.Header().Set("Content-Type", "audio/flac")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				http.ServeFile(w, r, cached)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/flac")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		flacPath, err = s.Preview.GetPlayableAudio(r.Context(), full)
 	} else {
-		const maxRemoteAudio = 512 << 20
 		info, statErr := s.Storage.Stat(r.Context(), m, cleanRel)
 		if statErr != nil {
 			writeError(w, http.StatusNotFound, statErr.Error())
 			return
 		}
-		if info.Size > maxRemoteAudio {
+		if info.Size > maxRemoteTranscodeBytes {
 			writeError(w, http.StatusRequestEntityTooLarge, "远程挂载的无损音频超过 512 MiB，请下载后播放")
 			return
 		}
 		key := fmt.Sprintf("remote:%d:%s:%s", m.ID, m.Path, cleanRel)
+		if r.Method == http.MethodHead {
+			if cached, ok := s.Preview.LookupCachedAudio(key, info.Size, info.ModTime); ok {
+				w.Header().Set("Content-Type", "audio/flac")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				http.ServeFile(w, r, cached)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/flac")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		flacPath, err = s.Preview.GetPlayableAudioFromSource(r.Context(), key, info.Size, info.ModTime, func(workCtx context.Context) (string, func(), error) {
-			raw, _, _, rErr := s.Storage.ReadText(workCtx, m, cleanRel, maxRemoteAudio)
-			if rErr != nil {
-				return "", nil, rErr
-			}
-			ext := filepath.Ext(cleanRel)
-			tmp, tErr := os.CreateTemp("", "hd-audio-src-*"+ext)
-			if tErr != nil {
-				return "", nil, tErr
-			}
-			name := tmp.Name()
-			if _, wErr := tmp.Write(raw); wErr != nil {
-				_ = tmp.Close()
-				_ = os.Remove(name)
-				return "", nil, wErr
-			}
-			_ = tmp.Close()
-			return name, func() { _ = os.Remove(name) }, nil
+			return s.materializeRemoteMedia(workCtx, m, cleanRel, "hd-audio-src-*")
 		})
 	}
 	if err != nil {
@@ -386,7 +414,8 @@ func (s *Server) handlePlayableAudio(w http.ResponseWriter, r *http.Request) {
 	}
 	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
 	w.Header().Set("Content-Type", "audio/flac")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, flacPath)
 }
 
@@ -399,6 +428,13 @@ func (s *Server) handlePlayableVideo(w http.ResponseWriter, r *http.Request) {
 	if code != 0 {
 		writeError(w, code, msg)
 		return
+	}
+	if forceTranscode {
+		kind, _, _, _ := fsops.ClassifyFile(filepath.Base(cleanRel), false)
+		if kind != "video" {
+			writeError(w, http.StatusBadRequest, "仅支持对视频文件进行转码播放")
+			return
+		}
 	}
 	if !forceTranscode && !preview.NeedsVideoTranscode(cleanRel) {
 		target, err := s.Storage.ResolveDownload(r.Context(), m, cleanRel, r.UserAgent(), false)
@@ -413,38 +449,61 @@ func (s *Server) handlePlayableVideo(w http.ResponseWriter, r *http.Request) {
 
 	var mp4Path string
 	var err error
-	if m.Kind == store.MountKindLocal {
+	isLocal := m.Kind == store.MountKindLocal || m.Kind == ""
+	if isLocal {
+		info, statErr := os.Stat(full)
+		if statErr != nil {
+			writeError(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		if forceTranscode && info.Size() > maxLocalForceVideoBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "该视频超过 4 GiB 在线强制转码上限，请下载后播放")
+			return
+		}
+		if r.Method == http.MethodHead {
+			if cached, ok := s.Preview.LookupCachedVideo(full, info.Size(), info.ModTime()); ok {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				http.ServeFile(w, r, cached)
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		mp4Path, err = s.Preview.GetPlayableVideo(r.Context(), full)
 	} else {
-		const maxRemoteVideo = 512 << 20
 		info, statErr := s.Storage.Stat(r.Context(), m, cleanRel)
 		if statErr != nil {
 			writeError(w, http.StatusNotFound, statErr.Error())
 			return
 		}
-		if info.Size > maxRemoteVideo {
+		if info.Size > maxRemoteTranscodeBytes {
 			writeError(w, http.StatusRequestEntityTooLarge, "远程挂载的视频超过 512 MiB，请下载后播放")
 			return
 		}
 		key := fmt.Sprintf("remote:%d:%s:%s", m.ID, m.Path, cleanRel)
+		if r.Method == http.MethodHead {
+			if cached, ok := s.Preview.LookupCachedVideo(key, info.Size, info.ModTime); ok {
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				http.ServeFile(w, r, cached)
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		mp4Path, err = s.Preview.GetPlayableVideoFromSource(r.Context(), key, info.Size, info.ModTime, func(workCtx context.Context) (string, func(), error) {
-			raw, _, _, rErr := s.Storage.ReadText(workCtx, m, cleanRel, maxRemoteVideo)
-			if rErr != nil {
-				return "", nil, rErr
-			}
-			ext := filepath.Ext(cleanRel)
-			tmp, tErr := os.CreateTemp("", "hd-video-src-*"+ext)
-			if tErr != nil {
-				return "", nil, tErr
-			}
-			name := tmp.Name()
-			if _, wErr := tmp.Write(raw); wErr != nil {
-				_ = tmp.Close()
-				_ = os.Remove(name)
-				return "", nil, wErr
-			}
-			_ = tmp.Close()
-			return name, func() { _ = os.Remove(name) }, nil
+			return s.materializeRemoteMedia(workCtx, m, cleanRel, "hd-video-src-*")
 		})
 	}
 	if err != nil {
@@ -453,7 +512,8 @@ func (s *Server) handlePlayableVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
 	w.Header().Set("Content-Type", "video/mp4")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, mp4Path)
 }
 
@@ -478,8 +538,8 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		key := fmt.Sprintf("smb:%d:%s:%s", m.ID, m.Path, cleanRel)
-		tp, err := s.Preview.GetImageThumbnailContext(r.Context(), key, info.Size, info.ModTime, func() ([]byte, error) {
-			raw, size, modified, err := s.Storage.ReadText(r.Context(), m, cleanRel, maxImage)
+		tp, err := s.Preview.GetImageThumbnailWithContext(r.Context(), key, info.Size, info.ModTime, func(workCtx context.Context) ([]byte, error) {
+			raw, size, modified, err := s.Storage.ReadText(workCtx, m, cleanRel, maxImage)
 			if err != nil {
 				return nil, err
 			}

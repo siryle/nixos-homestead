@@ -14,11 +14,11 @@
 | 系统与基础服务 | NixOS 声明式管理启动、网络、SSH、防火墙、用户与定时维护（跟踪 `nixos-26.11`，由 `nixos/flake.lock` 锁定） |
 | 数据盘与防误写 | 主盘 `/srv/storage`（1.8T XFS）与副盘 `/srv/data-ssd` 按 UUID 挂载并支持热插拔；缺盘时自动停止依赖服务，防止写入系统盘 |
 | 文件共享（Samba） | 默认共享 `data`、`media`、`public`，强制 SMB3 + 加密 + 管理员认证；内置 Avahi / WSDD 局域网发现与 30 天 `vfs_recycle` 回收站 |
-| 外接与已有分区 | 支持只读/读写挂载已有 NTFS、exFAT、FAT、EXT、XFS、单设备 Btrfs 及 USB 设备，提供信任自动挂载与安全弹出 |
-| 文件预览（Office） | 懒加载客户端预览 `.docx`（`docx-preview`）、`.xlsx`（`jszip` + 自研解析）与 `.pptx`（`pptxtojson` + `jszip`）；经 `?proxy=1` 读取（上限 32 MiB）并经 `DOMPurify` 清洗，不含旧版二进制 `.doc`/`.xls`/`.ppt` |
-| 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su` |
+| 外接与已有分区 | 外接 USB 设备自动挂载并支持 NTFS 普通脏卷自动修复读写（休眠盘自动降级只读保护）；独立 **USB 拷贝** 应用提供镜像同步、单向更新、忽略规则与安全弹出 |
+| 文件预览（Office & 音视频） | 懒加载客户端预览 `.docx`、`.xlsx`、`.pptx`（含 WMF/EMF 矢量转换、图表与 Worker 后台解析，上限 32 MiB，`DOMPurify` 清洗）；内置音频（含 `.ape`/`.cue`）与视频（含 `.flv`/`.avi`）按需转码缓存（2 GiB LRU 上限，可选 `homestead.harbordesk.enableVAAPI = true` 硬件编码） |
+| 容器与工作台 | Docker 运行应用容器；HarborDesk 以普通管理员身份监听 `0.0.0.0:80`（持 `CAP_NET_BIND_SERVICE`），内置 Web 终端支持 `sudo`/`su`；应用栈与容器支持实时状态自动刷新 |
 | 防火墙联动 | 自动管理同网桥发布端口、宿主机网络容器端口、macvlan 互通，以及全部 Docker 桥接容器访问宿主机 HTTP/SMB（`docker.allowBridgeHostAccess = true`） |
-| 数据保护与 UPS | 独立桌面应用 **数据备份**（内置 **Restic** 加密版本快照、**Rclone** 云端同步与 **USB 一键备份**，`data-backup.nix`，任务接入操作中心）与独立桌面应用 **UPS 保护**（**NUT UPS** 实时监控、告警与自动安全关机，`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |
+| 数据保护与 UPS | 独立桌面应用 **数据备份**（内置 **Restic** 加密版本快照、**Rclone** 云端同步、S3/SFTP/REST/WebDAV 可视化目标配置与 **USB 一键备份**，`data-backup.nix`，任务接入操作中心）与独立桌面应用 **UPS 保护**（**NUT UPS** 实时监控、告警与自动安全关机，`ups.nix`）；预置可选 **SnapRAID** 校验盘模块（`snapraid.nix`） |
 | 账号安全与远程 | 支持 **TOTP 两步验证 + 一次性恢复码**；支持局域网管理端口配置、3 页签 **网络管理**（接口与流量、路由与诊断、容器网络）与容器网络诊断（`https-proxy.nix` 与内置 DDNS 已于 `63f4ee9` 移除） |
 | 监控与历史曲线 | **资源监控**（5 页签：资源概览、进程管理、网络流量、磁盘性能、容器资源）支持 SQLite 持久化网络 Rx/Tx 与磁盘 I/O（吞吐/IOPS）历史曲线，安全与保护概览采用 3 卡片布局（数据备份、UPS 保护、SnapRAID） |
 | 离线安装与恢复 | 定制离线 ISO（[校验文件](nixos-homestead-installer-26.11-x86_64.iso.sha256)，当前仍为 `v1.3.6` / `da7b4a7` 版本，待本批修复部署稳定后按需重打）开机自动拉起向导，支持纯离线装机、清盘前 `diskseq` 复核及 `--recover`（支持 XFS/ext4/Btrfs，支持 `--dry-run` 轻量预演）换盘恢复 |
@@ -29,7 +29,8 @@
 
 - **Web 工作台**：`http://10.10.10.10`
   - **文件空间 → 存储挂载**（原控制面板资源页已迁出）
-  - **数据备份**（独立桌面应用，含「用户数据备份」：Restic / Rclone / USB 一键备份）
+  - **数据备份**（独立桌面应用，含 Restic / Rclone 可视化目标配置与 USB 一键备份）
+  - **USB 拷贝**（独立桌面应用，含镜像同步 / 单向更新任务与安全弹出）
   - **UPS 保护**（独立桌面应用）
   - **网络管理**（3 页签：接口与流量、路由与诊断、容器网络）
   - **资源监控**（5 页签：资源概览、进程管理、网络流量、磁盘性能、容器资源；SQLite 持久化网络与磁盘 I/O 历史）

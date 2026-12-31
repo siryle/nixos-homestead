@@ -857,7 +857,13 @@ cleanup_install_mounts() {
     swapoff "$part2" 2>/dev/null || true
   fi
   if [[ -n "${RECOVERY_SCRATCH:-}" ]]; then
-    rm -rf "$RECOVERY_SCRATCH" 2>/dev/null || true
+    if mountpoint -q "$RECOVERY_SCRATCH/original" 2>/dev/null; then
+      if ! umount "$RECOVERY_SCRATCH/original"; then
+        echo "WARNING: Failed to unmount $RECOVERY_SCRATCH/original; skipping scratch cleanup to protect original data disk." >&2
+        return 1
+      fi
+    fi
+    rm -rf --one-file-system -- "$RECOVERY_SCRATCH" 2>/dev/null || true
   fi
 }
 trap cleanup_install_mounts EXIT

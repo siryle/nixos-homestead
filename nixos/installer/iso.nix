@@ -29,10 +29,11 @@ let
 
   harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
 
-  # Exclude host-specific production config from the generic ISO template.
+  # Exclude host-specific production config and local build artifacts from the generic ISO template.
   templateSrc =
     let
       root = toString projectSrc;
+      excludedTop = [ ".git" "node_modules" "result" "bin" "data" "coverage" ];
     in
     builtins.path {
       name = "nixos-homestead-template";
@@ -40,8 +41,13 @@ let
       filter = path: _type:
         let
           rel = lib.removePrefix (root + "/") path;
+          base = baseNameOf path;
         in
-        rel != "hosts/homeserver-prod" && !(lib.hasPrefix "hosts/homeserver-prod/" rel);
+        rel != "hosts/homeserver-prod"
+        && !(lib.hasPrefix "hosts/homeserver-prod/" rel)
+        && !(builtins.elem base excludedTop)
+        && rel != "packages/harbordesk/src/internal/webui/dist"
+        && !(lib.hasPrefix "packages/harbordesk/src/internal/webui/dist/" rel);
     };
 
   # Reference homeserver system closure baked into the ISO so nixos-install works offline.

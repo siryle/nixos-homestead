@@ -93,11 +93,11 @@ struct HomeView: View {
 
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(HDTheme.success)
+                        .fill(appState.isReachable ? HDTheme.success : HDTheme.danger)
                         .frame(width: 7, height: 7)
-                    Text(appState.activeProfile.displayHost)
+                    Text(appState.isReachable ? appState.activeProfile.displayHost : "连接中断 · \(appState.activeProfile.displayHost)")
                         .font(.caption.monospaced())
-                        .foregroundStyle(HDTheme.fgSecondary)
+                        .foregroundStyle(appState.isReachable ? HDTheme.fgSecondary : HDTheme.danger)
                     if let gen = appState.systemOverview?.activeGen, gen > 0 {
                         Text("·")
                             .foregroundStyle(HDTheme.fgTertiary)
@@ -243,9 +243,12 @@ struct HomeView: View {
                                 .foregroundStyle(HDTheme.fg)
                             Spacer()
                             if let ups = appState.infra?.ups, ups.enabled == true {
-                                Text(ups.chargePct.map { "\(Int($0.rounded()))%" } ?? "在线")
+                                let upsColor: Color = ups.state == "online"
+                                    ? HDTheme.success
+                                    : (ups.state == "low_battery" || ups.state == "unreachable" ? HDTheme.danger : HDTheme.warning)
+                                Text(ups.state == "unreachable" ? "中断" : (ups.chargePct.map { "\(Int($0.rounded()))%" } ?? "在线"))
                                     .font(.caption2.monospaced().weight(.semibold))
-                                    .foregroundStyle(ups.state == "online" ? HDTheme.success : HDTheme.warning)
+                                    .foregroundStyle(upsColor)
                             } else {
                                 Text(HDFormat.bytes(memTotal, zero: "—"))
                                     .font(.caption2.monospaced())
@@ -357,14 +360,14 @@ struct HomeView: View {
             QuickAppItem(id: "backup", title: "数据备份", icon: "externaldrive.badge.timemachine", top: Color(red: 0.204, green: 0.827, blue: 0.600), bot: Color(red: 0.016, green: 0.471, blue: 0.341), adminOnly: true) {
                 appState.navigateToSystem(.backup)
             },
+            QuickAppItem(id: "usbCopy", title: "USB 拷贝", icon: "cable.connector.horizontal", top: Color(red: 0.220, green: 0.640, blue: 0.960), bot: Color(red: 0.145, green: 0.388, blue: 0.922), adminOnly: true) {
+                appState.navigateToSystem(.usbCopy)
+            },
             QuickAppItem(id: "disks", title: "磁盘管理", icon: "internaldrive.fill", top: Color(red: 0.796, green: 0.835, blue: 0.882), bot: Color(red: 0.392, green: 0.455, blue: 0.545), adminOnly: true) {
                 appState.navigateToSystem(.disks)
             },
             QuickAppItem(id: "ups", title: "UPS 保护", icon: "bolt.fill", top: Color(red: 0.984, green: 0.749, blue: 0.141), bot: Color(red: 0.706, green: 0.325, blue: 0.035), adminOnly: true) {
                 appState.navigateToSystem(.ups)
-            },
-            QuickAppItem(id: "smb", title: "文件共享", icon: "server.rack", top: Color(red: 0.176, green: 0.831, blue: 0.749), bot: Color(red: 0.055, green: 0.455, blue: 0.565), adminOnly: true) {
-                appState.navigateToSystem(.smb)
             },
             QuickAppItem(id: "logs", title: "运行日志", icon: "doc.text.magnifyingglass", top: Color(red: 0.200, green: 0.255, blue: 0.333), bot: Color(red: 0.059, green: 0.090, blue: 0.165), adminOnly: true) {
                 appState.navigateToSystem(.logs)
@@ -499,11 +502,8 @@ private struct GlobalSearchSheet: View {
                     Section("文件") {
                         ForEach(fileResults) { file in
                             Button {
-                                if let mid = file.mountId {
-                                    appState.selectedMountId = mid
-                                }
                                 dismiss()
-                                appState.selectedTab = .files
+                                appState.navigateToFile(file)
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: file.isDir ? "folder.fill" : "doc.fill")

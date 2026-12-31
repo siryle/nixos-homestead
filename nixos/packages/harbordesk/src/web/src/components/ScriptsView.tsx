@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { request } from '../api';
 import { describeCron } from '../cron';
-import { formatBytes, formatTime } from '../lib/format';
+import { formatBytes, formatDuration, formatTime } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
@@ -69,16 +69,6 @@ const SCRIPT_TEMPLATES = [
       '#!/usr/bin/env bash\nset -euo pipefail\n\necho "清理前磁盘："\ndf -h /\ndocker image prune -f\ndocker builder prune -f\necho "清理完成"\n',
   },
 ] as const;
-
-function formatDuration(ms?: number): string {
-  if (!ms || ms <= 0) return '—';
-  if (ms < 1000) return `${ms} ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)} s`;
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return `${min}m ${rem}s`;
-}
 
 function scheduleLabel(schedule?: string): string {
   const s = (schedule ?? '').trim();

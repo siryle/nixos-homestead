@@ -305,23 +305,19 @@ else {
 
 $VmTarget = "$VmUser@$VmHost"
 $ProdTarget = "$ProdUser@$ProdHost"
+$ExplicitVmKnownHosts = $PSBoundParameters.ContainsKey('VmKnownHosts')
 if ($VmKey -and -not (Test-Path -LiteralPath $VmKey)) {
     Write-WarnMsg "VM SSH key file not found: $VmKey (proceeding without -i)"
 }
 if ($ProdKey -and -not (Test-Path -LiteralPath $ProdKey)) {
     Write-WarnMsg "Production SSH key file not found: $ProdKey (proceeding without -i)"
 }
-if ($VmKnownHosts) {
-    if (-not (Test-Path -LiteralPath $VmKnownHosts)) {
-        if ($Builder -eq "vmware") {
-            throw "VM known_hosts file not found: $VmKnownHosts"
-        }
-        Write-WarnMsg "VM known_hosts file not found ($VmKnownHosts); ignoring unless VMware builder is used."
-        $VmKnownHosts = ""
+$ProbeVmKnownHosts = $VmKnownHosts
+if ($ProbeVmKnownHosts -and -not (Test-Path -LiteralPath $ProbeVmKnownHosts)) {
+    if ($ExplicitVmKnownHosts) {
+        throw "VM known_hosts file not found: $ProbeVmKnownHosts"
     }
-}
-else {
-    Write-WarnMsg "VmKnownHosts is unset; SSH to $VmTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -VmKnownHosts for strict host-key verification."
+    $ProbeVmKnownHosts = ""
 }
 if ($ProdKnownHosts) {
     if (-not (Test-Path -LiteralPath $ProdKnownHosts)) {
@@ -331,14 +327,12 @@ if ($ProdKnownHosts) {
 elseif (-not $SkipProd) {
     Write-WarnMsg "ProdKnownHosts is unset; SSH to $ProdTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -ProdKnownHosts for strict host-key verification."
 }
-$VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
-$VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
 $ProdSshArgs = Get-SshCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 10
 $ProdScpArgs = Get-ScpCommonArgs -KeyPath $ProdKey -KnownHostsPath $ProdKnownHosts -ConnectTimeout 15
 
 Write-Step "2. Selecting builder (VMware first, local/WSL Nix fallback, NEVER production)"
 $BuilderMode = ""
-if (Test-SshHost -Target $VmTarget -KeyPath $VmKey -KnownHostsPath $VmKnownHosts) {
+if (Test-SshHost -Target $VmTarget -KeyPath $VmKey -KnownHostsPath $ProbeVmKnownHosts) {
     $BuilderMode = "vmware"
     Write-Info "Selected builder: VMware ($VmTarget)"
 }
@@ -362,6 +356,18 @@ if (-not $BuilderMode) {
     Write-Host "ERROR: Refusing to build on production ($ProdHost). Start the VMware builder or install Nix locally/in WSL and retry." -ForegroundColor Red
     exit 1
 }
+
+if ($BuilderMode -eq "vmware") {
+    if ($VmKnownHosts -and -not (Test-Path -LiteralPath $VmKnownHosts)) {
+        Write-WarnMsg "VM known_hosts file not found ($VmKnownHosts); falling back to StrictHostKeyChecking=accept-new (TOFU)."
+        $VmKnownHosts = ""
+    }
+    elseif (-not $VmKnownHosts) {
+        Write-WarnMsg "VmKnownHosts is unset; SSH to $VmTarget will use StrictHostKeyChecking=accept-new (TOFU). Pass -VmKnownHosts for strict host-key verification."
+    }
+}
+$VmSshArgs = Get-SshCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 5
+$VmScpArgs = Get-ScpCommonArgs -KeyPath $VmKey -KnownHostsPath $VmKnownHosts -ConnectTimeout 15
 
 if ($DryRun) {
     Write-Step "Dry-run plan"

@@ -51,22 +51,41 @@ enum HDFormat {
         return "\(h) 小时 \(m) 分"
     }
 
-    static func shortTimestamp(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "—" }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var parsed = iso.date(from: raw)
-        if parsed == nil {
-            iso.formatOptions = [.withInternetDateTime]
-            parsed = iso.date(from: raw)
-        }
-        guard let date = parsed else {
-            return String(raw.prefix(16)).replacingOccurrences(of: "T", with: " ")
-        }
+    private static let formatterLock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let todayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM-dd HH:mm"
-        return f.string(from: date)
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private static let dateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    static func shortTimestamp(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "—" }
+        return formatterLock.withLock {
+            let parsed = isoFractional.date(from: raw) ?? isoStandard.date(from: raw)
+            guard let date = parsed else {
+                return String(raw.prefix(16)).replacingOccurrences(of: "T", with: " ")
+            }
+            return Calendar.current.isDateInToday(date)
+                ? todayFormatter.string(from: date)
+                : dateTimeFormatter.string(from: date)
+        }
     }
 
     static func normalizeServerURL(_ raw: String) -> URL? {
@@ -75,16 +94,17 @@ enum HDFormat {
         if !trimmed.contains("://") {
             trimmed = "http://\(trimmed)"
         }
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
+        guard var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
-              let host = url.host,
+              let host = comps.host,
               !host.isEmpty else {
             return nil
         }
-        return url
+        comps.scheme = scheme
+        comps.path = ""
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url
     }
 }

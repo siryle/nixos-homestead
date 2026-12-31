@@ -114,7 +114,7 @@ func (s *Server) mediaNotice(v syshelper.MediaVolume, title, detail string, warn
 func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.MediaRequest) ([]syshelper.MediaVolume, error) {
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()
-	if (req.Action == "unmount" || req.Action == "eject") && s.fsServer != nil && s.fsServer.Tasks != nil {
+	if req.Action == "unmount" || req.Action == "eject" {
 		if _, ok := s.mediaLast[req.ID]; !ok {
 			var listed []syshelper.MediaVolume
 			if err := s.hostMgr().helper.CallWithTimeout(ctx, 10*time.Second, "disks.media", actor, syshelper.MediaRequest{Action: "list"}, &listed); err == nil {
@@ -125,7 +125,10 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 		}
 		selected := s.mediaLast[req.ID]
 		for _, v := range s.mediaLast {
-			if (v.ID == req.ID || (req.Action == "eject" && selected.Disk != "" && v.Disk == selected.Disk)) && (s.fsServer.Tasks.UsesMount(v.MountPoint) || (s.dataBackups != nil && s.dataBackups.usesMount(v.MountPoint)) || (s.usbCopy != nil && s.usbCopy.usesMount(v.MountPoint))) {
+			fsBusy := s.fsServer != nil && s.fsServer.Tasks != nil && s.fsServer.Tasks.UsesMount(v.MountPoint)
+			backupBusy := s.dataBackups != nil && s.dataBackups.usesMount(v.MountPoint)
+			usbCopyBusy := s.usbCopy != nil && s.usbCopy.usesMount(v.MountPoint)
+			if (v.ID == req.ID || (req.Action == "eject" && selected.Disk != "" && v.Disk == selected.Disk)) && (fsBusy || backupBusy || usbCopyBusy) {
 				return nil, fmt.Errorf("%s 仍有文件操作，请等待任务完成或取消后重试", v.Name)
 			}
 		}

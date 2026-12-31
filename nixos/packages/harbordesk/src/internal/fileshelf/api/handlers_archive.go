@@ -53,6 +53,8 @@ func detectArchiveFormat(filename string) string {
 		return "tar"
 	case strings.HasSuffix(lower, ".zip"):
 		return "zip"
+	case strings.HasSuffix(lower, ".rar"):
+		return "rar"
 	default:
 		return ""
 	}
@@ -114,7 +116,7 @@ func listZipEntries(ra io.ReaderAt, size int64) ([]ArchiveEntry, int, int64, boo
 			}
 		}
 		if len(entries) < maxArchiveListEntries {
-			name, unsafe := sanitizeArchiveEntryName(f.Name)
+			name, unsafe := sanitizeArchiveEntryName(decodeArchiveHeaderName(f.Name))
 			entries = append(entries, ArchiveEntry{
 				Name:       name,
 				Size:       sz,
@@ -210,7 +212,7 @@ func (s *Server) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 	}
 	format := detectArchiveFormat(baseName)
 	if format == "" {
-		writeError(w, http.StatusBadRequest, "不支持预览该压缩包格式，仅支持 .zip、.tar、.tar.gz、.tgz")
+		writeError(w, http.StatusBadRequest, "不支持预览该压缩包格式，仅支持 .zip、.rar、.tar、.tar.gz、.tgz")
 		return
 	}
 
@@ -237,6 +239,8 @@ func (s *Server) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 		switch format {
 		case "zip":
 			entries, totalEntries, totalSize, truncated, err = listZipEntries(f, fi.Size())
+		case "rar":
+			entries, totalEntries, totalSize, truncated, err = listRarEntries(f)
 		case "tar":
 			entries, totalEntries, totalSize, truncated, err = listTarEntries(f)
 		case "tar.gz":
@@ -299,6 +303,19 @@ func (s *Server) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 				}
 				entries, totalEntries, totalSize, truncated, err = listZipEntries(tmp, written)
 			}
+		} else if format == "rar" {
+			if rs, ok := target.Stream.(io.ReadSeeker); ok {
+				defer target.Stream.Close()
+				entries, totalEntries, totalSize, truncated, err = listRarEntries(rs)
+			} else {
+				rc, openErr := s.Storage.OpenDownloadStream(r.Context(), target)
+				if openErr != nil {
+					writeError(w, http.StatusBadRequest, openErr.Error())
+					return
+				}
+				defer rc.Close()
+				entries, totalEntries, totalSize, truncated, err = listRarEntries(rc)
+			}
 		} else {
 			rc, openErr := s.Storage.OpenDownloadStream(r.Context(), target)
 			if openErr != nil {
@@ -316,6 +333,10 @@ func (s *Server) handleArchiveList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
+		if errors.Is(err, errRarEncryptedHeaders) {
+			writeError(w, http.StatusUnprocessableEntity, errRarEncryptedHeaders.Error())
+			return
+		}
 		writeError(w, http.StatusUnprocessableEntity, "无法解析压缩包内容")
 		return
 	}

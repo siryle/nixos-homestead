@@ -840,7 +840,77 @@ func (m *Manager) WriteFromReader(ctx context.Context, mount *store.Mount, rel s
 	return m.writeFile(ctx, mount, rel, r, false)
 }
 
-const maxRemoteExtractBytes = int64(4) << 30 // 4 GiB staging limit
+const (
+	maxRemoteExtractBytes  = int64(4) << 30  // 4 GiB staging limit
+	minExtractFreeBytes    = uint64(256 << 20) // Keep >= 256 MiB free on staging disk
+)
+
+// CopyToTempFile streams a remote (or local) file directly to a temporary file under
+// UploadTmpDir without buffering the whole file in RAM.
+func (m *Manager) CopyToTempFile(ctx context.Context, mount *store.Mount, relPath string, maxBytes int64, prefix string) (string, func(), error) {
+	tmpBase := m.UploadTmpDir
+	if tmpBase != "" {
+		if err := os.MkdirAll(tmpBase, 0o750); err != nil {
+			return "", nil, err
+		}
+		if du := fsops.StatDisk(tmpBase); du.Total > 0 && du.Free < minExtractFreeBytes {
+			return "", nil, errors.New("暂存目录剩余空间不足（低于 256 MiB）")
+		}
+	}
+	target, err := m.ResolveDownload(ctx, mount, relPath, "", true)
+	if err != nil {
+		return "", nil, err
+	}
+	if maxBytes > 0 && target.Size > maxBytes {
+		if target.Stream != nil {
+			_ = target.Stream.Close()
+		}
+		return "", nil, fmt.Errorf("文件超过上限（%d MiB）", maxBytes>>20)
+	}
+	var reader io.ReadCloser
+	switch {
+	case target.Stream != nil:
+		reader = target.Stream
+	case target.LocalPath != "":
+		reader, err = os.Open(target.LocalPath)
+	case target.ProxyURL != "":
+		reader, err = m.openProxyFile(ctx, target)
+	default:
+		err = errors.New("无法读取远程文件")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	defer reader.Close()
+	if prefix == "" {
+		prefix = "hd-media-src-*"
+	}
+	tmp, err := os.CreateTemp(tmpBase, prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	name := tmp.Name()
+	limit := maxBytes
+	if limit <= 0 {
+		limit = maxRemoteExtractBytes
+	}
+	limited := &io.LimitedReader{R: reader, N: limit + 1}
+	n, copyErr := io.Copy(tmp, limited)
+	closeErr := tmp.Close()
+	if err := errors.Join(copyErr, closeErr, ctx.Err()); err != nil {
+		_ = os.Remove(name)
+		return "", nil, err
+	}
+	if n > limit {
+		_ = os.Remove(name)
+		return "", nil, fmt.Errorf("文件超过上限（%d MiB）", limit>>20)
+	}
+	if target.Size > 0 && n != target.Size {
+		_ = os.Remove(name)
+		return "", nil, errors.New("远程文件传输不完整")
+	}
+	return name, func() { _ = os.Remove(name) }, nil
+}
 
 // ExtractRemote stages an archive on the server, extracts it with the same
 // safety limits as local extraction, and publishes the result to SMB.
@@ -852,6 +922,9 @@ func (m *Manager) ExtractRemote(ctx context.Context, mount *store.Mount, archive
 	if tmpBase != "" {
 		if err := os.MkdirAll(tmpBase, 0o750); err != nil {
 			return err
+		}
+		if du := fsops.StatDisk(tmpBase); du.Total > 0 && du.Free < minExtractFreeBytes {
+			return errors.New("暂存目录剩余空间不足（低于 256 MiB），已取消在线解压")
 		}
 	}
 	tmpDir, err := os.MkdirTemp(tmpBase, "fileshelf-extract-*")
@@ -903,7 +976,7 @@ func (m *Manager) ExtractRemote(ctx context.Context, mount *store.Mount, archive
 		return errors.New("压缩包下载不完整")
 	}
 	extractDir := filepath.Join(tmpDir, "out")
-	if err := fsops.ExtractArchive(ctx, archivePath, extractDir, progress); err != nil {
+	if err := fsops.ExtractArchiveWithLimit(ctx, archivePath, extractDir, maxRemoteExtractBytes, progress); err != nil {
 		return err
 	}
 	conn, err := smbclient.Dial(ctx, mount.ParseSMBConfig())

@@ -30,7 +30,7 @@ let
   defaultMountsValue =
     if cfg.defaultMounts != null then cfg.defaultMounts
     else "storage:${storageMount}:rw";
-  harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
+  harbordeskPkg = cfg.package;
   checkRelease = pkgs.writeShellScriptBin "harbordesk-check-release" ''
     export HOST=${lib.escapeShellArg cfg.host} PORT=${toString cfg.port}
     export HARBORDESK_DATA_DIR=${lib.escapeShellArg dataPath}
@@ -323,13 +323,15 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       HARBORDESK_COOKIE_SECURE = if cookieSecure then "1" else "0";
       HARBORDESK_TRUSTED_PROXIES = trustedProxies;
       TZ = homestead.timeZone;
+    } // lib.optionalAttrs cfg.enableVAAPI {
+      HD_FFMPEG_VAAPI = "1";
     };
 
     serviceConfig = {
       Type = "simple";
       User = adminName;
       Group = adminName;
-      SupplementaryGroups = [ "docker" "harbordesk-alert" ];
+      SupplementaryGroups = [ "docker" "harbordesk-alert" ] ++ lib.optionals cfg.enableVAAPI [ "video" "render" ];
       EnvironmentFile = [ "-/etc/homelab/harbordesk-bootstrap.env" ];
       ExecStartPre = [ "+${prepareDirs}" ];
       ExecStart = "${startHarborDesk}";

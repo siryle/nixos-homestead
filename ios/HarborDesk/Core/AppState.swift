@@ -32,6 +32,7 @@ enum MainTab: String, Hashable, CaseIterable {
 
 enum SystemDestination: Hashable {
     case disks
+    case usbCopy
     case backup
     case ups
     case network
@@ -53,6 +54,7 @@ final class AppState {
     // Navigation (Pure iPhone 5-tab architecture — NO desktop mode)
     var selectedTab: MainTab = .home
     var pendingSystemDestination: SystemDestination?
+    var pendingFileNavigation: PendingFileNavigation?
     var selectedMountId: String?
 
     // Preferences
@@ -60,7 +62,14 @@ final class AppState {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "harbordesk.ios.appearance") }
     }
     var biometricEnabled: Bool {
-        didSet { UserDefaults.standard.set(biometricEnabled, forKey: "harbordesk.ios.biometric") }
+        didSet {
+            UserDefaults.standard.set(biometricEnabled, forKey: "harbordesk.ios.biometric")
+            if !biometricEnabled {
+                for p in profiles {
+                    KeychainStore.delete(account: KeychainStore.passwordKey(for: p.id))
+                }
+            }
+        }
     }
 
     // Live NAS Snapshot
@@ -71,7 +80,8 @@ final class AppState {
     var mounts: [MountItem] = []
     var dockerState: DockerStateResponse?
     var tasks: [WorkspaceTask] = []
-    var isRefreshing: Bool = false
+    var isReachable: Bool = true
+    var lastRefreshError: String?
 
     // Global Toast
     var toastMessage: String?
@@ -158,6 +168,19 @@ final class AppState {
         }
     }
 
+    func deleteProfile(_ profile: ServerProfile) {
+        KeychainStore.delete(account: KeychainStore.passwordKey(for: profile.id))
+        KeychainStore.delete(account: KeychainStore.sessionCookieKey(for: profile.id))
+        profiles.removeAll { $0.id == profile.id }
+        if profiles.isEmpty {
+            profiles = [.defaultProfile]
+        }
+        ServerProfileStore.saveProfiles(profiles)
+        if activeProfile.id == profile.id {
+            selectProfile(profiles[0])
+        }
+    }
+
     func bootstrapSession() async {
         isBootstrapping = true
         defer { isBootstrapping = false }
@@ -230,13 +253,15 @@ final class AppState {
                 KeychainStore.set(token, account: KeychainStore.sessionCookieKey(for: updatedProfile.id))
             }
             upsertProfile(updatedProfile, preserveActiveSession: true)
-            if rememberPassword && !password.isEmpty {
-                KeychainStore.set(password, account: KeychainStore.passwordKey(for: updatedProfile.id))
-            } else if !rememberPassword {
+            if rememberPassword && biometricEnabled && !password.isEmpty {
+                KeychainStore.setPassword(password, for: updatedProfile.id)
+            } else {
                 KeychainStore.delete(account: KeychainStore.passwordKey(for: updatedProfile.id))
             }
 
             currentUser = user
+            isReachable = true
+            lastRefreshError = nil
             await refreshDashboard()
             if !isDemo {
                 startTaskStream()
@@ -253,6 +278,8 @@ final class AppState {
         let previous = api
         api = HarborDeskAPI(baseURL: previous.baseURL)
         HarborDeskAPI.clearPreviewCache()
+        HarborDeskAPI.clearUploadResumeKeys()
+        ThumbnailCache.shared.clear()
         URLCache.shared.removeAllCachedResponses()
         KeychainStore.delete(account: KeychainStore.sessionCookieKey(for: activeProfile.id))
         currentUser = nil
@@ -263,32 +290,80 @@ final class AppState {
         systemOverview = nil
         tasks = []
         selectedTab = .home
+        pendingSystemDestination = nil
+        pendingFileNavigation = nil
         status = nil
         isDemo = false
         selectedMountId = nil
+        isReachable = true
+        lastRefreshError = nil
         try? await previous.logout()
         previous.clearCookies()
         previous.invalidateSessions()
     }
 
+    func refreshDockerFresh() async {
+        guard isAuthenticated, isAdmin else { return }
+        let api = self.api
+        do {
+            let fresh = try await api.fetchDockerState(fresh: true)
+            guard self.api === api, isAuthenticated else { return }
+            dockerState = fresh
+            isReachable = true
+            lastRefreshError = nil
+        } catch HarborDeskAPIError.unauthorized {
+            guard self.api === api, isAuthenticated else { return }
+            await signOut()
+            showToast("登录状态已过期，请重新登录", isError: true)
+        } catch {
+            // Keep existing state; manual pull-to-refresh surfaces errors.
+        }
+    }
+
     func refreshDashboard() async {
         guard isAuthenticated else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
 
         let api = self.api
-        async let stTask = try? api.fetchStatus()
-        async let mountsTask = try? api.fetchMounts()
+        let statusResult: Result<SystemStatus, Error>
+        do {
+            statusResult = .success(try await api.fetchStatus())
+        } catch {
+            statusResult = .failure(error)
+        }
+
+        if case .failure(let err) = statusResult {
+            guard self.api === api, isAuthenticated else { return }
+            if case HarborDeskAPIError.unauthorized = err {
+                await signOut()
+                showToast("登录状态已过期，请重新登录", isError: true)
+                return
+            }
+            isReachable = false
+            lastRefreshError = err.localizedDescription
+            return
+        }
+
+        async let mountsTask: Result<[MountItem], Error> = {
+            do { return .success(try await api.fetchMounts()) } catch { return .failure(error) }
+        }()
         async let hwTask = isAdmin ? (try? api.fetchHardware()) : nil
         async let infraTask = isAdmin ? (try? api.fetchInfraStatus()) : nil
         async let dockerTask = isAdmin ? (try? api.fetchDockerState()) : nil
         async let sysTask = isAdmin ? (try? api.fetchSystemOverview()) : nil
         async let tasksList = isDemo ? nil : (try? api.fetchTasks())
 
-        let (st, ms, hw, inf, dk, sys, ts) = await (stTask, mountsTask, hwTask, infraTask, dockerTask, sysTask, tasksList)
+        let (msRes, hw, inf, dk, sys, ts) = await (mountsTask, hwTask, infraTask, dockerTask, sysTask, tasksList)
         guard self.api === api, isAuthenticated else { return }
-        if let st { status = st }
-        if let ms {
+        if case .failure(let err) = msRes, case HarborDeskAPIError.unauthorized = err {
+            await signOut()
+            showToast("登录状态已过期，请重新登录", isError: true)
+            return
+        }
+
+        isReachable = true
+        lastRefreshError = nil
+        if case .success(let st) = statusResult { status = st }
+        if case .success(let ms) = msRes {
             mounts = ms
             if selectedMountId == nil || !ms.contains(where: { $0.id == selectedMountId }) {
                 selectedMountId = ms.first?.id
@@ -306,10 +381,34 @@ final class AppState {
         selectedTab = .system
     }
 
+    func navigateToFile(_ file: FileItem) {
+        let mid = file.mountId ?? selectedMountId ?? mounts.first?.id ?? ""
+        guard !mid.isEmpty else {
+            selectedTab = .files
+            return
+        }
+        let folder: String
+        if file.isDir {
+            folder = file.relPath
+        } else {
+            let ns = file.relPath as NSString
+            let parent = ns.deletingLastPathComponent
+            folder = (parent == "." || parent == "/") ? "" : parent
+        }
+        selectedMountId = mid
+        pendingFileNavigation = PendingFileNavigation(
+            mountId: mid,
+            folder: folder,
+            highlightRelPath: file.isDir ? nil : file.relPath
+        )
+        selectedTab = .files
+    }
+
     func startTaskStream() {
         sseTask?.cancel()
         guard !isDemo, isAuthenticated else { return }
         sseTask = Task { [weak self] in
+            var activeDockerTaskIds = Set<String>()
             while !Task.isCancelled {
                 guard let self, self.isAuthenticated else { break }
                 for await incoming in self.api.streamTasks(onUnauthorized: { [weak self] in
@@ -323,6 +422,16 @@ final class AppState {
                 }) {
                     if Task.isCancelled { break }
                     self.tasks = incoming
+                    let nextDockerActive = Set(
+                        incoming.filter { $0.isActive && $0.source == "containers" }.map(\.id)
+                    )
+                    let finishedDocker = activeDockerTaskIds.subtracting(nextDockerActive)
+                    activeDockerTaskIds = nextDockerActive
+                    if !finishedDocker.isEmpty && self.isAdmin {
+                        Task { [weak self] in
+                            await self?.refreshDockerFresh()
+                        }
+                    }
                 }
                 if Task.isCancelled || !self.isAuthenticated { break }
                 try? await Task.sleep(for: .seconds(5))

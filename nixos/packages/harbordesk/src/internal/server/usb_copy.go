@@ -134,6 +134,7 @@ type usbCopyManager struct {
 	runCmd        dataBackupCmdFunc
 	lookPath      func(string) (string, error)
 	isMountPoint  func(string) bool
+	probeVolume   func(context.Context, string) (backupVolume, error)
 	detectFSType  func(context.Context, string) string
 	notifyFn      func(event, severity, dedupKey, title, body string)
 	toolCacheAt   time.Time
@@ -192,6 +193,7 @@ func (s *Server) initUSBCopy() error {
 		runCmd:       defaultDataBackupRunCmd,
 		lookPath:     exec.LookPath,
 		isMountPoint: defaultIsMountPoint,
+		probeVolume:  probeBackupVolume,
 		detectFSType: defaultDetectFSType,
 		notifyFn:     s.handleEngineAlert,
 	}
@@ -284,7 +286,7 @@ func (m *usbCopyManager) usesMount(mountPoint string) bool {
 		if !m.isBusyLocked(t.ID) {
 			continue
 		}
-		if pathUnder(t.SourcePath, mp) || pathUnder(t.TargetPath, mp) {
+		if pathUnder(t.SourcePath, mp) || pathUnder(t.TargetPath, mp) || pathUnder(mp, t.SourcePath) || pathUnder(mp, t.TargetPath) {
 			return true
 		}
 	}
@@ -614,7 +616,20 @@ func buildUSBCopyRcloneArgs(task USBCopyTaskStored, dryRun, fatWindow bool) []st
 	return args
 }
 
-func (m *usbCopyManager) validateTaskPathsAtRuntime(task USBCopyTaskStored) error {
+func (m *usbCopyManager) verifyNonRootMount(ctx context.Context, p, role string) error {
+	if runtime.GOOS != "linux" || m.probeVolume == nil {
+		return nil
+	}
+	if _, err := m.probeVolume(ctx, p); err != nil {
+		if role == "source" {
+			return fmt.Errorf("源目录 %s 所在磁盘未挂载（拒绝同步根分区）：%w", p, err)
+		}
+		return fmt.Errorf("目标目录 %s 所在磁盘未挂载（拒绝写入根分区）：%w", p, err)
+	}
+	return nil
+}
+
+func (m *usbCopyManager) validateTaskPathsAtRuntime(ctx context.Context, task USBCopyTaskStored) error {
 	if _, err := validateUSBCopyPath(task.SourcePath, "source", m.dataDir); err != nil {
 		return err
 	}
@@ -625,11 +640,15 @@ func (m *usbCopyManager) validateTaskPathsAtRuntime(task USBCopyTaskStored) erro
 		if m.isMountPoint != nil && !m.isMountPoint(root) {
 			return fmt.Errorf("源目录所在外接卷 %s 未挂载，请先插入 USB 设备", root)
 		}
+	} else if err := m.verifyNonRootMount(ctx, task.SourcePath, "source"); err != nil {
+		return err
 	}
 	if root := syshelper.MediaRoot(task.TargetPath); root != "" {
 		if m.isMountPoint != nil && !m.isMountPoint(root) {
 			return fmt.Errorf("目标目录所在外接卷 %s 未挂载（拒绝写入系统分区），请先插入 USB 设备", root)
 		}
+	} else if err := m.verifyNonRootMount(ctx, task.TargetPath, "target"); err != nil {
+		return err
 	}
 	fi, err := os.Stat(task.SourcePath)
 	if err != nil {
@@ -685,7 +704,7 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 	var output, summary string
 	var runErr error
 
-	if err := m.validateTaskPathsAtRuntime(task); err != nil {
+	if err := m.validateTaskPathsAtRuntime(ctx, task); err != nil {
 		runErr = err
 	} else if _, err := m.lookPath("rclone"); err != nil {
 		runErr = errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
@@ -706,7 +725,7 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 			runCtx, cancel := context.WithTimeout(ctx, usbCopyRunTimeout)
 			out, err := m.runCmd(runCtx, "rclone", args, nil)
 			cancel()
-			output = truncateTail(out, maxUSBCopyOutputBytes)
+			output = trimTailUTF8(out, maxUSBCopyOutputBytes)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 					runErr = context.Canceled
@@ -719,7 +738,7 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 					if root := syshelper.MediaRoot(task.TargetPath); root != "" {
 						syncTarget = root
 					}
-					syncCtx, syncCancel := context.WithTimeout(context.Background(), 30*time.Second)
+					syncCtx, syncCancel := context.WithTimeout(context.Background(), 120*time.Second)
 					if sOut, sErr := m.runCmd(syncCtx, "sync", []string{"-f", syncTarget}, nil); sErr != nil {
 						runErr = fmt.Errorf("文件已拷贝，但缓存落盘失败，请勿拔盘：%s", strings.TrimSpace(sOut+" "+sErr.Error()))
 					}
@@ -804,13 +823,6 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 		}
 	}
 	return rec, runErr
-}
-
-func truncateTail(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	return "...(已截断前面日志)\n" + s[len(s)-maxBytes:]
 }
 
 func (s *Server) usbCopyRoots(ctx context.Context) []usbCopyBrowseEntry {
@@ -944,19 +956,22 @@ func (s *Server) handleUSBCopy(w http.ResponseWriter, r *http.Request) {
 				Path: child,
 				Kind: "dir",
 			})
-			if len(items) >= maxUSBCopyBrowseItems {
-				break
-			}
 		}
 		sort.Slice(items, func(i, j int) bool { return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name) })
+		truncated := false
+		if len(items) > maxUSBCopyBrowseItems {
+			items = items[:maxUSBCopyBrowseItems]
+			truncated = true
+		}
 		parent := path.Dir(cleaned)
 		if _, pErr := validateUSBCopyPath(parent, "source", m.dataDir); pErr != nil {
 			parent = ""
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":    cleaned,
-			"parent":  parent,
-			"entries": items,
+			"path":      cleaned,
+			"parent":    parent,
+			"entries":   items,
+			"truncated": truncated,
 		})
 		return
 
@@ -984,6 +999,11 @@ func (s *Server) handleUSBCopy(w http.ResponseWriter, r *http.Request) {
 		if root := syshelper.MediaRoot(cleaned); root != "" && m.isMountPoint != nil && !m.isMountPoint(root) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "目标外接卷未挂载，无法创建目录"})
 			return
+		} else if root == "" {
+			if merr := m.verifyNonRootMount(r.Context(), cleaned, "target"); merr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": merr.Error()})
+				return
+			}
 		}
 		if err := os.MkdirAll(cleaned, 0o750); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "创建目录失败：" + err.Error()})
@@ -1111,7 +1131,7 @@ func (s *Server) handleUSBCopy(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, http.StatusConflict, map[string]string{"error": errUSBCopyBusy.Error()})
 					return
 				}
-				if err := m.validateTaskPathsAtRuntime(*found); err != nil {
+				if err := m.validateTaskPathsAtRuntime(r.Context(), *found); err != nil {
 					m.mu.Lock()
 					delete(m.pending, id)
 					m.mu.Unlock()

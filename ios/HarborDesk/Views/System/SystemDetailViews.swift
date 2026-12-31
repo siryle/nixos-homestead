@@ -18,8 +18,8 @@ struct DisksDetailView: View {
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
                                 HDStatusPill(
-                                    text: disk.health ?? "正常",
-                                    tone: (disk.health?.lowercased().contains("fail") == true) ? .danger : .success
+                                    text: diskHealthLabel(disk.health),
+                                    tone: diskHealthTone(disk.health)
                                 )
                             }
                             HStack(spacing: 12) {
@@ -55,6 +55,22 @@ struct DisksDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
     }
 
     private func load() async {
@@ -93,25 +109,49 @@ struct BackupDetailView: View {
                 } else {
                     ForEach(jobs) { job in
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Text(job.name)
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
+                                if job.overdue == true {
+                                    HDStatusPill(text: "超期", tone: .danger)
+                                } else if job.verifyFailed == true {
+                                    HDStatusPill(text: "校验失败", tone: .danger)
+                                } else if let cred = job.credentialError, !cred.isEmpty {
+                                    HDStatusPill(text: "凭据异常", tone: .warning)
+                                }
                                 HDStatusPill(
                                     text: job.running == true ? "运行中" : job.kind.uppercased(),
                                     tone: job.running == true ? .accent : .neutral
                                 )
                             }
-                            if let target = job.target {
-                                Text(target)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(HDTheme.fgTertiary)
-                                    .lineLimit(1)
-                            }
-                            HStack {
-                                Text("计划：\(job.schedule ?? "手动")")
+                            Text(job.displayTarget)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(HDTheme.fgTertiary)
+                                .lineLimit(2)
+                            if let summary = job.lastSummary, !summary.isEmpty {
+                                Text(summary)
                                     .font(.caption2)
                                     .foregroundStyle(HDTheme.fgSecondary)
+                                    .lineLimit(2)
+                            }
+                            if let lastErr = job.lastError, !lastErr.isEmpty {
+                                Text(lastErr)
+                                    .font(.caption2)
+                                    .foregroundStyle(HDTheme.danger)
+                                    .lineLimit(2)
+                            }
+                            if let verifiedAt = job.verifiedAt, !verifiedAt.isEmpty {
+                                Text("验证：\(HDFormat.shortTimestamp(verifiedAt)) \(job.verifyReport ?? "")")
+                                    .font(.caption2)
+                                    .foregroundStyle(job.verifyFailed == true ? HDTheme.danger : HDTheme.fgTertiary)
+                                    .lineLimit(2)
+                            }
+                            HStack {
+                                Text("计划：\(job.schedule ?? "手动")\(job.lastSuccessAt.map { " · 成功 \(HDFormat.shortTimestamp($0))" } ?? "")")
+                                    .font(.caption2)
+                                    .foregroundStyle(HDTheme.fgSecondary)
+                                    .lineLimit(1)
                                 Spacer()
                                 if job.kind == "restic" {
                                     Button("验证") {
@@ -125,6 +165,7 @@ struct BackupDetailView: View {
                                             }
                                         }
                                     }
+                                    .buttonStyle(.borderless)
                                     .font(.caption.weight(.medium))
                                     .disabled(job.running == true)
                                 }
@@ -139,6 +180,7 @@ struct BackupDetailView: View {
                                         }
                                     }
                                 }
+                                .buttonStyle(.borderless)
                                 .font(.caption.weight(.semibold))
                                 .disabled(job.running == true)
                             }
@@ -155,11 +197,27 @@ struct BackupDetailView: View {
                         let isCanceled = rec.status == "canceled"
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(rec.jobName ?? rec.kind ?? "备份")
-                                    .font(.subheadline.weight(.medium))
+                                HStack(spacing: 6) {
+                                    Text(rec.jobName ?? rec.kind ?? "备份")
+                                        .font(.subheadline.weight(.medium))
+                                    if rec.dryRun == true {
+                                        HDStatusPill(text: "演练", tone: .neutral)
+                                    }
+                                }
                                 Text(HDFormat.shortTimestamp(rec.startedAt))
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(HDTheme.fgTertiary)
+                                if let err = rec.error, !err.isEmpty {
+                                    Text(err)
+                                        .font(.caption2)
+                                        .foregroundStyle(HDTheme.danger)
+                                        .lineLimit(2)
+                                } else if let sum = rec.summary, !sum.isEmpty {
+                                    Text(sum)
+                                        .font(.caption2)
+                                        .foregroundStyle(HDTheme.fgSecondary)
+                                        .lineLimit(1)
+                                }
                             }
                             Spacer()
                             HDStatusPill(
@@ -178,6 +236,22 @@ struct BackupDetailView: View {
         .refreshable { await load() }
     }
 
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
+    }
+
     private func load() async {
         do {
             async let s = appState.api.fetchDataBackupStatus()
@@ -189,6 +263,206 @@ struct BackupDetailView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 2b. USB Copy & External Media Detail View
+
+struct USBCopyDetailView: View {
+    @Environment(AppState.self) private var appState
+    @State private var snapshot: USBCopySnapshot?
+    @State private var volumes: [MediaVolume] = []
+    @State private var error: String?
+    @State private var confirmSyncTask: USBCopyTask?
+    @State private var ejectVolume: MediaVolume?
+
+    var body: some View {
+        List {
+            Section("外接 USB 存储 (\(volumes.count))") {
+                if volumes.isEmpty {
+                    Text("当前未检测到已接入的外接 USB 设备")
+                        .foregroundStyle(HDTheme.fgSecondary)
+                } else {
+                    ForEach(volumes) { vol in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(vol.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                HDStatusPill(
+                                    text: vol.mounted == true ? (vol.writable == true ? "已挂载 · 读写" : "已挂载 · 只读") : "未挂载",
+                                    tone: vol.mounted == true ? (vol.writable == true ? .success : .warning) : .neutral
+                                )
+                            }
+                            HStack(spacing: 10) {
+                                if let fs = vol.fs, !fs.isEmpty { Text(fs.uppercased()) }
+                                if let sz = vol.size, sz > 0 { Text(HDFormat.bytes(sz)) }
+                                if let mp = vol.mountPoint, !mp.isEmpty { Text(mp) }
+                            }
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(HDTheme.fgTertiary)
+                            if let warn = vol.warning ?? vol.reason, !warn.isEmpty {
+                                Text(warn)
+                                    .font(.caption2)
+                                    .foregroundStyle(HDTheme.warning)
+                            }
+                            if vol.mounted == true && (vol.reason ?? "").isEmpty {
+                                HStack {
+                                    Spacer()
+                                    Button("安全弹出", role: .destructive) {
+                                        ejectVolume = vol
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.semibold))
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+
+            Section("拷贝任务 (\(snapshot?.tasks?.count ?? 0))") {
+                if let tasks = snapshot?.tasks, !tasks.isEmpty {
+                    ForEach(tasks) { task in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(task.name)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                HDStatusPill(
+                                    text: task.running == true ? "运行中" : (task.isMirrorSync ? "镜像同步" : "单向更新"),
+                                    tone: task.running == true ? .accent : (task.isMirrorSync ? .warning : .neutral)
+                                )
+                            }
+                            Text("\(task.sourcePath) → \(task.targetPath)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(HDTheme.fgTertiary)
+                                .lineLimit(2)
+                            if let err = task.lastError, !err.isEmpty {
+                                Text(err).font(.caption2).foregroundStyle(HDTheme.danger).lineLimit(2)
+                            } else if let sum = task.lastSummary, !sum.isEmpty {
+                                Text(sum).font(.caption2).foregroundStyle(HDTheme.fgSecondary).lineLimit(2)
+                            }
+                            HStack {
+                                Text(task.isReady ? "路径就绪" : "等待挂载")
+                                    .font(.caption2)
+                                    .foregroundStyle(task.isReady ? HDTheme.success : HDTheme.warning)
+                                Spacer()
+                                Button("演练") {
+                                    Task { await runTask(task, dryRun: true) }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption.weight(.medium))
+                                .disabled(task.running == true || !task.isReady)
+
+                                Button("立即同步") {
+                                    if task.isMirrorSync {
+                                        confirmSyncTask = task
+                                    } else {
+                                        Task { await runTask(task, dryRun: false) }
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption.weight(.semibold))
+                                .disabled(task.running == true || !task.isReady)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } else {
+                    Text(error ?? "暂无 USB 拷贝任务，可在 Web 工作台创建")
+                        .foregroundStyle(HDTheme.fgSecondary)
+                }
+            }
+
+            if let hist = snapshot?.history, !hist.isEmpty {
+                Section("最近记录") {
+                    ForEach(hist.prefix(10)) { rec in
+                        let isOk = rec.status == "ok" || rec.status == "success"
+                        let isCanceled = rec.status == "canceled"
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(rec.taskName ?? "USB 拷贝")
+                                        .font(.subheadline.weight(.medium))
+                                    if rec.dryRun == true {
+                                        HDStatusPill(text: "演练", tone: .neutral)
+                                    }
+                                }
+                                Text(HDFormat.shortTimestamp(rec.startedAt))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(HDTheme.fgTertiary)
+                            }
+                            Spacer()
+                            HDStatusPill(
+                                text: isOk ? "成功" : (isCanceled ? "已取消" : "失败"),
+                                tone: isOk ? .success : (isCanceled ? .neutral : .danger)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("USB 拷贝")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+        .alert("确认执行镜像同步", isPresented: Binding(get: { confirmSyncTask != nil }, set: { if !$0 { confirmSyncTask = nil } })) {
+            Button("取消", role: .cancel) { confirmSyncTask = nil }
+            Button("确认镜像同步", role: .destructive) {
+                if let t = confirmSyncTask {
+                    confirmSyncTask = nil
+                    Task { await runTask(t, dryRun: false) }
+                }
+            }
+        } message: {
+            Text("镜像同步会删除目标目录「\(confirmSyncTask?.targetPath ?? "")」中源目录不存在的多余文件，请确认目标路径无误。")
+        }
+        .alert("确认安全弹出设备", isPresented: Binding(get: { ejectVolume != nil }, set: { if !$0 { ejectVolume = nil } })) {
+            Button("取消", role: .cancel) { ejectVolume = nil }
+            Button("安全弹出", role: .destructive) {
+                if let v = ejectVolume {
+                    ejectVolume = nil
+                    Task { await safeEject(v) }
+                }
+            }
+        } message: {
+            Text("将刷盘并卸载「\(ejectVolume?.displayName ?? "")」（\(ejectVolume?.mountPoint ?? "")）。")
+        }
+    }
+
+    private func load() async {
+        do {
+            async let snap = appState.api.fetchUSBCopySnapshot()
+            async let vols = appState.api.fetchMediaVolumes()
+            snapshot = try await snap
+            volumes = ((try? await vols) ?? []).filter { $0.external == true && $0.offline != true }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runTask(_ task: USBCopyTask, dryRun: Bool) async {
+        do {
+            try await appState.api.runUSBCopyTask(id: task.id, dryRun: dryRun)
+            appState.showToast(dryRun ? "已启动演练「\(task.name)」" : "已启动同步「\(task.name)」")
+            await load()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func safeEject(_ vol: MediaVolume) async {
+        do {
+            try await appState.api.ejectMediaVolume(id: vol.id, instance: vol.instance)
+            appState.showToast("已安全弹出「\(vol.displayName)」")
+            await load()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
         }
     }
 }
@@ -207,8 +481,16 @@ struct UPSDetailView: View {
                     LabeledContent("状态") {
                         HDStatusPill(
                             text: stateLabel(reading.state),
-                            tone: reading.state == "online" ? .success : (reading.state == "on_battery" ? .warning : .neutral)
+                            tone: stateTone(reading.state)
                         )
+                    }
+                    if let err = reading.error, !err.isEmpty {
+                        LabeledContent("异常信息", value: err)
+                            .foregroundStyle(HDTheme.danger)
+                    }
+                    if ups?.autoShutdownArmed == true, let sec = ups?.shutdownCountdownSec, sec > 0 {
+                        LabeledContent("自动关机倒计时", value: "\(sec) 秒")
+                            .foregroundStyle(HDTheme.danger)
                     }
                     LabeledContent("电池电量", value: reading.batteryCharge.map { "\(Int($0.rounded()))%" } ?? "—")
                     LabeledContent("预计续航", value: HDFormat.runtimeMinutes(reading.batteryRuntimeSec))
@@ -241,6 +523,15 @@ struct UPSDetailView: View {
         .refreshable { await load() }
     }
 
+    private func stateTone(_ state: String?) -> HDPillTone {
+        switch state {
+        case "online": return .success
+        case "on_battery": return .warning
+        case "low_battery", "unreachable": return .danger
+        default: return .neutral
+        }
+    }
+
     private func stateLabel(_ state: String?) -> String {
         switch state {
         case "online": return "市电在线"
@@ -249,6 +540,22 @@ struct UPSDetailView: View {
         case "unreachable": return "通信中断"
         default: return "未启用"
         }
+    }
+
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
     }
 
     private func load() async {
@@ -315,6 +622,22 @@ struct NetworkDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
     }
 
     private func load() async {
@@ -385,6 +708,22 @@ struct SMBDetailView: View {
         .refreshable { await load() }
     }
 
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
+    }
+
     private func load() async {
         do {
             smb = try await appState.api.fetchSMBStatus()
@@ -446,6 +785,22 @@ struct SystemUpdateDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
     }
 
     private func load() async {
@@ -523,6 +878,22 @@ struct LogsDetailView: View {
         case "SUCCESS": return .success
         default: return .accent
         }
+    }
+
+    private func diskHealthLabel(_ health: String?) -> String {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return "未知" }
+        if upper.contains("FAIL") { return "异常" }
+        if upper == "PASSED" || upper == "OK" { return "正常" }
+        return health ?? "未知"
+    }
+
+    private func diskHealthTone(_ health: String?) -> HDPillTone {
+        let upper = (health ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.isEmpty || upper == "UNKNOWN" { return .neutral }
+        if upper.contains("FAIL") { return .danger }
+        if upper == "PASSED" || upper == "OK" { return .success }
+        return .warning
     }
 
     private func load() async {

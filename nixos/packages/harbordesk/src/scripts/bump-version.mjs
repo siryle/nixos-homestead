@@ -12,6 +12,8 @@ const VERSION_FILES = {
   goServer: 'internal/server/server.go',
   fileshelfApi: 'internal/fileshelf/api/server.go',
   webPkg: 'web/package.json',
+  iosProjectYml: '../../../../ios/project.yml',
+  iosPbxproj: '../../../../ios/HarborDesk.xcodeproj/project.pbxproj',
   state: '.version-state.json',
 };
 
@@ -186,6 +188,26 @@ function writeVersion(root, nextVersion) {
       `"version": "${nextVersion}"`,
     );
     if (updated !== original) fs.writeFileSync(webPkgPath, updated, 'utf8');
+  }
+
+  const iosYmlPath = path.join(root, VERSION_FILES.iosProjectYml);
+  if (fs.existsSync(iosYmlPath)) {
+    const original = fs.readFileSync(iosYmlPath, 'utf8');
+    const updated = original.replace(
+      /MARKETING_VERSION:\s*"\d+\.\d+\.\d+"/,
+      `MARKETING_VERSION: "${nextVersion}"`,
+    );
+    if (updated !== original) fs.writeFileSync(iosYmlPath, updated, 'utf8');
+  }
+
+  const iosPbxPath = path.join(root, VERSION_FILES.iosPbxproj);
+  if (fs.existsSync(iosPbxPath)) {
+    const original = fs.readFileSync(iosPbxPath, 'utf8');
+    const updated = original.replace(
+      /MARKETING_VERSION = \d+\.\d+\.\d+;/g,
+      `MARKETING_VERSION = ${nextVersion};`,
+    );
+    if (updated !== original) fs.writeFileSync(iosPbxPath, updated, 'utf8');
   }
 }
 

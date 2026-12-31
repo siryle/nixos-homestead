@@ -8,7 +8,7 @@ struct LoginView: View {
     @State private var password: String = ""
     @State private var totpCode: String = ""
     @State private var showTotpField: Bool = false
-    @State private var rememberPassword: Bool = true
+    @State private var rememberPassword: Bool = false
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var showPassword: Bool = false
@@ -96,13 +96,15 @@ struct LoginView: View {
                                 }
                             }
 
-                            Toggle(isOn: $rememberPassword) {
-                                Text("通过 iOS 钥匙串记住密码")
-                                    .font(.footnote)
-                                    .foregroundStyle(HDTheme.fgSecondary)
+                            if let bioName = BiometricAuth.availableName {
+                                Toggle(isOn: $rememberPassword) {
+                                    Text("保存密码以启用\(bioName)快速登录")
+                                        .font(.footnote)
+                                        .foregroundStyle(HDTheme.fgSecondary)
+                                }
+                                .tint(HDTheme.accent)
+                                .padding(.top, 2)
                             }
-                            .tint(HDTheme.accent)
-                            .padding(.top, 2)
 
                             if let errorMessage {
                                 HStack(spacing: 8) {
@@ -157,7 +159,7 @@ struct LoginView: View {
                     // Saved Server Chips
                     if appState.profiles.count > 1 {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("最近连接的设备")
+                            Text("最近连接的设备（长按可移除）")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(HDTheme.fgTertiary)
                                 .padding(.horizontal, 4)
@@ -165,26 +167,47 @@ struct LoginView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(appState.profiles) { profile in
-                                        Button {
-                                            appState.selectProfile(profile)
-                                            syncFieldsFromProfile()
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "server.rack")
+                                        HStack(spacing: 4) {
+                                            Button {
+                                                appState.selectProfile(profile)
+                                                syncFieldsFromProfile()
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "server.rack")
+                                                        .font(.caption)
+                                                    Text(profile.name)
+                                                        .font(.caption.weight(.semibold))
+                                                    Text(profile.displayHost)
+                                                        .font(.caption2.monospaced())
+                                                        .foregroundStyle(HDTheme.fgTertiary)
+                                                }
+                                            }
+                                            .foregroundStyle(HDTheme.fg)
+
+                                            Button {
+                                                appState.deleteProfile(profile)
+                                                syncFieldsFromProfile()
+                                                appState.showToast("已移除设备「\(profile.name)」及其保存凭据")
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
                                                     .font(.caption)
-                                                Text(profile.name)
-                                                    .font(.caption.weight(.semibold))
-                                                Text(profile.displayHost)
-                                                    .font(.caption2.monospaced())
                                                     .foregroundStyle(HDTheme.fgTertiary)
                                             }
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(HDTheme.card)
-                                            .clipShape(Capsule())
-                                            .overlay(Capsule().stroke(HDTheme.border, lineWidth: 1))
+                                            .accessibilityLabel("移除设备 \(profile.name)")
                                         }
-                                        .foregroundStyle(HDTheme.fg)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(HDTheme.card)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(HDTheme.border, lineWidth: 1))
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                appState.deleteProfile(profile)
+                                                syncFieldsFromProfile()
+                                            } label: {
+                                                Label("移除此设备与凭据", systemImage: "trash")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -236,6 +259,7 @@ struct LoginView: View {
     private func syncFieldsFromProfile() {
         serverURL = appState.activeProfile.baseURL
         username = appState.activeProfile.username
+        rememberPassword = appState.biometricEnabled && BiometricAuth.availableName != nil
         resetCredentials()
     }
 
@@ -251,13 +275,17 @@ struct LoginView: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        let saveForBiometric = rememberPassword && BiometricAuth.availableName != nil
+        if saveForBiometric && !appState.biometricEnabled {
+            appState.biometricEnabled = true
+        }
         do {
             try await appState.signIn(
                 serverURL: serverURL,
                 username: username.trimmingCharacters(in: .whitespaces),
                 password: password,
                 totpCode: showTotpField ? totpCode.trimmingCharacters(in: .whitespaces) : nil,
-                rememberPassword: rememberPassword
+                rememberPassword: saveForBiometric
             )
         } catch HarborDeskAPIError.totpRequired(let msg) {
             showTotpField = true

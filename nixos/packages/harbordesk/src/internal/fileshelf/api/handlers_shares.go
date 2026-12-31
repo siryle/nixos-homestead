@@ -190,8 +190,8 @@ func (s *Server) loadActiveShare(token string) (*activeShare, *store.Mount, int,
 	return &activeShare{sh, access}, m, 0, ""
 }
 
-func (s *Server) recordShareLease(shareID int64, r *http.Request) {
-	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r)
+func (s *Server) recordShareLease(shareID int64, targetRel string, r *http.Request) {
+	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r) + "|" + fsops.NormalizeRel(targetRel)
 	now := time.Now()
 	s.shareLeaseMu.Lock()
 	if s.shareLeases == nil {
@@ -208,8 +208,8 @@ func (s *Server) recordShareLease(shareID int64, r *http.Request) {
 	s.shareLeaseMu.Unlock()
 }
 
-func (s *Server) hasShareLease(shareID int64, r *http.Request) bool {
-	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r)
+func (s *Server) hasShareLease(shareID int64, targetRel string, r *http.Request) bool {
+	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r) + "|" + fsops.NormalizeRel(targetRel)
 	now := time.Now()
 	s.shareLeaseMu.Lock()
 	exp, ok := s.shareLeases[key]
@@ -296,8 +296,21 @@ func (s *Server) handlePublicShareInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirect302 := m.Kind == store.MountKind115 && m.Parse115Config().Redirect302
+	publicShare := map[string]any{
+		"token":         sh.Token,
+		"name":          sh.Name,
+		"isDir":         sh.IsDir,
+		"hasPassword":   sh.HasPassword,
+		"allowDownload": sh.AllowDownload,
+		"collect":       sh.Collect,
+		"expiresAt":     sh.ExpiresAt,
+		"views":         sh.Views,
+		"downloads":     sh.Downloads,
+		"maxDownloads":  sh.MaxDownloads,
+		"createdAt":     sh.CreatedAt,
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"share":       sh.Share,
+		"share":       publicShare,
 		"unlocked":    unlocked,
 		"size":        size,
 		"kind":        kind,
@@ -448,7 +461,7 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 	// Skip incrementing on single non-initial Range requests (start > 0) ONLY when
 	// the link is uncapped or the same client already reserved an active download lease.
 	if r.Method == "GET" && (download || sh.MaxDownloads > 0) {
-		if isContinuationRange(r.Header.Get("Range")) && (sh.MaxDownloads == 0 || s.hasShareLease(sh.ID, r)) {
+		if isContinuationRange(r.Header.Get("Range")) && (sh.MaxDownloads == 0 || s.hasShareLease(sh.ID, targetRel, r)) {
 			// Continuation chunk for an already-reserved download.
 		} else {
 			if !s.reserveDownload(sh.ID) {
@@ -459,7 +472,7 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if sh.MaxDownloads > 0 {
-				s.recordShareLease(sh.ID, r)
+				s.recordShareLease(sh.ID, targetRel, r)
 			}
 			s.shareEvent(r, sh.ID, "下载")
 		}

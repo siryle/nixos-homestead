@@ -425,6 +425,9 @@ func (s *Server) handleAdminSMBTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := input.MountConfigSMB
+	if cfg.Port <= 0 {
+		cfg.Port = 445
+	}
 	if input.MountID > 0 && cfg.Password == "" {
 		saved, err := s.DB.GetMountByID(input.MountID)
 		if err != nil || saved == nil || saved.Kind != store.MountKindSMB {

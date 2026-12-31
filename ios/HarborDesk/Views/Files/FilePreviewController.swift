@@ -1,5 +1,80 @@
+import AVFoundation
+import AVKit
 import SwiftUI
 import UIKit
+
+final class ThumbnailCache: @unchecked Sendable {
+    static let shared = ThumbnailCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 250
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func set(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func clear() {
+        cache.removeAllObjects()
+    }
+}
+
+struct MediaStreamItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let url: URL
+    let headers: [String: String]
+    let isAudio: Bool
+}
+
+struct NativeMediaPlayerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: MediaStreamItem
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    ProgressView("正在准备流媒体…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
+            }
+            .navigationTitle(item.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                let options: [String: Any] = item.headers.isEmpty
+                    ? [:]
+                    : ["AVURLAssetHTTPHeaderFieldsKey": item.headers]
+                let asset = AVURLAsset(url: item.url, options: options)
+                let avPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                self.player = avPlayer
+                avPlayer.play()
+            }
+            .onDisappear {
+                player?.pause()
+                player = nil
+            }
+        }
+    }
+}
 
 struct ShareFileItem: Identifiable {
     let id = UUID()
@@ -83,10 +158,16 @@ struct FileThumbnailView: View {
                 fileBadge
             }
         }
-        .task(id: file.id) {
-            guard file.hasThumb, let mid = file.mountId, uiImage == nil else { return }
+        .task(id: "\(file.id)|\(file.modTime ?? "")") {
+            guard file.hasThumb, let mid = file.mountId else { return }
+            let cacheKey = "\(api.baseURL.absoluteString)|\(mid)|\(file.relPath)|\(file.modTime ?? "")"
+            if let cached = ThumbnailCache.shared.image(for: cacheKey) {
+                uiImage = cached
+                return
+            }
             if let data = try? await api.fetchThumbnailData(mountId: mid, path: file.relPath),
                let img = UIImage(data: data) {
+                ThumbnailCache.shared.set(img, for: cacheKey)
                 uiImage = img
             }
         }
@@ -99,8 +180,10 @@ struct FileThumbnailView: View {
         switch file.fileExtension {
         case "jpg", "jpeg", "png", "heic", "webp", "gif":
             return (Color.pink.opacity(0.14), Color.pink)
-        case "mp4", "mov", "mkv", "avi", "webm":
+        case "mp4", "mov", "mkv", "avi", "webm", "flv", "m4v", "ts":
             return (HDTheme.purple.opacity(0.14), HDTheme.purple)
+        case "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "cue":
+            return (Color.mint.opacity(0.16), Color.teal)
         case "xlsx", "csv":
             return (HDTheme.success.opacity(0.14), HDTheme.success)
         case "docx", "doc", "md", "txt":

@@ -16,7 +16,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { request } from '../api';
+import { loadFileText } from '../lib/fileText';
 import { formatAudioTime } from '../lib/audioMeta';
 import {
   findActiveSubtitles,
@@ -44,32 +44,22 @@ interface VideoPlayerProps {
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
-async function defaultLoadSubText(file: DemoFile, signal: AbortSignal): Promise<string> {
-  const q = liveFileQuery(file);
-  if (q) {
-    const res = await request<{ content: string }>('/api/files/content?' + q, { signal });
-    return res.content ?? '';
-  }
-  if (file.rawUrl) {
-    const r = await fetch(file.rawUrl, { signal });
-    if (r.ok) return r.text();
-  }
-  return '';
-}
-
 export function VideoPlayer({
   item,
   srcUrl,
   siblings = [],
   onSelectSibling,
   onToast,
-  loadSiblingText = defaultLoadSubText,
+  loadSiblingText = loadFileText,
 }: VideoPlayerProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
   const resumeAppliedRef = useRef(false);
+  const latestProgressRef = useRef<{ id: string; t: number; d: number }>({ id: item.id, t: 0, d: 0 });
+  const draggingRef = useRef(false);
 
   const [prefs, setPrefs] = useState(() => loadVideoPrefs());
   const [playing, setPlaying] = useState(false);
@@ -125,9 +115,17 @@ export function VideoPlayer({
 
   const flashStatus = useCallback((msg: string) => {
     setStatusFlash(msg);
-    window.setTimeout(() => {
-      setStatusFlash((cur) => (cur === msg ? '' : cur));
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setStatusFlash('');
     }, 1400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
   }, []);
 
   const updatePrefs = useCallback((patch: Partial<typeof prefs>) => {
@@ -216,13 +214,14 @@ export function VideoPlayer({
     };
   }, [playing, drawerOpen]);
 
-  // Persist watch progress on unmount / periodic updates
+  // Persist watch progress on unmount / episode switch using latestProgressRef so src reset cannot zero it out
   const lastSavedRef = useRef(0);
   useEffect(() => {
+    latestProgressRef.current = { id: item.id, t: 0, d: 0 };
     return () => {
-      const el = videoRef.current;
-      if (el && Number.isFinite(el.currentTime) && Number.isFinite(el.duration)) {
-        saveResumePosition(item.id, el.currentTime, el.duration);
+      const snap = latestProgressRef.current;
+      if (snap.id === item.id && Number.isFinite(snap.t) && Number.isFinite(snap.d) && snap.d > 0) {
+        saveResumePosition(item.id, snap.t, snap.d);
       }
     };
   }, [item.id]);
@@ -354,8 +353,17 @@ export function VideoPlayer({
       ) {
         return;
       }
+      const modals = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
+      const stage = stageRef.current;
+      if (stage && modals.length > 0) {
+        const topModal = modals[modals.length - 1];
+        if (!topModal.contains(stage)) return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'Space') {
+        if (target && (target.tagName === 'BUTTON' || target.tagName === 'A' || target.tagName === 'SUMMARY')) {
+          return;
+        }
         e.preventDefault();
         togglePlay();
         bumpHud();
@@ -477,10 +485,20 @@ export function VideoPlayer({
         }}
         onWaiting={() => setBuffering(true)}
         onCanPlay={() => setBuffering(false)}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+            latestProgressRef.current.d = d;
+          }
+        }}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
           const d = el.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+            latestProgressRef.current.d = d;
+          }
           if (el.videoWidth && el.videoHeight) {
             setResolution(formatResolutionLabel(el.videoWidth, el.videoHeight));
           }
@@ -490,6 +508,7 @@ export function VideoPlayer({
             if (saved >= 10 && (!Number.isFinite(d) || saved < d - 15)) {
               el.currentTime = saved;
               setCurrentTime(saved);
+              latestProgressRef.current.t = saved;
               setResumedFrom(saved);
             }
           }
@@ -503,6 +522,7 @@ export function VideoPlayer({
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           setCurrentTime(el.currentTime);
+          latestProgressRef.current = { id: item.id, t: el.currentTime, d: el.duration };
           const now = Date.now();
           if (now - lastSavedRef.current > 5000) {
             lastSavedRef.current = now;
@@ -703,16 +723,22 @@ export function VideoPlayer({
             setHoverRatio(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)));
           }}
           onMouseLeave={() => setHoverRatio(null)}
-          onClick={(e) => handleTimelinePointer(e.clientX)}
           onPointerDown={(e) => {
+            draggingRef.current = true;
+            e.currentTarget.setPointerCapture?.(e.pointerId);
             handleTimelinePointer(e.clientX);
-            const onMove = (ev: PointerEvent) => handleTimelinePointer(ev.clientX);
-            const onUp = () => {
-              window.removeEventListener('pointermove', onMove);
-              window.removeEventListener('pointerup', onUp);
-            };
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
+          }}
+          onPointerMove={(e) => {
+            if (!draggingRef.current) return;
+            handleTimelinePointer(e.clientX);
+          }}
+          onPointerUp={(e) => {
+            draggingRef.current = false;
+            e.currentTarget.releasePointerCapture?.(e.pointerId);
+          }}
+          onPointerCancel={(e) => {
+            draggingRef.current = false;
+            e.currentTarget.releasePointerCapture?.(e.pointerId);
           }}
           className="group relative h-4 flex items-center cursor-pointer"
         >

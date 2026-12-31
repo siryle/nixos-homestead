@@ -39,7 +39,8 @@ struct SystemView: View {
                                     tone: appState.isAdmin ? .accent : .neutral
                                 )
                             }
-                            Text("\(appState.activeProfile.displayHost) · HarborDesk v\(appState.status?.version ?? "1.5")")
+                            let fallbackVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6"
+                            Text("\(appState.activeProfile.displayHost) · HarborDesk v\(appState.status?.version ?? fallbackVer)")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(HDTheme.fgSecondary)
                         }
@@ -64,6 +65,13 @@ struct SystemView: View {
                                 icon: "internaldrive.fill",
                                 color: Color.gray,
                                 trailing: appState.hardware?.disks.map { "\($0.count) 块" }
+                            )
+                        }
+                        NavigationLink(value: SystemDestination.usbCopy) {
+                            rowLabel(
+                                title: "USB 拷贝与外接设备",
+                                icon: "cable.connector.horizontal",
+                                color: HDTheme.accent
                             )
                         }
                         NavigationLink(value: SystemDestination.backup) {
@@ -161,6 +169,7 @@ struct SystemView: View {
             .navigationDestination(for: SystemDestination.self) { dest in
                 switch dest {
                 case .disks: DisksDetailView()
+                case .usbCopy: USBCopyDetailView()
                 case .backup: BackupDetailView()
                 case .ups: UPSDetailView()
                 case .network: NetworkDetailView()

@@ -702,7 +702,11 @@ func addFileToZip(zw *zip.Writer, fullPath, arcName string, info os.FileInfo) er
 		_, err = zw.CreateHeader(hdr)
 		return err
 	}
-	hdr.Method = zip.Deflate
+	if isPrecompressedExt(info.Name()) {
+		hdr.Method = zip.Store
+	} else {
+		hdr.Method = zip.Deflate
+	}
 	f, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err
@@ -719,17 +723,40 @@ func addFileToZip(zw *zip.Writer, fullPath, arcName string, info os.FileInfo) er
 	return err
 }
 
+func isPrecompressedExt(name string) bool {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")) {
+	case "mp4", "mkv", "avi", "mov", "webm", "flv", "m4v", "wmv", "rmvb",
+		"mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "ape", "wv",
+		"jpg", "jpeg", "png", "webp", "gif", "avif", "heic",
+		"zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "pdf":
+		return true
+	default:
+		return false
+	}
+}
+
 // ExtractArchive extracts .zip or .tar.gz/.tgz safely into destDir (preventing Zip Slip).
 func ExtractArchive(ctx context.Context, archivePath, destDir string, progress ProgressFn) error {
+	return ExtractArchiveWithLimit(ctx, archivePath, destDir, maxArchiveBytes, progress)
+}
+
+// ExtractArchiveWithLimit extracts .zip or .tar.gz/.tgz enforcing a byte limit and free-space reserve.
+func ExtractArchiveWithLimit(ctx context.Context, archivePath, destDir string, maxBytes int64, progress ProgressFn) error {
+	if maxBytes <= 0 || maxBytes > maxArchiveBytes {
+		maxBytes = maxArchiveBytes
+	}
 	lower := strings.ToLower(archivePath)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
+	if du := StatDisk(destDir); du.Total > 0 && du.Free < 256<<20 {
+		return errors.New("目标磁盘剩余空间不足（低于 256 MiB），已取消解压")
+	}
 	switch {
 	case strings.HasSuffix(lower, ".zip"):
-		return extractZip(ctx, archivePath, destDir, progress)
+		return extractZipLimit(ctx, archivePath, destDir, maxBytes, progress)
 	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
-		return extractTarGz(ctx, archivePath, destDir, progress)
+		return extractTarGzLimit(ctx, archivePath, destDir, maxBytes, progress)
 	default:
 		return fmt.Errorf("unsupported archive format: %s", filepath.Ext(archivePath))
 	}
@@ -789,7 +816,7 @@ func decodeZipEntryName(f *zip.File) string {
 	return decodeArchiveName(f.Name, f.NonUTF8)
 }
 
-func extractZip(ctx context.Context, archivePath, destDir string, progress ProgressFn) error {
+func extractZipLimit(ctx context.Context, archivePath, destDir string, maxBytes int64, progress ProgressFn) error {
 	r, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -801,7 +828,7 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 	}
 	var declaredTotal int64
 	for _, f := range r.File {
-		if f.UncompressedSize64 > uint64(maxArchiveBytes) || declaredTotal > maxArchiveBytes-int64(f.UncompressedSize64) {
+		if f.UncompressedSize64 > uint64(maxBytes) || declaredTotal > maxBytes-int64(f.UncompressedSize64) {
 			return fmt.Errorf("archive expands beyond the allowed limit")
 		}
 		declaredTotal += int64(f.UncompressedSize64)
@@ -842,7 +869,7 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 			rc.Close()
 			return err
 		}
-		remaining := maxArchiveBytes - done
+		remaining := maxBytes - done
 		n, err := copyWithProgress(ctx, out, rc, remaining, done, declaredTotal, progress)
 		if err == nil {
 			err = out.Chmod(0o644)
@@ -903,7 +930,28 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func extractTarGz(ctx context.Context, archivePath, destDir string, progress ProgressFn) error {
+type ctxLimitedReader struct {
+	ctx    context.Context
+	r      io.Reader
+	remain int64
+}
+
+func (c *ctxLimitedReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if c.remain <= 0 {
+		return 0, errors.New("archive expands beyond the allowed limit")
+	}
+	if int64(len(p)) > c.remain {
+		p = p[:c.remain]
+	}
+	n, err := c.r.Read(p)
+	c.remain -= int64(n)
+	return n, err
+}
+
+func extractTarGzLimit(ctx context.Context, archivePath, destDir string, maxBytes int64, progress ProgressFn) error {
 	fi, err := os.Stat(archivePath)
 	if err != nil {
 		return err
@@ -921,7 +969,12 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	// Bound total decompressed tar stream (headers + payload + skipped/unknown entries).
+	streamBudget := maxBytes + int64(maxArchiveEntries)*1024
+	if streamBudget < maxBytes {
+		streamBudget = maxBytes
+	}
+	tr := tar.NewReader(&ctxLimitedReader{ctx: ctx, r: gz, remain: streamBudget + 1})
 	absDest, _ := filepath.Abs(destDir)
 	var done int64
 	var entries int
@@ -940,7 +993,7 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 		if entries > maxArchiveEntries {
 			return fmt.Errorf("archive has too many entries")
 		}
-		if hdr.Size < 0 || hdr.Size > maxArchiveBytes || done > maxArchiveBytes-hdr.Size {
+		if hdr.Size < 0 || hdr.Size > maxBytes || done > maxBytes-hdr.Size {
 			return fmt.Errorf("archive expands beyond the allowed limit")
 		}
 		entryName := decodeArchiveName(hdr.Name, true)
@@ -964,7 +1017,7 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 			if err != nil {
 				return err
 			}
-			remaining := maxArchiveBytes - done
+			remaining := maxBytes - done
 			var tarProg ProgressFn
 			if progress != nil {
 				tarProg = func(_, _ int64) { progress(cr.read, fi.Size()) }
@@ -987,6 +1040,10 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 			}
 		case tar.TypeSymlink, tar.TypeLink:
 			return fmt.Errorf("refusing link tar entry %q", hdr.Name)
+		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
+			done += hdr.Size
+		default:
+			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
 	if progress != nil {

@@ -16,7 +16,7 @@ import {
   VolumeX,
   FileText,
 } from 'lucide-react';
-import { request } from '../api';
+import { loadFileText } from '../lib/fileText';
 import { formatBytes } from '../lib/format';
 import { liveFileQuery } from '../liveAdapter';
 import {
@@ -65,19 +65,6 @@ function defaultTranscodeUrl(file: DemoFile): string {
   return file.rawUrl ?? '';
 }
 
-async function defaultLoadText(file: DemoFile, signal: AbortSignal): Promise<string> {
-  const q = liveFileQuery(file);
-  if (q) {
-    const res = await request<{ content: string }>('/api/files/content?' + q, { signal });
-    return res.content ?? '';
-  }
-  if (file.rawUrl) {
-    const r = await fetch(file.rawUrl, { signal });
-    if (r.ok) return r.text();
-  }
-  return '';
-}
-
 function playableUrlFor(
   file: DemoFile,
   overrideUrl: string | undefined,
@@ -95,11 +82,14 @@ export function AudioPlayer({
   siblings = [],
   onSelectSibling,
   buildTranscodeUrl = defaultTranscodeUrl,
-  loadSiblingText = defaultLoadText,
+  loadSiblingText = loadFileText,
 }: AudioPlayerProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+  const pendingCueSeekRef = useRef<{ time: number; autoPlay: boolean } | null>(null);
+  const waveDraggingRef = useRef(false);
 
   const [prefs, setPrefs] = useState(() => loadAudioPrefs());
   const [playing, setPlaying] = useState(false);
@@ -313,6 +303,15 @@ export function AudioPlayer({
       setActiveCueIdx(index);
       const el = audioRef.current;
       if (el) {
+        if (el.readyState < 1) {
+          pendingCueSeekRef.current = { time: track.startSec, autoPlay };
+          setCurrentTime(track.startSec);
+          if (autoPlay) {
+            void el.play().catch(() => {});
+          }
+          return;
+        }
+        pendingCueSeekRef.current = null;
         el.currentTime = track.startSec;
         setCurrentTime(track.startSec);
         if (autoPlay) {
@@ -377,9 +376,17 @@ export function AudioPlayer({
     if (hasCueTracks && cueSheet) {
       const tracks = cueSheet.tracks;
       const cur = tracks[activeCueIdx];
-      if (prefs.loopMode === 'one' && cur && cur.endSec !== undefined && t >= cur.endSec - 0.15) {
-        el.currentTime = cur.startSec;
-        return;
+      if (cur && cur.endSec !== undefined && t >= cur.endSec - 0.15) {
+        if (prefs.loopMode === 'one') {
+          el.currentTime = cur.startSec;
+          return;
+        }
+        if (prefs.loopMode === 'shuffle' && tracks.length > 1) {
+          let nextIdx = Math.floor(Math.random() * tracks.length);
+          if (nextIdx === activeCueIdx) nextIdx = (activeCueIdx + 1) % tracks.length;
+          jumpToCueTrack(nextIdx, true);
+          return;
+        }
       }
       let matched = 0;
       for (let i = 0; i < tracks.length; i++) {
@@ -387,7 +394,7 @@ export function AudioPlayer({
       }
       if (matched !== activeCueIdx) setActiveCueIdx(matched);
     }
-  }, [hasCueTracks, cueSheet, activeCueIdx, prefs.loopMode]);
+  }, [hasCueTracks, cueSheet, activeCueIdx, prefs.loopMode, jumpToCueTrack]);
 
   const handleEnded = useCallback(() => {
     const el = audioRef.current;
@@ -401,9 +408,21 @@ export function AudioPlayer({
       }
       return;
     }
-    if (hasCueTracks && cueSheet && activeCueIdx + 1 < cueSheet.tracks.length) {
-      jumpToCueTrack(activeCueIdx + 1, true);
-      return;
+    if (hasCueTracks && cueSheet) {
+      if (prefs.loopMode === 'shuffle' && cueSheet.tracks.length > 1) {
+        let nextIdx = Math.floor(Math.random() * cueSheet.tracks.length);
+        if (nextIdx === activeCueIdx) nextIdx = (activeCueIdx + 1) % cueSheet.tracks.length;
+        jumpToCueTrack(nextIdx, true);
+        return;
+      }
+      if (activeCueIdx + 1 < cueSheet.tracks.length) {
+        jumpToCueTrack(activeCueIdx + 1, true);
+        return;
+      }
+      if (prefs.loopMode === 'list' && cueSheet.tracks.length > 0) {
+        jumpToCueTrack(0, true);
+        return;
+      }
     }
     if (onSelectSibling && folderPlaylist.length > 1) {
       switchTrack(1);
@@ -436,7 +455,7 @@ export function AudioPlayer({
     }
   }, [activeLyricIdx, subPanel]);
 
-  // MediaSession integration for OS/hardware media keys
+  // MediaSession integration for OS/hardware media keys + unmount cleanup
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) {
       return;
@@ -457,7 +476,24 @@ export function AudioPlayer({
     } catch {
       // Ignore unsupported browser implementations.
     }
+    return () => {
+      try {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.setActionHandler('play', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+        navigator.mediaSession.setActionHandler('previoustrack', null);
+        navigator.mediaSession.setActionHandler('nexttrack', null);
+      } catch {
+        // Ignore unsupported browser implementations.
+      }
+    };
   }, [displayTitle, displayArtist, displayAlbum, coverUrl, switchTrack]);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -472,8 +508,17 @@ export function AudioPlayer({
       ) {
         return;
       }
+      const modals = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
+      const root = rootRef.current;
+      if (root && modals.length > 0) {
+        const topModal = modals[modals.length - 1];
+        if (!topModal.contains(root)) return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'Space') {
+        if (target && (target.tagName === 'BUTTON' || target.tagName === 'A' || target.tagName === 'SUMMARY')) {
+          return;
+        }
         e.preventDefault();
         togglePlay();
       } else if (e.key === 'ArrowLeft') {
@@ -545,6 +590,7 @@ export function AudioPlayer({
 
   return (
     <div
+      ref={rootRef}
       data-audio-player="true"
       className="relative flex-1 min-h-0 flex items-center justify-center p-4 sm:p-6 overflow-auto"
     >
@@ -569,9 +615,23 @@ export function AudioPlayer({
         onPause={() => setPlaying(false)}
         onWaiting={() => setBuffering(true)}
         onCanPlay={() => setBuffering(false)}
-        onLoadedMetadata={(e) => {
+        onDurationChange={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          const d = el.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (pendingCueSeekRef.current) {
+            const pending = pendingCueSeekRef.current;
+            pendingCueSeekRef.current = null;
+            el.currentTime = pending.time;
+            setCurrentTime(pending.time);
+            if (pending.autoPlay) {
+              void el.play().catch(() => {});
+            }
+          }
           setBuffering(false);
         }}
         onTimeUpdate={handleTimeUpdate}
@@ -813,16 +873,22 @@ export function AudioPlayer({
             aria-valuemin={0}
             aria-valuemax={Math.round(windowDuration)}
             aria-valuenow={Math.round(windowElapsed)}
-            onClick={(e) => handleWavePointer(e.clientX)}
             onPointerDown={(e) => {
+              waveDraggingRef.current = true;
+              e.currentTarget.setPointerCapture?.(e.pointerId);
               handleWavePointer(e.clientX);
-              const onMove = (ev: PointerEvent) => handleWavePointer(ev.clientX);
-              const onUp = () => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-              };
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
+            }}
+            onPointerMove={(e) => {
+              if (!waveDraggingRef.current) return;
+              handleWavePointer(e.clientX);
+            }}
+            onPointerUp={(e) => {
+              waveDraggingRef.current = false;
+              e.currentTarget.releasePointerCapture?.(e.pointerId);
+            }}
+            onPointerCancel={(e) => {
+              waveDraggingRef.current = false;
+              e.currentTarget.releasePointerCapture?.(e.pointerId);
             }}
             className="h-9 flex items-center gap-[3px] cursor-pointer select-none"
           >

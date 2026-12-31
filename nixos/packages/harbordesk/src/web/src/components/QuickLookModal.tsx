@@ -75,11 +75,12 @@ interface ArchiveListResponse {
   entries?: ArchiveEntry[];
   items?: ArchiveEntry[];
   truncated?: boolean;
+  totalEntries?: number;
   total?: number;
 }
 
 function isPreviewableArchive(name: string): boolean {
-  return /\.(zip|tar\.gz|tgz|tar)$/i.test(name);
+  return /\.(zip|tar\.gz|tgz|tar|rar)$/i.test(name);
 }
 
 const TEXT_ENCODING_OPTIONS: readonly (readonly [string, string])[] = [
@@ -123,7 +124,13 @@ export function QuickLookModal({
   const [content, setContent] = useState(item.content ?? '');
   const [textEncoding, setTextEncoding] = useState('utf-8');
   const [textEncodingLabel, setTextEncodingLabel] = useState('UTF-8');
-  const [forcedEncoding, setForcedEncoding] = useState('auto');
+  const [encState, setEncState] = useState<{ itemId: string; encoding: string }>({
+    itemId: item.id,
+    encoding: 'auto',
+  });
+  const forcedEncoding = encState.itemId === item.id ? encState.encoding : 'auto';
+  const setForcedEncoding = (encoding: string) =>
+    setEncState({ itemId: item.id, encoding });
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState(false);
@@ -164,7 +171,6 @@ export function QuickLookModal({
     setLoading(false);
     setEditing(false);
     setMdSourceMode(false);
-    setForcedEncoding('auto');
     setTextEncoding('utf-8');
     setTextEncodingLabel('UTF-8');
     setZoom(100);
@@ -232,7 +238,13 @@ export function QuickLookModal({
             : [];
         setArchiveEntries(list);
         setArchiveTruncated(Boolean(data.truncated));
-        setArchiveTotal(typeof data.total === 'number' ? data.total : list.length);
+        setArchiveTotal(
+          typeof data.totalEntries === 'number'
+            ? data.totalEntries
+            : typeof data.total === 'number'
+              ? data.total
+              : list.length,
+        );
       })
       .catch((e) => {
         if (!controller.signal.aborted) {

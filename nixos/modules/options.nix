@@ -1,4 +1,4 @@
-{ host ? null, config, lib, ... }:
+{ host ? null, config, lib, pkgs, ... }:
 
 let
   inherit (lib) mkOption types;
@@ -67,6 +67,7 @@ let
       "port"
       "openFirewall"
       "enableFFmpeg"
+      "enableVAAPI"
       "flakeAttr"
       "cookieSecure"
       "trustedProxies"
@@ -413,7 +414,76 @@ in
       enableFFmpeg = mkOption {
         type = types.bool;
         default = true;
-        description = "Include ffmpeg in HarborDesk's PATH for video thumbnail extraction.";
+        description = "Include ffmpeg in HarborDesk's PATH for video thumbnail extraction and media transcoding.";
+      };
+
+      enableVAAPI = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Allow HarborDesk ffmpeg transcoding to use VAAPI hardware acceleration (/dev/dri) when available.";
+      };
+
+      package = mkOption {
+        type = types.package;
+        default = pkgs.callPackage ../packages/harbordesk { };
+        defaultText = lib.literalExpression "pkgs.callPackage ../packages/harbordesk { }";
+        description = "HarborDesk package derivation shared across harbordesk and harbordesk-syshelper modules.";
+      };
+
+      alertEnqueueScript = mkOption {
+        type = types.package;
+        internal = true;
+        readOnly = true;
+        default = pkgs.writeShellScript "homestead-enqueue-alert" ''
+          set -eu
+          # Usage: homestead-enqueue-alert <prefix> <event> <severity> <title> <body> <dedupKey> [resolve:true|false] [createDir:0|1]
+          prefix="''${1:-alert}"
+          event="''${2:-system}"
+          severity="''${3:-warning}"
+          title="''${4:-Alert}"
+          body="''${5:-}"
+          dedup="''${6:-$event}"
+          resolve="''${7:-false}"
+          create_dir="''${8:-1}"
+          admin_user=${lib.escapeShellArg config.homestead.admin.name}
+          queue_dir="/var/lib/harbordesk-alerts"
+
+          if [ ! -d "$queue_dir" ]; then
+            if [ "$create_dir" = "1" ]; then
+              ${pkgs.coreutils}/bin/install -d -m 2770 -o "$admin_user" -g harbordesk-alert -- "$queue_dir" 2>/dev/null || exit 0
+            else
+              exit 0
+            fi
+          fi
+          [ -w "$queue_dir" ] || exit 0
+
+          umask 0007
+          safe_prefix="$(printf '%s' "$prefix" | ${pkgs.gnused}/bin/sed 's/[^A-Za-z0-9._-]/-/g')"
+          tmp="$(${pkgs.coreutils}/bin/mktemp "$queue_dir/.''${safe_prefix}-XXXXXX.json.tmp" 2>/dev/null || true)"
+          [ -n "$tmp" ] || exit 0
+          suffix="''${tmp##*/}"
+          suffix="''${suffix#.''${safe_prefix}-}"
+          suffix="''${suffix%.json.tmp}"
+          at="$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
+          dest="$queue_dir/$(${pkgs.coreutils}/bin/date -u +%Y%m%dT%H%M%SZ)-''${safe_prefix}-$$-''${suffix}.json"
+
+          if ! ${pkgs.jq}/bin/jq -n \
+            --arg event "$event" \
+            --arg severity "$severity" \
+            --arg title "$title" \
+            --arg body "$body" \
+            --arg at "$at" \
+            --arg dedup "$dedup" \
+            --argjson resolve "$resolve" \
+            '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedup} + (if $resolve then {resolve: true} else {} end)' > "$tmp" 2>/dev/null; then
+            ${pkgs.coreutils}/bin/rm -f "$tmp"
+            exit 1
+          fi
+          ${pkgs.coreutils}/bin/chmod 0660 "$tmp" || true
+          ${pkgs.coreutils}/bin/chown "$admin_user:harbordesk-alert" "$tmp" 2>/dev/null || true
+          ${pkgs.coreutils}/bin/mv -f "$tmp" "$dest" || ${pkgs.coreutils}/bin/rm -f "$tmp"
+        '';
+        description = "Internal helper script to atomically enqueue HarborDesk alert JSON files.";
       };
 
       flakeAttr = mkOption {
@@ -848,6 +918,7 @@ in
         port = mapHost [ "harbordesk" "port" ];
         openFirewall = mapHost [ "harbordesk" "openFirewall" ];
         enableFFmpeg = mapHost [ "harbordesk" "enableFFmpeg" ];
+        enableVAAPI = mapHost [ "harbordesk" "enableVAAPI" ];
         flakeAttr = mapHost [ "harbordesk" "flakeAttr" ];
         cookieSecure = mapHost [ "harbordesk" "cookieSecure" ];
         trustedProxies = mapHost [ "harbordesk" "trustedProxies" ];

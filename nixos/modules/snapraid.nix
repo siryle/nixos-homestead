@@ -63,29 +63,7 @@ let
         echo "WARNING: alert queue directory $qdir does not exist; alert not queued: $title" >&2
         return 0
       fi
-      umask 0007
-      local tmp
-      tmp="$(mktemp "$qdir/.snapraid-XXXXXX.tmp" 2>/dev/null || true)"
-      [ -n "$tmp" ] || return 0
-      if jq -n \
-        --arg event "smart" \
-        --arg severity "$severity" \
-        --arg title "$title" \
-        --arg body "$body" \
-        --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --arg dedup "$dedup" \
-        --argjson resolve "$resolve" \
-        '{event:$event, severity:$severity, title:$title, body:$body, at:$at, dedupKey:$dedup, resolve:$resolve}' > "$tmp"; then
-        chmod 0660 "$tmp" || true
-        chown ${lib.escapeShellArg adminName}:harbordesk-alert "$tmp" 2>/dev/null || true
-        local suffix
-        suffix="''${tmp##*/}"
-        suffix="''${suffix#.snapraid-}"
-        suffix="''${suffix%.tmp}"
-        mv -f "$tmp" "$qdir/$(date -u +%Y%m%dT%H%M%SZ)-snapraid-$$-$suffix.json"
-      else
-        rm -f "$tmp"
-      fi
+      ${homestead.harbordesk.alertEnqueueScript} "snapraid" "smart" "$severity" "$title" "$body" "$dedup" "$resolve" "0" || true
     }
 
     check_mounts() {

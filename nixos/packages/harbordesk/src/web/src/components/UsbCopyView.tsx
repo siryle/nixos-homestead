@@ -191,6 +191,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UsbCopyTask | null>(null);
   const [ejectTarget, setEjectTarget] = useState<MediaVolume | null>(null);
+  const [runConfirmTarget, setRunConfirmTarget] = useState<UsbCopyTask | null>(null);
   const [logModal, setLogModal] = useState<{ title: string; summary?: string; error?: string; output: string } | null>(null);
 
   // Directory picker state
@@ -201,27 +202,46 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingDir, setCreatingDir] = useState(false);
 
-  const inFlightRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const browseSeqRef = useRef(0);
+  const browseAbortRef = useRef<AbortController | null>(null);
 
   const loadAll = useCallback(async (force = false) => {
-    if (inFlightRef.current && !force) return;
-    inFlightRef.current = true;
+    if (loadAbortRef.current && !force) return;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     try {
       const [snap, media] = await Promise.all([
-        request<UsbCopySnapshot>('/api/harbordesk/usb-copy'),
-        request<MediaVolume[]>('/api/host/disks/media').catch(() => [] as MediaVolume[]),
+        request<UsbCopySnapshot>('/api/harbordesk/usb-copy', { signal: controller.signal }),
+        request<MediaVolume[]>('/api/host/disks/media', { signal: controller.signal }).catch(
+          () => [] as MediaVolume[],
+        ),
       ]);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setStatus(snap.status);
       setTasks(Array.isArray(snap.tasks) ? snap.tasks : []);
       setHistory(Array.isArray(snap.history) ? snap.history : []);
       setVolumes(Array.isArray(media) ? media.filter((v) => v.external && !v.offline) : []);
       setError('');
     } catch (e) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
-      inFlightRef.current = false;
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        loadAbortRef.current = null;
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      loadAbortRef.current?.abort();
+      browseAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -314,6 +334,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
         });
         onToast('已创建 USB 拷贝任务');
       }
+      setForm(defaultForm());
       setTab('tasks');
       await loadAll(true);
     } catch (err) {
@@ -342,7 +363,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
         });
         await loadAll(true);
       } else {
-        await request<{ taskId: string }>(
+        const res = await request<{ taskId?: string }>(
           `/api/harbordesk/usb-copy/tasks/${encodeURIComponent(task.id)}/run?async=1`,
           {
             method: 'POST',
@@ -350,7 +371,9 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
           },
         );
         onToast(`已启动「${task.name}」，可在任务中心查看进度或取消`);
-        window.dispatchEvent(new Event('harbordesk:tasks-refresh'));
+        if (res?.taskId) {
+          window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: { id: res.taskId } }));
+        }
         await loadAll(true);
       }
     } catch (err) {
@@ -398,28 +421,46 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
   }
 
   async function loadBrowse(targetPath: string) {
+    browseAbortRef.current?.abort();
+    const controller = new AbortController();
+    browseAbortRef.current = controller;
+    const seq = ++browseSeqRef.current;
     setPickerLoading(true);
     setPickerError('');
     try {
       const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
-      const res = await request<BrowseResponse>(`/api/harbordesk/usb-copy/browse${qs}`);
-      setPickerData(res);
+      const res = await request<BrowseResponse>(`/api/harbordesk/usb-copy/browse${qs}`, {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && seq === browseSeqRef.current) {
+        setPickerData(res);
+      }
     } catch {
+      if (controller.signal.aborted || seq !== browseSeqRef.current) return;
       // Fallback to root listing if initial typed path doesn't exist yet
       if (targetPath) {
         try {
-          const rootRes = await request<BrowseResponse>('/api/harbordesk/usb-copy/browse');
-          setPickerData(rootRes);
-          setPickerError('');
+          const rootRes = await request<BrowseResponse>('/api/harbordesk/usb-copy/browse', {
+            signal: controller.signal,
+          });
+          if (!controller.signal.aborted && seq === browseSeqRef.current) {
+            setPickerData(rootRes);
+            setPickerError('');
+          }
           return;
         } catch (err) {
-          setPickerError(err instanceof Error ? err.message : String(err));
+          if (!controller.signal.aborted && seq === browseSeqRef.current) {
+            setPickerError(err instanceof Error ? err.message : String(err));
+          }
         }
       } else {
         setPickerError('无法列出可用目录');
       }
     } finally {
-      setPickerLoading(false);
+      if (seq === browseSeqRef.current) {
+        setPickerLoading(false);
+        browseAbortRef.current = null;
+      }
     }
   }
 
@@ -644,7 +685,13 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                           <button
                             type="button"
                             disabled={isBusy || !ready}
-                            onClick={() => void runTask(t, false)}
+                            onClick={() => {
+                              if (t.syncMode === 'sync') {
+                                setRunConfirmTarget(t);
+                              } else {
+                                void runTask(t, false);
+                              }
+                            }}
                             className="h-7 px-3 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                           >
                             <Play className="w-3 h-3" />
@@ -941,7 +988,10 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
                 <button
                   type="button"
-                  onClick={() => setTab('tasks')}
+                  onClick={() => {
+                    setForm(defaultForm());
+                    setTab('tasks');
+                  }}
                   className={buttonClass}
                 >
                   取消
@@ -1131,12 +1181,30 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
           message={`将删除任务「${deleteTarget.name}」配置（不会删除源目录或目标目录中的任何文件）。`}
           onClose={() => setDeleteTarget(null)}
           onSubmit={async () => {
-            await request(`/api/harbordesk/usb-copy/tasks/${encodeURIComponent(deleteTarget.id)}`, {
+            const removedId = deleteTarget.id;
+            await request(`/api/harbordesk/usb-copy/tasks/${encodeURIComponent(removedId)}`, {
               method: 'DELETE',
             });
             setDeleteTarget(null);
+            if (form.id === removedId) setForm(defaultForm());
             onToast('已删除 USB 拷贝任务');
             await loadAll(true);
+          }}
+        />
+      )}
+
+      {/* Mirror-sync destructive confirmation */}
+      {runConfirmTarget && (
+        <ActionDialog
+          title="确认执行镜像同步"
+          label="开始镜像同步"
+          danger
+          message={`即将执行「${runConfirmTarget.name}」（${runConfirmTarget.sourcePath} → ${runConfirmTarget.targetPath}）。镜像同步会删除目标目录中源目录不存在的多余文件${runConfirmTarget.deleteExcluded ? '（且已开启同时清理被忽略的旧文件）' : ''}，请确认源与目标路径无误。`}
+          onClose={() => setRunConfirmTarget(null)}
+          onSubmit={async () => {
+            const t = runConfirmTarget;
+            setRunConfirmTarget(null);
+            await runTask(t, false);
           }}
         />
       )}
@@ -1149,9 +1217,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
           message={`将刷盘并卸载 ${ejectTarget.model || ejectTarget.name}（${ejectTarget.disk}）的全部分区。如有拷贝任务或 SMB 连接正在占用，系统会自动拦截提示。`}
           onClose={() => setEjectTarget(null)}
           onSubmit={async () => {
-            const target = ejectTarget;
-            setEjectTarget(null);
-            await performEject(target);
+            await performEject(ejectTarget);
           }}
         />
       )}

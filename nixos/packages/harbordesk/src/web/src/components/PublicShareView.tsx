@@ -161,7 +161,36 @@ export function PublicShareView({ token }: { token: string }) {
         }
       });
     return () => controller.abort();
-  }, [preview]);
+  }, [preview, base]);
+
+  const sharedSiblings = useMemo(
+    () =>
+      items
+        .filter((it) => !it.isDir)
+        .map((it) => {
+          const k =
+            it.kind === 'video'
+              ? 'vid'
+              : it.kind === 'audio'
+                ? 'audio'
+                : it.kind === 'image'
+                  ? 'img'
+                  : 'text';
+          return {
+            id: it.relPath || it.name,
+            mount: 'share',
+            name: it.name,
+            kind: k as 'vid' | 'audio' | 'img' | 'text',
+            cat: k as 'vid' | 'audio' | 'img' | 'code',
+            size: '',
+            mtime: '',
+            perm: '',
+            folder: '',
+            rawUrl: raw(it),
+          };
+        }),
+    [items, base],
+  );
   return (
     <main className="min-h-screen bg-[var(--bg)] text-[var(--fg)] p-6">
       <div className="max-w-4xl mx-auto space-y-5">
@@ -329,6 +358,11 @@ export function PublicShareView({ token }: { token: string }) {
                           rawUrl: raw(preview),
                         }}
                         srcUrl={raw(preview)}
+                        siblings={sharedSiblings}
+                        onSelectSibling={(next) => {
+                          const found = items.find((it) => (it.relPath || it.name) === next.id);
+                          if (found) setPreview(found);
+                        }}
                       />
                     </Suspense>
                   </div>
@@ -427,6 +461,11 @@ export function PublicShareView({ token }: { token: string }) {
                         rawUrl: raw(preview),
                       }}
                       srcUrl={raw(preview)}
+                      siblings={sharedSiblings}
+                      onSelectSibling={(next) => {
+                        const found = items.find((it) => (it.relPath || it.name) === next.id);
+                        if (found) setPreview(found);
+                      }}
                     />
                   </Suspense>
                 ) : preview.kind === 'code' ||

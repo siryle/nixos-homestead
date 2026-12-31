@@ -12,7 +12,6 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { fetchOfficeArrayBuffer } from '../lib/officeFetch';
-import { computeVirtualWindow } from '../lib/useVirtualList';
 import {
   colIndexToLetter,
   parseXlsxBuffer,
@@ -144,6 +143,34 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
 
   const estRowHeight = Math.max(20, Math.round(XLSX_BASE_ROW_HEIGHT * (zoom / 100)));
 
+  // Prefix-sum of row top offsets so custom rowHeights stay accurate under virtualization.
+  const rowOffsets = useMemo(() => {
+    if (!activeSheet) return [] as number[];
+    const n = activeSheet.rowCount;
+    const offsets = new Array<number>(n + 1);
+    offsets[0] = 0;
+    const scale = zoom / 100;
+    for (let r = 0; r < n; r++) {
+      const custom = activeSheet.rowHeights?.[r];
+      const h = custom ? Math.max(20, Math.round(custom * scale)) : estRowHeight;
+      offsets[r + 1] = offsets[r] + h;
+    }
+    return offsets;
+  }, [activeSheet, estRowHeight, zoom]);
+
+  const findRowAtOffset = (y: number): number => {
+    const n = rowOffsets.length - 1;
+    if (n <= 0) return 0;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowOffsets[mid + 1] <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
   const jumpToMatch = (idx: number) => {
     if (!matches.length || !activeSheet) return;
     const nextIdx = (idx + matches.length) % matches.length;
@@ -151,7 +178,8 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
     const target = matches[nextIdx];
     const el = scrollRef.current;
     if (el) {
-      const targetTop = Math.max(0, target.row * estRowHeight - el.clientHeight / 3);
+      const rowTop = rowOffsets[target.row] ?? target.row * estRowHeight;
+      const targetTop = Math.max(0, rowTop - el.clientHeight / 3);
       if (activeSheet.rowCount > XLSX_VIRTUAL_THRESHOLD) {
         el.scrollTop = targetTop;
         setScrollTop(targetTop);
@@ -203,18 +231,14 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
   }
 
   const colIndices = Array.from({ length: activeSheet.colCount }, (_, i) => i);
-  const rawWin = computeVirtualWindow({
-    totalCount: activeSheet.rowCount,
-    rowHeight: estRowHeight,
-    scrollTop,
-    viewportHeight,
-    overscan: 12,
-    threshold: XLSX_VIRTUAL_THRESHOLD,
-    headerOffset: 28,
-  });
-  let startRow = rawWin.startIndex;
-  let endRow = rawWin.endIndex;
-  if (rawWin.virtualized && mergeRowRanges.length > 0) {
+  const virtualized = activeSheet.rowCount > XLSX_VIRTUAL_THRESHOLD;
+  const overscan = 12;
+  const bodyScrollTop = Math.max(0, scrollTop - 28);
+  let startRow = virtualized ? Math.max(0, findRowAtOffset(bodyScrollTop) - overscan) : 0;
+  let endRow = virtualized
+    ? Math.min(activeSheet.rowCount, findRowAtOffset(bodyScrollTop + viewportHeight) + overscan + 1)
+    : activeSheet.rowCount;
+  if (virtualized && mergeRowRanges.length > 0) {
     let changed = true;
     while (changed) {
       changed = false;
@@ -230,9 +254,10 @@ export function XlsxPreview({ url, name }: XlsxPreviewProps) {
       }
     }
   }
-  const paddingTop = rawWin.virtualized ? startRow * estRowHeight : 0;
-  const paddingBottom = rawWin.virtualized
-    ? Math.max(0, (activeSheet.rowCount - endRow) * estRowHeight)
+  const totalHeight = rowOffsets[activeSheet.rowCount] ?? activeSheet.rowCount * estRowHeight;
+  const paddingTop = virtualized ? (rowOffsets[startRow] ?? startRow * estRowHeight) : 0;
+  const paddingBottom = virtualized
+    ? Math.max(0, totalHeight - (rowOffsets[endRow] ?? endRow * estRowHeight))
     : 0;
   const rowIndices = Array.from(
     { length: Math.max(0, endRow - startRow) },

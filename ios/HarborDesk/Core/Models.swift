@@ -72,7 +72,7 @@ struct HardwareInfo: Codable {
 
 // MARK: - Storage Mounts & Files
 
-struct MountDiskUsage: Codable {
+struct MountDiskUsage: Codable, Equatable {
     let id: String?
     let total: Int64?
     let used: Int64?
@@ -142,10 +142,6 @@ struct MountItem: Codable, Identifiable, Equatable {
         slug = try? c.decode(String.self, forKey: .slug)
         online = try? c.decode(Bool.self, forKey: .online)
         disk = try? c.decode(MountDiskUsage.self, forKey: .disk)
-    }
-
-    static func == (lhs: MountItem, rhs: MountItem) -> Bool {
-        lhs.id == rhs.id && lhs.name == rhs.name && lhs.kind == rhs.kind
     }
 }
 
@@ -540,6 +536,9 @@ struct InfraStatus: Codable {
         let jobCount: Int?
         let lastOkAt: String?
         let lastStatus: String?
+        let overdueCount: Int?
+        let unhealthyCount: Int?
+        let needsAttention: Bool?
     }
     struct UPS: Codable {
         let enabled: Bool?
@@ -596,6 +595,59 @@ struct DataBackupStatus: Codable {
     let runningJobIds: [String]?
 }
 
+struct BackupTargetConfigView: Codable, Equatable {
+    let type: String?
+    let s3Provider: String?
+    let s3Endpoint: String?
+    let s3Region: String?
+    let s3Bucket: String?
+    let s3Prefix: String?
+    let s3AccessKey: String?
+    let hasS3SecretKey: Bool?
+    let sftpHost: String?
+    let sftpPort: Int?
+    let sftpUser: String?
+    let sftpPath: String?
+    let sftpKeyPath: String?
+    let hasSftpPassword: Bool?
+    let restUrl: String?
+    let restUsername: String?
+    let hasRestPassword: Bool?
+    let rcloneBackend: String?
+    let rcloneRemote: String?
+    let rclonePath: String?
+    let webdavUrl: String?
+    let webdavVendor: String?
+    let webdavUser: String?
+    let hasWebdavPassword: Bool?
+
+    var displaySummary: String? {
+        switch type {
+        case "s3":
+            let provider = (s3Provider?.isEmpty == false ? s3Provider! : "S3")
+            let bucket = s3Bucket ?? ""
+            let prefix = (s3Prefix ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return prefix.isEmpty ? "\(provider) · \(bucket)" : "\(provider) · \(bucket)/\(prefix)"
+        case "sftp":
+            let user = (sftpUser?.isEmpty == false ? "\(sftpUser!)@" : "")
+            let host = sftpHost ?? ""
+            let port = (sftpPort ?? 22) != 22 ? ":\(sftpPort!)" : ""
+            return "SFTP · \(user)\(host)\(port)\(sftpPath ?? "")"
+        case "rest":
+            return "REST · \(restUrl ?? "")"
+        case "rclone":
+            if rcloneBackend == "webdav" {
+                return "WebDAV · \(webdavUrl ?? "")"
+            }
+            let remote = rcloneRemote ?? "rclone"
+            let path = rclonePath ?? ""
+            return "Rclone · \(remote):\(path)"
+        default:
+            return nil
+        }
+    }
+}
+
 struct DataBackupJob: Codable, Identifiable {
     let id: String
     let name: String
@@ -603,13 +655,27 @@ struct DataBackupJob: Codable, Identifiable {
     let enabled: Bool?
     let sourcePaths: [String]?
     let target: String?
+    let targetConfig: BackupTargetConfigView?
     let schedule: String?
     let nextRunAt: String?
     let running: Bool?
     let lastRunAt: String?
+    let lastSuccessAt: String?
     let lastStatus: String?
     let lastSummary: String?
     let lastError: String?
+    let overdue: Bool?
+    let credentialError: String?
+    let verifyFailed: Bool?
+    let verifiedAt: String?
+    let verifyReport: String?
+
+    var displayTarget: String {
+        if let summary = targetConfig?.displaySummary, !summary.isEmpty {
+            return summary
+        }
+        return target ?? "未配置目标"
+    }
 }
 
 struct DataBackupJobsResponse: Codable {
@@ -622,6 +688,7 @@ struct DataBackupRunRecord: Codable, Identifiable {
     let jobName: String?
     let kind: String?
     let trigger: String?
+    let dryRun: Bool?
     let startedAt: String?
     let finishedAt: String?
     let durationMs: Int?
@@ -632,6 +699,91 @@ struct DataBackupRunRecord: Codable, Identifiable {
 
 struct DataBackupHistoryResponse: Codable {
     let items: [DataBackupRunRecord]?
+}
+
+// MARK: - USB Copy & External Media
+
+struct USBCopyStatus: Codable {
+    let rcloneReady: Bool?
+    let rcloneVersion: String?
+    let taskCount: Int?
+    let runningTaskIds: [String]?
+}
+
+struct USBCopyTask: Codable, Identifiable {
+    let id: String
+    let name: String
+    let sourcePath: String
+    let targetPath: String
+    let syncMode: String
+    let conflictPolicy: String?
+    let deleteExcluded: Bool?
+    let excludes: [String]?
+    let sourceReady: Bool?
+    let targetReady: Bool?
+    let running: Bool?
+    let lastRunAt: String?
+    let lastStatus: String?
+    let lastSummary: String?
+    let lastError: String?
+    let lastDurationMs: Int?
+
+    var isReady: Bool { sourceReady == true && targetReady == true }
+    var isMirrorSync: Bool { syncMode == "sync" }
+}
+
+struct USBCopyRunRecord: Codable, Identifiable {
+    let id: String
+    let taskId: String?
+    let taskName: String?
+    let sourcePath: String?
+    let targetPath: String?
+    let syncMode: String?
+    let dryRun: Bool?
+    let startedAt: String?
+    let finishedAt: String?
+    let durationMs: Int?
+    let status: String?
+    let summary: String?
+    let error: String?
+}
+
+struct USBCopySnapshot: Codable {
+    let status: USBCopyStatus?
+    let tasks: [USBCopyTask]?
+    let history: [USBCopyRunRecord]?
+}
+
+struct MediaVolume: Codable, Identifiable {
+    let id: String
+    let instance: String?
+    let disk: String?
+    let device: String?
+    let name: String?
+    let label: String?
+    let model: String?
+    let fs: String?
+    let size: Int64?
+    let speed: String?
+    let external: Bool?
+    let offline: Bool?
+    let mounted: Bool?
+    let writable: Bool?
+    let mountPoint: String?
+    let reason: String?
+    let warning: String?
+
+    var displayName: String {
+        if let label, !label.isEmpty { return label }
+        if let name, !name.isEmpty { return name }
+        return device ?? disk ?? id
+    }
+}
+
+struct PendingFileNavigation: Equatable {
+    let mountId: String
+    let folder: String
+    let highlightRelPath: String?
 }
 
 struct HostDiskDevice: Codable, Identifiable {

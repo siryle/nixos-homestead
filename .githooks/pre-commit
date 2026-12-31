@@ -61,3 +61,8 @@ git add -- \
   "${hd_rel}/internal/server/server.go" \
   "${hd_rel}/internal/fileshelf/api/server.go" \
   "${hd_rel}/web/package.json"
+for ios_file in "ios/project.yml" "ios/HarborDesk.xcodeproj/project.pbxproj"; do
+  if [ -f "${repo_root}/${ios_file}" ]; then
+    git add -- "${ios_file}"
+  fi
+done

@@ -135,7 +135,7 @@ function parseTimestamp(raw: string): number | null {
 }
 
 function stripHtmlTags(s: string): string {
-  return s.replace(/<[^>]+>/g, '').trim();
+  return s.replace(/<\/?[a-zA-Z][^>]*>/g, '').trim();
 }
 
 function parseSrtOrVtt(raw: string): SubtitleCue[] {
@@ -195,6 +195,7 @@ function parseAss(raw: string): SubtitleCue[] {
     if (start === null || end === null || end <= start) continue;
     const text = body
       .slice(pos)
+      .replace(/\{\\[^}]*p[1-9]\d*[^}]*\}[\s\S]*?(?:\{\\[^}]*p0[^}]*\}|$)/g, '')
       .replace(/\{[^}]*\}/g, '')
       .replace(/\\[Nn]/g, '\n')
       .replace(/\\h/g, ' ')

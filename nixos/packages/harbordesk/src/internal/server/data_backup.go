@@ -230,36 +230,88 @@ type dataBackupManager struct {
 func defaultDataBackupRunCmd(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(currentSanitizedEnv(), extraEnv...)
-	var buf bytes.Buffer
-	lb := &limitedBuffer{buf: &buf, max: maxDataBackupOutputBytes}
-	cmd.Stdout = lb
-	cmd.Stderr = lb
+	tb := &tailBuffer{max: maxDataBackupOutputBytes}
+	cmd.Stdout = tb
+	cmd.Stderr = tb
 	err := cmd.Run()
-	lb.mu.Lock()
-	defer lb.mu.Unlock()
-	return strings.TrimSpace(buf.String()), err
+	return strings.TrimSpace(tb.String()), err
 }
 
 func defaultDataBackupRunCmdSplit(ctx context.Context, name string, args []string, extraEnv []string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(currentSanitizedEnv(), extraEnv...)
-	var outBuf, errBuf bytes.Buffer
+	var outBuf bytes.Buffer
 	outLB := &limitedBuffer{buf: &outBuf, max: maxSnapshotJSONBytes}
-	errLB := &limitedBuffer{buf: &errBuf, max: maxDataBackupOutputBytes}
+	errTB := &tailBuffer{max: maxDataBackupOutputBytes}
 	cmd.Stdout = outLB
-	cmd.Stderr = errLB
+	cmd.Stderr = errTB
 	err := cmd.Run()
 	outLB.mu.Lock()
 	outStr := strings.TrimSpace(outBuf.String())
 	outTrunc := outLB.truncated
 	outLB.mu.Unlock()
-	errLB.mu.Lock()
-	errStr := strings.TrimSpace(errBuf.String())
-	errLB.mu.Unlock()
+	errStr := strings.TrimSpace(errTB.String())
 	if err == nil && outTrunc {
 		return outStr, errStr, fmt.Errorf("输出超过最大限制（%d 字节）", maxSnapshotJSONBytes)
 	}
 	return outStr, errStr, err
+}
+
+type tailBuffer struct {
+	mu        sync.Mutex
+	buf       []byte
+	max       int
+	truncated bool
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	origLen := len(p)
+	if t.max <= 0 {
+		if origLen > 0 {
+			t.truncated = true
+		}
+		return origLen, nil
+	}
+	if len(p) >= t.max {
+		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
+		t.truncated = true
+		return origLen, nil
+	}
+	if len(t.buf)+len(p) > t.max {
+		drop := len(t.buf) + len(p) - t.max
+		copy(t.buf, t.buf[drop:])
+		t.buf = t.buf[:len(t.buf)-drop]
+		t.truncated = true
+	}
+	t.buf = append(t.buf, p...)
+	return origLen, nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := trimLeadingInvalidUTF8(t.buf)
+	if t.truncated {
+		return "...(已截断前面日志)\n" + s
+	}
+	return s
+}
+
+func trimLeadingInvalidUTF8(b []byte) string {
+	i := 0
+	for i < len(b) && (b[i]&0xC0) == 0x80 {
+		i++
+	}
+	return string(b[i:])
+}
+
+func trimTailUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return "...(已截断前面日志)\n" + trimLeadingInvalidUTF8([]byte(s[len(s)-maxBytes:]))
 }
 
 type limitedBuffer struct {
@@ -1111,6 +1163,11 @@ func applyDataBackupJobInputWithDataDir(base DataBackupJobStored, in DataBackupJ
 			targetInput = built
 			targetCfg = cfg
 		}
+	} else if !isNew && base.TargetConfig != nil && !in.ClearTargetSecret && kind == prevKind &&
+		(strings.TrimSpace(in.Target) == "" || strings.TrimSpace(in.Target) == base.Target) {
+		cp := *base.TargetConfig
+		targetCfg = &cp
+		targetInput = base.Target
 	}
 	target, err := validateBackupTargetWithDataDir(kind, targetInput, dataDir)
 	if err != nil {
@@ -1613,7 +1670,7 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 	}
 	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(scrubJobOutput(err.Error(), *job))
 	}
 	defer cleanupCfg()
 	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
@@ -1685,7 +1742,7 @@ func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (st
 	}
 	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
-		return "", err
+		return "", errors.New(scrubJobOutput(err.Error(), *job))
 	}
 	defer cleanupCfg()
 	qCtx, cancel := context.WithTimeout(ctx, dataBackupQuickTimeout)
@@ -1762,7 +1819,7 @@ func (m *dataBackupManager) restoreResticSnapshotWithReservation(ctx context.Con
 	}
 	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
-		return "", err
+		return "", errors.New(scrubJobOutput(err.Error(), *job))
 	}
 	defer cleanupCfg()
 	started := m.nowFn().UTC()
@@ -1893,7 +1950,7 @@ func (m *dataBackupManager) runUSBBackupWithReservation(ctx context.Context, req
 		output, summary, runErr = m.execRcloneBackup(runCtx, tempJob, req.DryRun)
 	}
 	if runErr == nil && !req.DryRun && runtime.GOOS == "linux" {
-		syncCtx, syncCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 120*time.Second)
 		out, err := m.runCmd(syncCtx, "sync", []string{"-f", mount}, nil)
 		if err != nil {
 			runErr = fmt.Errorf("文件已复制，但磁盘缓存落盘失败，请勿拔盘：%s", scrubBackupOutput(out+" "+err.Error(), req.ResticPassword))
@@ -2780,7 +2837,7 @@ func (m *dataBackupManager) verifyResticWithReservation(ctx context.Context, id 
 	}
 	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
-		return "", err
+		return "", errors.New(scrubJobOutput(err.Error(), *job))
 	}
 	defer cleanupCfg()
 	cCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -2791,7 +2848,7 @@ func (m *dataBackupManager) verifyResticWithReservation(ctx context.Context, id 
 		return out, fmt.Errorf("Restic 完整性校验失败：%w", err)
 	}
 	if sample {
-		return m.sampleRestore(cCtx, *job, env)
+		return m.sampleRestore(cCtx, *job, env, extraArgs)
 	}
 	return out, nil
 }
@@ -2832,7 +2889,7 @@ func (m *dataBackupManager) listResticSnapshotFilesLimit(ctx context.Context, id
 	}
 	env, extraArgs, cleanupCfg, err := m.buildResticEnvAndArgs(ctx, *job)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(scrubJobOutput(err.Error(), *job))
 	}
 	defer cleanupCfg()
 	snapshotID = resolved

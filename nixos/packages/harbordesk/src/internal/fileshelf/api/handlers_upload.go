@@ -54,13 +54,24 @@ func (s *Server) handleZipDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.zipSem != nil {
+		select {
+		case s.zipSem <- struct{}{}:
+			defer func() { <-s.zipSem }()
+		case <-r.Context().Done():
+			return
+		default:
+			writeError(w, http.StatusTooManyRequests, "当前打包下载并发已满，请稍后再试")
+			return
+		}
+	}
 	zipName := fmt.Sprintf("fileshelf_%s.zip", time.Now().Format("20060102_150405"))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", zipName))
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	id := s.Tasks.BeginDownload(currentUser(r).ID, zipName, 0, cancel)
-	stream := &downloadProgress{ResponseWriter: w, ctx: ctx, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
+	stream := &downloadProgress{ResponseWriter: w, ctx: ctx, wait: s.Tasks.WaitRate, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
 	err := s.Storage.StreamZip(ctx, stream, m, req.Paths)
 	s.Tasks.FinishStream(id, err)
 	if err != nil {

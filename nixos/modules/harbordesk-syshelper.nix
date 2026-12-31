@@ -5,9 +5,9 @@ let
   cfg = homestead.harbordesk;
   adminName = homestead.admin.name;
   storageMount = homestead.storage.mountPoint;
-  harbordeskPkg = pkgs.callPackage ../packages/harbordesk { };
+  harbordeskPkg = cfg.package;
   dataPath = if cfg.dataDir != null then cfg.dataDir else "${storageMount}/system/harbordesk";
-  alertQueuePath = "/var/lib/harbordesk-alerts";
+  alertEnqueue = cfg.alertEnqueueScript;
   legacyDataPath = "${storageMount}/appdata/harbordesk";
   stateDir = "${dataPath}/syshelper";
   socketDir = "/run/harbordesk-syshelper";
@@ -15,6 +15,28 @@ let
   flakeRoot = "/etc/nixos/nixos-homestead";
   flakeAttr = cfg.flakeAttr;
   ssd = homestead.ssdData;
+  ssdEnabled = homestead.storage.enable && ssd.enable;
+  dataOnSsd = ssdEnabled && (dataPath == ssd.mountPoint || lib.hasPrefix "${ssd.mountPoint}/" dataPath);
+  storageDeps = [ "homelab-storage-ready.service" ] ++ lib.optional dataOnSsd "homelab-data-ssd-ready.service";
+
+  # Pre-create dataPath with admin ownership (0770) and stateDir as root (0750) before
+  # harbordesk-storage-mount runs `harbordesk-syshelper -mount-all`, preventing root:root
+  # ownership inversion on fresh empty data disks.
+  prepareSyshelperDirs = pkgs.writeShellScript "harbordesk-prepare-syshelper-dirs" ''
+    set -eu
+    data_dir=${lib.escapeShellArg dataPath}
+    state_dir=${lib.escapeShellArg stateDir}
+    data_parent="$(${pkgs.coreutils}/bin/dirname -- "$data_dir")"
+    if [ "$data_parent" != "/" ] && [ ! -d "$data_parent" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 0755 -- "$data_parent"
+    fi
+    if [ ! -d "$data_dir" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 0770 -o ${lib.escapeShellArg adminName} -g ${lib.escapeShellArg adminName} -- "$data_dir"
+    fi
+    if [ ! -d "$state_dir" ]; then
+      ${pkgs.coreutils}/bin/install -d -m 0750 -o root -g root -- "$state_dir"
+    fi
+  '';
 
   protectPaths = lib.concatStringsSep "," (lib.unique (
     [
@@ -55,6 +77,7 @@ let
       FLAKE_ROOT="''${HARBORDESK_FLAKE_ROOT:-${flakeRoot}}"
       FLAKE_ATTR="''${HARBORDESK_FLAKE_ATTR:-${flakeAttr}}"
       STORAGE_MP="${storageMount}"
+      SSD_MP="${if ssdEnabled then ssd.mountPoint else ""}"
       ADMIN_USER="${adminName}"
       STATE_FILE="$STATE_DIR/nixos-job.json"
       LOG_FILE="$STATE_DIR/nixos-job.log"
@@ -84,6 +107,16 @@ let
           fi
           ;;
       esac
+      if [ -n "$SSD_MP" ]; then
+        case "$STATE_DIR" in
+          "$SSD_MP"|"$SSD_MP"/*)
+            if ! mountpoint -q -- "$SSD_MP"; then
+              echo "ERROR: SSD storage mount $SSD_MP is not mounted; refusing to create $STATE_DIR on root filesystem." >&2
+              exit 1
+            fi
+            ;;
+        esac
+      fi
       mkdir -p "$STATE_DIR"
       touch "$LOG_FILE"
       exec >> "$LOG_FILE" 2>&1
@@ -142,30 +175,7 @@ let
         if ! should_emit_alert; then
           return 0
         fi
-        local queue_dir=${lib.escapeShellArg alertQueuePath}
-        if [ ! -d "$queue_dir" ]; then
-          install -d -m 2770 -o "$ADMIN_USER" -g harbordesk-alert -- "$queue_dir" || return 0
-        fi
-        local at id tmp dest dedup_key
-        at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        id="nixos-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-        dedup_key="nixos:$MODE"
-        tmp="$(mktemp "$queue_dir/nixos-XXXXXX.json.tmp")" || return 0
-        dest="$queue_dir/$id.json"
-        if ! jq -n \
-          --arg event "nixosUpgrade" \
-          --arg severity "$severity" \
-          --arg title "$title" \
-          --arg body "$body" \
-          --arg at "$at" \
-          --arg dedupKey "$dedup_key" \
-          '{event: $event, severity: $severity, title: $title, body: $body, at: $at, dedupKey: $dedupKey}' > "$tmp"; then
-          rm -f "$tmp"
-          return 0
-        fi
-        chmod 0660 "$tmp" || true
-        chown "$ADMIN_USER:harbordesk-alert" "$tmp" 2>/dev/null || true
-        mv "$tmp" "$dest" || rm -f "$tmp"
+        ${alertEnqueue} "nixos" "nixosUpgrade" "$severity" "$title" "$body" "nixos:$MODE" "false" "1" || true
       }
 
       fail() {
@@ -212,7 +222,7 @@ let
         elif [ -f "$FLAKE_ROOT/nixos/flake.nix" ]; then
           target_ref="$(sed -nE 's/.*inputs\.nixpkgs\.url[[:space:]]*=[[:space:]]*"github:NixOS\/nixpkgs\/([^"]+)".*/\1/p' "$FLAKE_ROOT/nixos/flake.nix" | head -n1 || true)"
         fi
-        if [ "$MODE" = "update_switch" ] || [ "$MODE" = "update" ] || [ "$MODE" = "flake_update_build" ]; then
+        if [ "$MODE" = "update_switch" ] || [ "$MODE" = "update" ]; then
           is_channel_upgrade=1
         fi
 
@@ -681,15 +691,14 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   systemd.tmpfiles.rules = [
     "d /srv/pools 0755 root root -"
     "d /mnt 0755 root root -"
-    "d /run/harbordesk-macvlan 0755 root root -"
   ];
 
   systemd.services.harbordesk-syshelper = {
     description = "HarborDesk restricted privileged host helper";
-    wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
-    requires = [ "homelab-storage-ready.service" ];
-    after = [ "local-fs.target" "NetworkManager.service" "homelab-storage-ready.service" ];
-    bindsTo = [ "homelab-storage-ready.service" ];
+    wantedBy = [ "multi-user.target" ] ++ storageDeps;
+    requires = storageDeps;
+    after = [ "local-fs.target" "NetworkManager.service" "harbordesk-storage-mount.service" ] ++ storageDeps;
+    bindsTo = storageDeps;
 
     path = with pkgs; [
       config.services.samba.package
@@ -762,9 +771,9 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       ProtectSystem = "strict";
       # homestead.storage.mountPoint is required so smb_linux.go can create and chown
       # new SMB share directories under /srv/storage/<share>.
-      ReadWritePaths = lib.unique [
-        dataPath
-        stateDir
+      ReadWritePaths = lib.unique ([
+        "-${dataPath}"
+        "-${stateDir}"
         storageMount
         "-/srv/pools"
         "-/mnt"
@@ -773,7 +782,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
         "-/run/samba"
         "-/run/harbordesk-macvlan"
         "/run/harbordesk-syshelper"
-      ];
+      ] ++ lib.optional dataOnSsd ssd.mountPoint);
     };
   };
 
@@ -781,11 +790,11 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
   systemd.services.harbordesk-storage-mount = {
     description = "Mount HarborDesk managed UUID data disks";
     environment.HD_STORAGE_UUID = if homestead.storage.uuid != null then lib.toLower homestead.storage.uuid else "";
-    wantedBy = [ "multi-user.target" "homelab-storage-ready.service" ];
-    requires = [ "homelab-storage-ready.service" ];
-    after = [ "local-fs.target" "systemd-udev-settle.service" "homelab-storage-ready.service" ];
-    before = [ "samba-smbd.service" "docker.service" "harbordesk.service" ];
-    bindsTo = [ "homelab-storage-ready.service" ];
+    wantedBy = [ "multi-user.target" ] ++ storageDeps;
+    requires = storageDeps;
+    after = [ "local-fs.target" "systemd-udev-settle.service" ] ++ storageDeps;
+    before = [ "samba-smbd.service" "docker.service" "harbordesk-syshelper.service" "harbordesk.service" ];
+    bindsTo = storageDeps;
 
     path = with pkgs; [
       util-linux
@@ -804,6 +813,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       RemainAfterExit = true;
       StateDirectory = "harbordesk-media";
       StateDirectoryMode = "0700";
+      ExecStartPre = "${prepareSyshelperDirs}";
       ExecStart = lib.escapeShellArgs [
         "${harbordeskPkg}/bin/harbordesk-syshelper"
         "-state-dir" stateDir

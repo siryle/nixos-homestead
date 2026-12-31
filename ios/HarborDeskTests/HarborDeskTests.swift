@@ -52,6 +52,7 @@ final class HarborDeskTests: XCTestCase {
         XCTAssertEqual(HDFormat.normalizeServerURL("10.10.10.10")?.absoluteString, "http://10.10.10.10")
         XCTAssertEqual(HDFormat.normalizeServerURL("http://10.10.10.10/")?.absoluteString, "http://10.10.10.10")
         XCTAssertEqual(HDFormat.normalizeServerURL("https://nas.example.com:8443///")?.absoluteString, "https://nas.example.com:8443")
+        XCTAssertEqual(HDFormat.normalizeServerURL("https://nas.example.com:8443/files?a=1#x")?.absoluteString, "https://nas.example.com:8443")
         XCTAssertNil(HDFormat.normalizeServerURL("   "))
         XCTAssertNil(HDFormat.normalizeServerURL("ftp://10.10.10.10"))
     }
@@ -166,5 +167,61 @@ final class HarborDeskTests: XCTestCase {
         let decoded = try JSONDecoder().decode(FileTextContentResponse.self, from: json)
         XCTAssertEqual(decoded.content, "hello\n你好")
         XCTAssertEqual(decoded.encodingLabel, "GB18030")
+    }
+
+    func testDecodeBackupTargetConfigAndUSBCopyModels() throws {
+        let bkJson = """
+        {
+          "items": [
+            {
+              "id": "bk-1",
+              "name": "照片快照",
+              "kind": "restic",
+              "target": "s3:https://r2.example.com/photos/nas",
+              "targetConfig": {
+                "type": "s3",
+                "s3Provider": "Cloudflare",
+                "s3Bucket": "photos",
+                "s3Prefix": "nas"
+              },
+              "overdue": true,
+              "verifyFailed": false,
+              "lastSuccessAt": "2026-12-30T03:00:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let bk = try JSONDecoder().decode(DataBackupJobsResponse.self, from: bkJson)
+        let job = try XCTUnwrap(bk.items?.first)
+        XCTAssertEqual(job.displayTarget, "Cloudflare · photos/nas")
+        XCTAssertEqual(job.overdue, true)
+
+        let usbJson = """
+        {
+          "status": { "rcloneReady": true, "taskCount": 1 },
+          "tasks": [
+            {
+              "id": "u-1",
+              "name": "相册镜像",
+              "sourcePath": "/srv/storage/photos",
+              "targetPath": "/mnt/hd-usb1/photos",
+              "syncMode": "sync",
+              "sourceReady": true,
+              "targetReady": true
+            }
+          ],
+          "history": []
+        }
+        """.data(using: .utf8)!
+        let snap = try JSONDecoder().decode(USBCopySnapshot.self, from: usbJson)
+        let task = try XCTUnwrap(snap.tasks?.first)
+        XCTAssertTrue(task.isMirrorSync)
+        XCTAssertTrue(task.isReady)
+
+        let api = HarborDeskAPI(baseURL: URL(string: "http://10.10.10.10")!)
+        api.restoreSessionCookie("tok-stream")
+        let req = try api.mediaStreamRequest(mountId: "1", relPath: "movies/demo.flv", kind: "video")
+        XCTAssertTrue(req.url.absoluteString.contains("/api/files/video?"))
+        XCTAssertEqual(req.headers["Authorization"], "Bearer tok-stream")
     }
 }

@@ -5,17 +5,40 @@ import Security
 enum KeychainStore {
     private static let service = "com.homestead.harbordesk.ios"
 
-    static func set(_ value: String, account: String) {
+    static func set(
+        _ value: String,
+        account: String,
+        accessible: CFString = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    ) {
         guard let data = value.data(using: .utf8) else { return }
-        delete(account: account)
-        let query: [String: Any] = [
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            kSecAttrAccount as String: account
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        let attrsToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessible
+        ]
+        let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attrsToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = accessible
+            SecItemAdd(addQuery as CFDictionary, nil)
+        } else {
+            // Accessibility attribute migration fallback if OS rejects in-place accessibility change
+            SecItemDelete(baseQuery as CFDictionary)
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = accessible
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func setPassword(_ value: String, for profileId: String) {
+        set(value, account: passwordKey(for: profileId), accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
     }
 
     static func contains(account: String) -> Bool {

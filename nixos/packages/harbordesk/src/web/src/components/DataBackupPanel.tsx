@@ -18,6 +18,17 @@ import {
 } from 'lucide-react';
 import { request } from '../api';
 import { formatDuration, formatTime } from '../lib/format';
+import { useVisibilityPoll } from '../lib/useVisibilityPoll';
+import {
+  buildTargetPayload,
+  inferTargetType,
+  parseLegacyTarget,
+  previewTargetURL,
+  shouldClearTargetSecret,
+  type BackupTargetConfigView,
+  type BackupTargetType,
+  type RcloneBackendType,
+} from '../lib/backupTarget';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
@@ -32,36 +43,6 @@ interface DataBackupStatus {
   jobCount: number;
   enabledCount: number;
   runningJobIds: string[];
-}
-
-type BackupTargetType = 'local' | 's3' | 'sftp' | 'rest' | 'rclone';
-type RcloneBackendType = 's3' | 'sftp' | 'webdav' | 'custom';
-
-interface BackupTargetConfigView {
-  type: BackupTargetType;
-  s3Provider?: string;
-  s3Endpoint?: string;
-  s3Region?: string;
-  s3Bucket?: string;
-  s3Prefix?: string;
-  s3AccessKey?: string;
-  hasS3SecretKey?: boolean;
-  sftpHost?: string;
-  sftpPort?: number;
-  sftpUser?: string;
-  sftpPath?: string;
-  sftpKeyPath?: string;
-  hasSftpPassword?: boolean;
-  restUrl?: string;
-  restUsername?: string;
-  hasRestPassword?: boolean;
-  rcloneRemote?: string;
-  rclonePath?: string;
-  rcloneBackend?: RcloneBackendType;
-  webdavUrl?: string;
-  webdavVendor?: string;
-  webdavUser?: string;
-  hasWebdavPassword?: boolean;
 }
 
 interface DataBackupJob {
@@ -240,124 +221,6 @@ const EMPTY_JOB_FORM: JobFormState = {
   notifyOnFailure: true,
 };
 
-function inferTargetType(kind: 'restic' | 'rclone', target: string): BackupTargetType {
-  const t = target.trim();
-  if (t.startsWith('s3:')) return 's3';
-  if (t.startsWith('sftp:') || t.startsWith('sftp://')) return 'sftp';
-  if (t.startsWith('rest:')) return 'rest';
-  if (t.startsWith('rclone:')) return 'rclone';
-  if (kind === 'rclone' && !t.startsWith('/')) return 'rclone';
-  return 'local';
-}
-
-function previewTargetURL(f: JobFormState): string {
-  if (f.targetType === 'local') return f.target.trim();
-  if (f.targetType === 's3') {
-    const bucket = f.s3Bucket.trim() || '<bucket>';
-    const prefix = f.s3Prefix.trim().replace(/^\/+|\/+$/g, '');
-    const suffix = prefix ? `${bucket}/${prefix}` : bucket;
-    if (f.kind === 'rclone') return `hd_s3:${suffix}`;
-    const rawEp = f.s3Endpoint.trim() || 's3.amazonaws.com';
-    const ep = rawEp.includes('://') ? rawEp : `https://${rawEp}`;
-    return `s3:${ep.replace(/\/+$/, '')}/${suffix}`;
-  }
-  if (f.targetType === 'sftp') {
-    const user = f.sftpUser.trim() || '<user>';
-    const host = f.sftpHost.trim() || '<host>';
-    const port = f.sftpPort || 22;
-    const p = f.sftpPath.trim() || '/backup';
-    if (f.kind === 'rclone') return `hd_sftp:${p.replace(/^\/+/, '')}`;
-    return `sftp://${user}@${host}:${port}${p.startsWith('/') ? '/' + p : '/' + p}`;
-  }
-  if (f.targetType === 'rest') {
-    const u = (f.restUrl.trim() || 'https://<host>:8000').replace(/\/+$/, '');
-    return `rest:${u}/`;
-  }
-  const remote = f.rcloneRemote.trim() || 'cloud';
-  let rp = f.rclonePath.trim().replace(/^\/+/, '');
-  if (f.rcloneBackend === 's3') {
-    const b = f.s3Bucket.trim() || '<bucket>';
-    const px = f.s3Prefix.trim().replace(/^\/+|\/+$/g, '');
-    rp = px ? `${b}/${px}` : b;
-  } else if (f.rcloneBackend === 'sftp') {
-    rp = (f.sftpPath.trim() || 'backup').replace(/^\/+/, '');
-  }
-  const ref = `${remote}:${rp || '<path>'}`;
-  return f.kind === 'restic' ? `rclone:${ref}` : ref;
-}
-
-function buildTargetPayload(f: JobFormState) {
-  if (f.targetType === 'local') {
-    return { type: 'local' as const };
-  }
-  if (f.targetType === 's3') {
-    return {
-      type: 's3' as const,
-      s3Provider: f.s3Provider,
-      s3Endpoint: f.s3Endpoint.trim(),
-      s3Region: f.s3Region.trim(),
-      s3Bucket: f.s3Bucket.trim(),
-      s3Prefix: f.s3Prefix.trim(),
-      s3AccessKey: f.s3AccessKey.trim(),
-      ...(f.s3SecretKey ? { s3SecretKey: f.s3SecretKey } : {}),
-    };
-  }
-  if (f.targetType === 'sftp') {
-    return {
-      type: 'sftp' as const,
-      sftpHost: f.sftpHost.trim(),
-      sftpPort: Number(f.sftpPort) || 22,
-      sftpUser: f.sftpUser.trim(),
-      sftpPath: f.sftpPath.trim(),
-      sftpKeyPath: f.sftpKeyPath.trim(),
-      ...(f.sftpPassword ? { sftpPassword: f.sftpPassword } : {}),
-    };
-  }
-  if (f.targetType === 'rest') {
-    return {
-      type: 'rest' as const,
-      restUrl: f.restUrl.trim(),
-      restUsername: f.restUsername.trim(),
-      ...(f.restPassword ? { restPassword: f.restPassword } : {}),
-    };
-  }
-  return {
-    type: 'rclone' as const,
-    rcloneRemote: f.rcloneRemote.trim() || 'cloud',
-    rclonePath: f.rclonePath.trim(),
-    rcloneBackend: f.rcloneBackend,
-    ...(f.rcloneBackend === 's3'
-      ? {
-          s3Provider: f.s3Provider,
-          s3Endpoint: f.s3Endpoint.trim(),
-          s3Region: f.s3Region.trim(),
-          s3Bucket: f.s3Bucket.trim(),
-          s3Prefix: f.s3Prefix.trim(),
-          s3AccessKey: f.s3AccessKey.trim(),
-          ...(f.s3SecretKey ? { s3SecretKey: f.s3SecretKey } : {}),
-        }
-      : {}),
-    ...(f.rcloneBackend === 'sftp'
-      ? {
-          sftpHost: f.sftpHost.trim(),
-          sftpPort: Number(f.sftpPort) || 22,
-          sftpUser: f.sftpUser.trim(),
-          sftpPath: f.sftpPath.trim(),
-          sftpKeyPath: f.sftpKeyPath.trim(),
-          ...(f.sftpPassword ? { sftpPassword: f.sftpPassword } : {}),
-        }
-      : {}),
-    ...(f.rcloneBackend === 'webdav'
-      ? {
-          webdavUrl: f.webdavUrl.trim(),
-          webdavVendor: f.webdavVendor,
-          webdavUser: f.webdavUser.trim(),
-          ...(f.webdavPassword ? { webdavPassword: f.webdavPassword } : {}),
-        }
-      : {}),
-  };
-}
-
 function splitList(text: string, allowComma = false): string[] {
   return text
     .split(allowComma ? /[\r\n,，]+/ : /\r?\n/)
@@ -528,13 +391,7 @@ export function DataBackupPanel({
     jobs.some((j) => j.running) ||
     Object.values(runningIds).some(Boolean);
 
-  useEffect(() => {
-    if (!visible || !anyRunning) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadAll({ silent: true });
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [visible, anyRunning, loadAll]);
+  useVisibilityPoll(() => void loadAll({ silent: true }), 3000, visible && anyRunning);
 
   function openCreateModal(kind: 'restic' | 'rclone' = 'restic') {
     setJobModalError('');
@@ -549,10 +406,12 @@ export function DataBackupPanel({
   function openEditModal(job: DataBackupJob) {
     setJobModalError('');
     const tc = job.targetConfig;
-    const inferred = tc?.type ?? inferTargetType(job.kind, job.target);
-    const hasLegacyCustomRclone = !tc && job.hasRcloneConfig;
+    const legacy = tc ? {} : parseLegacyTarget(job.kind, job.target);
+    const inferred = tc?.type ?? legacy.targetType ?? inferTargetType(job.kind, job.target);
+    const hasLegacyCustomRclone = !tc && (job.hasRcloneConfig || inferred === 'rclone');
     setJobModal({
       ...EMPTY_JOB_FORM,
+      ...legacy,
       id: job.id,
       name: job.name,
       kind: job.kind,
@@ -561,28 +420,29 @@ export function DataBackupPanel({
       target: job.target,
       targetType: inferred,
       s3Provider: tc?.s3Provider || 'Other',
-      s3Endpoint: tc?.s3Endpoint || '',
+      s3Endpoint: tc?.s3Endpoint ?? legacy.s3Endpoint ?? '',
       s3Region: tc?.s3Region || '',
-      s3Bucket: tc?.s3Bucket || '',
-      s3Prefix: tc?.s3Prefix || '',
+      s3Bucket: tc?.s3Bucket ?? legacy.s3Bucket ?? '',
+      s3Prefix: tc?.s3Prefix ?? legacy.s3Prefix ?? '',
       s3AccessKey: tc?.s3AccessKey || '',
       hasS3SecretKey: Boolean(tc?.hasS3SecretKey),
-      sftpHost: tc?.sftpHost || '',
-      sftpPort: tc?.sftpPort || 22,
-      sftpUser: tc?.sftpUser || '',
-      sftpPath: tc?.sftpPath || '/srv/backup/restic',
+      sftpHost: tc?.sftpHost ?? legacy.sftpHost ?? '',
+      sftpPort: tc?.sftpPort ?? legacy.sftpPort ?? 22,
+      sftpUser: tc?.sftpUser ?? legacy.sftpUser ?? '',
+      sftpPath: tc?.sftpPath ?? legacy.sftpPath ?? '/srv/backup/restic',
       sftpKeyPath: tc?.sftpKeyPath || '',
       hasSftpPassword: Boolean(tc?.hasSftpPassword),
-      restUrl: tc?.restUrl || '',
+      restUrl: tc?.restUrl ?? legacy.restUrl ?? '',
       restUsername: tc?.restUsername || '',
       hasRestPassword: Boolean(tc?.hasRestPassword),
-      rcloneRemote: tc?.rcloneRemote || 'cloud',
-      rclonePath: tc?.rclonePath || 'nas-backup',
+      rcloneRemote: tc?.rcloneRemote ?? legacy.rcloneRemote ?? 'cloud',
+      rclonePath: tc?.rclonePath ?? legacy.rclonePath ?? 'nas-backup',
       rcloneBackend: tc?.rcloneBackend || (hasLegacyCustomRclone ? 'custom' : 's3'),
       webdavUrl: tc?.webdavUrl || '',
       webdavVendor: tc?.webdavVendor || 'other',
       webdavUser: tc?.webdavUser || '',
       hasWebdavPassword: Boolean(tc?.hasWebdavPassword),
+      clearTargetSecret: false,
       schedule: job.schedule || 'off',
       excludesText: (job.excludes ?? []).join('\n'),
       resticPassword: '',
@@ -621,7 +481,7 @@ export function DataBackupPanel({
         sourcePaths: sources,
         target: trimmedTarget,
         targetConfig: buildTargetPayload(jobModal),
-        ...(jobModal.clearTargetSecret ? { clearTargetSecret: true } : {}),
+        ...(shouldClearTargetSecret(jobModal) ? { clearTargetSecret: true } : {}),
         schedule: jobModal.schedule,
         excludes: splitList(jobModal.excludesText),
         ...(jobModal.kind === 'restic' && jobModal.resticPassword
@@ -1607,7 +1467,7 @@ export function DataBackupPanel({
                                   clearTargetSecret: false,
                                   ...(val === 'rclone' &&
                                   prev.kind === 'rclone' &&
-                                  prev.rcloneBackend === 's3'
+                                  (prev.rcloneBackend === 's3' || prev.rcloneBackend === 'sftp')
                                     ? { rcloneBackend: 'webdav' }
                                     : {}),
                                 }
@@ -1902,10 +1762,30 @@ export function DataBackupPanel({
                         />
                       </label>
                       <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-[var(--fg-2)]">认证密码（可选，通过环境变量传递）</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[var(--fg-2)]">认证密码（可选，通过环境变量传递）</span>
+                          {jobModal.hasRestPassword && (
+                            <label className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-3)] cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={jobModal.clearTargetSecret}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setJobModal((prev) =>
+                                    prev
+                                      ? { ...prev, clearTargetSecret: checked, restPassword: checked ? '' : prev.restPassword }
+                                      : prev,
+                                  );
+                                }}
+                              />
+                              清除已保存密码
+                            </label>
+                          )}
+                        </div>
                         <input
                           type="password"
                           autoComplete="new-password"
+                          disabled={jobModal.clearTargetSecret}
                           value={jobModal.restPassword}
                           onChange={(e) => {
                             const restPassword = e.target.value;
@@ -1913,8 +1793,14 @@ export function DataBackupPanel({
                               prev ? { ...prev, restPassword, clearTargetSecret: false } : prev,
                             );
                           }}
-                          placeholder={jobModal.hasRestPassword ? '已加密保存（留空保持不变）' : '输入认证密码'}
-                          className={`${fieldClass} h-9 font-mono-num`}
+                          placeholder={
+                            jobModal.clearTargetSecret
+                              ? '保存后将清除已保存密码'
+                              : jobModal.hasRestPassword
+                                ? '已加密保存（留空保持不变）'
+                                : '输入认证密码'
+                          }
+                          className={`${fieldClass} h-9 font-mono-num disabled:opacity-55`}
                         />
                       </label>
                     </div>
@@ -2074,7 +1960,7 @@ export function DataBackupPanel({
               <span className="font-medium text-[var(--fg-2)]">定时计划</span>
               <ScheduleField
                 value={jobModal.schedule}
-                onChange={(schedule) => setJobModal({ ...jobModal, schedule })}
+                onChange={(schedule) => setJobModal((prev) => (prev ? { ...prev, schedule } : prev))}
               />
             </div>
 
@@ -2104,9 +1990,10 @@ export function DataBackupPanel({
                       min={0}
                       max={365}
                       value={jobModal.resticKeepDaily}
-                      onChange={(e) =>
-                        setJobModal({ ...jobModal, resticKeepDaily: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        const resticKeepDaily = Number(e.target.value);
+                        setJobModal((prev) => (prev ? { ...prev, resticKeepDaily } : prev));
+                      }}
                       className={`${fieldClass} h-9 font-mono-num`}
                     />
                   </label>
@@ -2117,9 +2004,10 @@ export function DataBackupPanel({
                       min={0}
                       max={104}
                       value={jobModal.resticKeepWeekly}
-                      onChange={(e) =>
-                        setJobModal({ ...jobModal, resticKeepWeekly: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        const resticKeepWeekly = Number(e.target.value);
+                        setJobModal((prev) => (prev ? { ...prev, resticKeepWeekly } : prev));
+                      }}
                       className={`${fieldClass} h-9 font-mono-num`}
                     />
                   </label>
@@ -2130,9 +2018,10 @@ export function DataBackupPanel({
                       min={0}
                       max={120}
                       value={jobModal.resticKeepMonthly}
-                      onChange={(e) =>
-                        setJobModal({ ...jobModal, resticKeepMonthly: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        const resticKeepMonthly = Number(e.target.value);
+                        setJobModal((prev) => (prev ? { ...prev, resticKeepMonthly } : prev));
+                      }}
                       className={`${fieldClass} h-9 font-mono-num`}
                     />
                   </label>
@@ -2143,9 +2032,10 @@ export function DataBackupPanel({
                 <span className="font-medium text-[var(--fg-2)]">Rclone 同步模式</span>
                 <select
                   value={jobModal.rcloneMode}
-                  onChange={(e) =>
-                    setJobModal({ ...jobModal, rcloneMode: e.target.value as 'copy' | 'sync' })
-                  }
+                  onChange={(e) => {
+                    const rcloneMode = e.target.value as 'copy' | 'sync';
+                    setJobModal((prev) => (prev ? { ...prev, rcloneMode } : prev));
+                  }}
                   className={`${fieldClass} h-9`}
                 >
                   <option value="copy">copy（推荐：只增不删，避免误删同步到云端）</option>
@@ -2161,7 +2051,10 @@ export function DataBackupPanel({
               <textarea
                 rows={2}
                 value={jobModal.excludesText}
-                onChange={(e) => setJobModal({ ...jobModal, excludesText: e.target.value })}
+                onChange={(e) => {
+                  const excludesText = e.target.value;
+                  setJobModal((prev) => (prev ? { ...prev, excludesText } : prev));
+                }}
                 className={`${fieldClass} font-mono-num py-2`}
               />
             </label>
@@ -2171,21 +2064,34 @@ export function DataBackupPanel({
                 <input
                   type="checkbox"
                   checked={jobModal.enabled}
-                  onChange={(e) => setJobModal({ ...jobModal, enabled: e.target.checked })}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setJobModal((prev) => (prev ? { ...prev, enabled } : prev));
+                  }}
                 />
                 启用定时调度
               </label>
-              {jobModal.kind === 'restic' && <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={jobModal.weeklyVerify} onChange={e=>setJobModal({...jobModal,weeklyVerify:e.target.checked})}/>
-                每周抽检 5% 并验证恢复
-              </label>}
+              {jobModal.kind === 'restic' && (
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={jobModal.weeklyVerify}
+                    onChange={(e) => {
+                      const weeklyVerify = e.target.checked;
+                      setJobModal((prev) => (prev ? { ...prev, weeklyVerify } : prev));
+                    }}
+                  />
+                  每周抽检 5% 并验证恢复
+                </label>
+              )}
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={jobModal.notifyOnFailure}
-                  onChange={(e) =>
-                    setJobModal({ ...jobModal, notifyOnFailure: e.target.checked })
-                  }
+                  onChange={(e) => {
+                    const notifyOnFailure = e.target.checked;
+                    setJobModal((prev) => (prev ? { ...prev, notifyOnFailure } : prev));
+                  }}
                 />
                 失败时发送告警
               </label>
@@ -2193,9 +2099,10 @@ export function DataBackupPanel({
                 <input
                   type="checkbox"
                   checked={jobModal.notifyOnSuccess}
-                  onChange={(e) =>
-                    setJobModal({ ...jobModal, notifyOnSuccess: e.target.checked })
-                  }
+                  onChange={(e) => {
+                    const notifyOnSuccess = e.target.checked;
+                    setJobModal((prev) => (prev ? { ...prev, notifyOnSuccess } : prev));
+                  }}
                 />
                 成功时也发送通知
               </label>
