@@ -1808,7 +1808,7 @@ export function FilesView({
         const canExtract =
           live &&
           canWrite &&
-          /\.(zip|tar\.gz|tgz)$/i.test(item.name) &&
+          /\.(zip|tar\.gz|tgz|rar)$/i.test(item.name) &&
           itemMount?.type !== 'pan115';
         const isLocal = !itemMount || itemMount.type === 'local';
         const menuBtn =

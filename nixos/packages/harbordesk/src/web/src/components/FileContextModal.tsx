@@ -77,7 +77,7 @@ export function FileContextModal({
               下载
             </a>
           )}
-          {/\.(zip|tar\.gz|tgz)$/i.test(item.name) && (
+          {/\.(zip|tar\.gz|tgz|rar)$/i.test(item.name) && (
             <button
               disabled={item.perm !== 'RW'}
               className={buttonClass}

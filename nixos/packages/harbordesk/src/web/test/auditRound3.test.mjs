@@ -436,3 +436,44 @@ test('QuickLookModal previews .rar archives via /api/files/archive/list and disp
     root.unmount();
   });
 }));
+
+test('FileContextModal offers online extraction for .rar archives', withDom(async () => {
+  const React = require('react');
+  const { act } = React;
+  const { createRoot } = require('react-dom/client');
+  const { FileContextModal } = await loadModule('../src/components/FileContextModal.tsx');
+
+  const actions = [];
+  const root = createRoot(document.getElementById('root'));
+  await act(async () => {
+    root.render(
+      React.createElement(FileContextModal, {
+        item: {
+          id: '1::data/03.笔记.rar',
+          mount: '1',
+          relPath: 'data/03.笔记.rar',
+          name: '03.笔记.rar',
+          kind: 'archive',
+          cat: 'archive',
+          size: '105.4 KB',
+          mtime: '2026-10-14 15:00:16',
+          perm: 'RW',
+          folder: 'data',
+        },
+        onAction: async (actName, payload) => actions.push({ actName, payload }),
+        onClose: () => {},
+      }),
+    );
+    await flush();
+  });
+
+  const extractBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    b.textContent.includes('解压到同级新文件夹'),
+  );
+  assert.ok(extractBtn, 'expected online extract button for .rar');
+  assert.equal(extractBtn.disabled, false);
+
+  await act(async () => {
+    root.unmount();
+  });
+}));

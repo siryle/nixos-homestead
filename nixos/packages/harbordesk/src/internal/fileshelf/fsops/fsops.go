@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwaples/rardecode/v2"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -735,12 +736,12 @@ func isPrecompressedExt(name string) bool {
 	}
 }
 
-// ExtractArchive extracts .zip or .tar.gz/.tgz safely into destDir (preventing Zip Slip).
+// ExtractArchive extracts .zip, .tar.gz/.tgz, or .rar safely into destDir (preventing Zip Slip).
 func ExtractArchive(ctx context.Context, archivePath, destDir string, progress ProgressFn) error {
 	return ExtractArchiveWithLimit(ctx, archivePath, destDir, maxArchiveBytes, progress)
 }
 
-// ExtractArchiveWithLimit extracts .zip or .tar.gz/.tgz enforcing a byte limit and free-space reserve.
+// ExtractArchiveWithLimit extracts .zip, .tar.gz/.tgz, or .rar enforcing a byte limit and free-space reserve.
 func ExtractArchiveWithLimit(ctx context.Context, archivePath, destDir string, maxBytes int64, progress ProgressFn) error {
 	if maxBytes <= 0 || maxBytes > maxArchiveBytes {
 		maxBytes = maxArchiveBytes
@@ -757,6 +758,8 @@ func ExtractArchiveWithLimit(ctx context.Context, archivePath, destDir string, m
 		return extractZipLimit(ctx, archivePath, destDir, maxBytes, progress)
 	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
 		return extractTarGzLimit(ctx, archivePath, destDir, maxBytes, progress)
+	case strings.HasSuffix(lower, ".rar"):
+		return extractRarLimit(ctx, archivePath, destDir, maxBytes, progress)
 	default:
 		return fmt.Errorf("unsupported archive format: %s", filepath.Ext(archivePath))
 	}
@@ -997,6 +1000,9 @@ func extractTarGzLimit(ctx context.Context, archivePath, destDir string, maxByte
 			return fmt.Errorf("archive expands beyond the allowed limit")
 		}
 		entryName := decodeArchiveName(hdr.Name, true)
+		if isUnsafeArchivePath(entryName) {
+			return fmt.Errorf("unsafe tar entry %q: %w", entryName, ErrPathEscape)
+		}
 		target, cleanRel, rerr := SafeJoin(absDest, entryName)
 		if rerr != nil {
 			return fmt.Errorf("unsafe tar entry %q: %w", entryName, rerr)
@@ -1044,6 +1050,135 @@ func extractTarGzLimit(ctx context.Context, archivePath, destDir string, maxByte
 			done += hdr.Size
 		default:
 			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
+		}
+	}
+	if progress != nil {
+		progress(fi.Size(), fi.Size())
+	}
+	return nil
+}
+
+const maxRarExtractDictBytes = 256 << 20 // cap decoder dictionary memory on 16 GiB NAS hosts
+
+func isRarEncryptedErr(err error) bool {
+	return errors.Is(err, rardecode.ErrArchiveEncrypted) ||
+		errors.Is(err, rardecode.ErrArchivedFileEncrypted) ||
+		errors.Is(err, rardecode.ErrBadPassword)
+}
+
+func isUnsafeArchivePath(raw string) bool {
+	norm := strings.ReplaceAll(raw, "\\", "/")
+	if strings.HasPrefix(norm, "/") {
+		return true
+	}
+	for i, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return true
+		}
+		if i == 0 && len(seg) >= 2 && seg[1] == ':' && ((seg[0] >= 'a' && seg[0] <= 'z') || (seg[0] >= 'A' && seg[0] <= 'Z')) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractRarLimit(ctx context.Context, archivePath, destDir string, maxBytes int64, progress ProgressFn) error {
+	fi, err := os.Stat(archivePath)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	cr := &countingReader{r: in}
+	rr, err := rardecode.NewReader(cr, rardecode.MaxDictionarySize(maxRarExtractDictBytes))
+	if err != nil {
+		if isRarEncryptedErr(err) {
+			return errors.New("此 RAR 压缩包已加密，暂不支持在线解压")
+		}
+		return err
+	}
+
+	absDest, _ := filepath.Abs(destDir)
+	var done int64
+	var entries int
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hdr, err := rr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if isRarEncryptedErr(err) {
+				return errors.New("此 RAR 压缩包已加密，暂不支持在线解压")
+			}
+			return err
+		}
+		entries++
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("archive has too many entries")
+		}
+		if hdr.HeaderEncrypted || hdr.Encrypted {
+			return errors.New("此 RAR 压缩包已加密，暂不支持在线解压")
+		}
+		if hdr.LinkType != rardecode.LinkTypeNone || hdr.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing link rar entry %q", hdr.Name)
+		}
+		if !hdr.UnKnownSize && (hdr.UnPackedSize < 0 || hdr.UnPackedSize > maxBytes || done > maxBytes-hdr.UnPackedSize) {
+			return fmt.Errorf("archive expands beyond the allowed limit")
+		}
+		entryName := decodeArchiveName(hdr.Name, true)
+		if isUnsafeArchivePath(entryName) {
+			return fmt.Errorf("unsafe rar entry %q: %w", entryName, ErrPathEscape)
+		}
+		target, cleanRel, rerr := SafeJoin(absDest, entryName)
+		if rerr != nil {
+			return fmt.Errorf("unsafe rar entry %q: %w", entryName, rerr)
+		}
+		if hdr.IsDir || strings.HasSuffix(entryName, "/") {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if cleanRel == "" {
+			return fmt.Errorf("unsafe rar entry %q", entryName)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, err := os.CreateTemp(filepath.Dir(target), ".fileshelf-rar-*")
+		if err != nil {
+			return err
+		}
+		remaining := maxBytes - done
+		var rarProg ProgressFn
+		if progress != nil {
+			rarProg = func(_, _ int64) { progress(cr.read, fi.Size()) }
+		}
+		n, err := copyWithProgress(ctx, out, rr, remaining, done, fi.Size(), rarProg)
+		if err == nil {
+			err = out.Chmod(0o644)
+		}
+		err = errors.Join(err, out.Close(), ctx.Err())
+		if err == nil {
+			err = RenameExclusive(out.Name(), target)
+		}
+		if err != nil {
+			_ = os.Remove(out.Name())
+			if isRarEncryptedErr(err) {
+				return errors.New("此 RAR 压缩包已加密，暂不支持在线解压")
+			}
+			return err
+		}
+		done += n
+		if progress != nil {
+			progress(cr.read, fi.Size())
 		}
 	}
 	if progress != nil {
