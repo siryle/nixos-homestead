@@ -74,6 +74,41 @@ func volumePath(id string, external bool) string {
 	return "/srv/pools/hd-" + id
 }
 
+func defaultMediaName(v MediaVolume) string {
+	for _, raw := range []string{v.Label, v.Model} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		var b strings.Builder
+		for _, r := range s {
+			if unicode.IsControl(r) {
+				continue
+			}
+			if r == '/' || r == '\\' {
+				b.WriteRune('-')
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		clean := strings.TrimSpace(b.String())
+		if clean == "" {
+			continue
+		}
+		runes := []rune(clean)
+		if len(runes) > 48 {
+			clean = strings.TrimSpace(string(runes[:48]))
+		}
+		if clean != "" {
+			return clean
+		}
+	}
+	if v.External {
+		return "usb-" + v.ID[:8]
+	}
+	return "volume-" + v.ID[:8]
+}
+
 func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy) ([]MediaVolume, error) {
 	nodes, err := s.listBlockDevices(ctx)
 	if err != nil {
@@ -127,13 +162,17 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 			v.CanTrust = d.Serial != "" || d.WWN != "" || (!ext && p.PartUUID != "")
 			driver, rw := mediaDriver(p.FSType)
 			v.ReadOnly = !rw || p.ReadOnly || d.ReadOnly
-			if pref, ok := policies[id]; ok {
+			pref, hasPolicy := policies[id]
+			if hasPolicy {
 				v.Name = pref.Name
-				v.Auto = pref.Auto
-				v.Writable = pref.Writable
+				v.Auto = pref.Auto || ext
+				v.Writable = pref.Writable && !v.ReadOnly
+			} else if ext {
+				v.Auto = true
+				v.Writable = !v.ReadOnly
 			}
 			if v.Name == "" {
-				v.Name = "volume-" + id[:8]
+				v.Name = defaultMediaName(v)
 			}
 			switch {
 			case p.Type == "disk" && p.PTType != "":
@@ -154,6 +193,9 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 				if m.Target == v.MountPoint {
 					if src == p.Path {
 						v.Mounted = true
+						if m.Options != "" {
+							v.Writable = slices.Contains(strings.Split(m.Options, ","), "rw")
+						}
 					} else {
 						v.Reason = "挂载目录已被占用"
 					}
@@ -168,7 +210,7 @@ func (s *Service) scanMedia(ctx context.Context, policies map[string]mediaPolicy
 					v.Reason = "检测到重复 UUID，拒绝挂载"
 				}
 			}
-			if v.Mounted && policies[id].Name == "" {
+			if v.Mounted && !ext && !hasPolicy {
 				v.Reason = "非工作台管理的挂载"
 			}
 			present[id] = true
@@ -489,21 +531,36 @@ func (s *Service) detachVolumes(ctx context.Context, all []MediaVolume, v MediaV
 
 const maxMediaAttempts = 3
 
-// Scans run on hotplug and once a minute. Only readiness and timeout errors
-// can be retried. Keep manual unmounts suppressed until the disk reconnects.
+// Scans run on hotplug, boot, and once a minute. External USB volumes mount
+// automatically without manual trust; manual unmount/eject stays suppressed
+// until the disk reconnects with a new instance ID.
 func (s *Service) autoMount(ctx context.Context, volumes []MediaVolume, boot bool, attach func(context.Context, MediaVolume) error) {
+	_ = boot
 	next := map[string]int{}
 	for i := range volumes {
 		v := &volumes[i]
-		if v.Offline || v.Instance == "" || boot && v.External {
+		if v.Offline || v.Instance == "" {
 			continue
 		}
 		attempts := s.mediaAttempts[v.Instance]
 		next[v.Instance] = attempts
-		if !v.Auto || !v.CanTrust || v.Mounted || attempts >= maxMediaAttempts || v.Reason != "" {
+		eligible := v.External || (v.Auto && v.CanTrust)
+		if !eligible || v.Mounted || attempts >= maxMediaAttempts || v.Reason != "" {
 			continue
 		}
-		if err := attach(ctx, *v); err != nil {
+		err := attach(ctx, *v)
+		if err != nil && v.External && v.FS == "ntfs" && v.Writable && !errors.Is(err, errMediaPending) && !errors.Is(err, context.DeadlineExceeded) {
+			roVol := *v
+			roVol.Writable = false
+			if roErr := attach(ctx, roVol); roErr == nil {
+				v.Writable = false
+				v.Mounted = true
+				v.Warning = "NTFS 检测到未安全关闭，已自动以只读方式挂载"
+				next[v.Instance] = maxMediaAttempts
+				continue
+			}
+		}
+		if err != nil {
 			v.Warning = err.Error()
 			if errors.Is(err, errMediaPending) || errors.Is(err, context.DeadlineExceeded) {
 				next[v.Instance] = attempts + 1

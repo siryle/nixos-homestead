@@ -486,9 +486,10 @@ type DiskSelfTestRequest struct {
 }
 
 type MountEntry struct {
-	Source string
-	Target string
-	FSType string
+	Source  string
+	Target  string
+	FSType  string
+	Options string
 }
 
 // ---- NixOS System / Generations / Power ----

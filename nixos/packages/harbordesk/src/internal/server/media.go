@@ -125,7 +125,7 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 		}
 		selected := s.mediaLast[req.ID]
 		for _, v := range s.mediaLast {
-			if (v.ID == req.ID || (req.Action == "eject" && selected.Disk != "" && v.Disk == selected.Disk)) && (s.fsServer.Tasks.UsesMount(v.MountPoint) || s.dataBackups != nil && s.dataBackups.usesMount(v.MountPoint)) {
+			if (v.ID == req.ID || (req.Action == "eject" && selected.Disk != "" && v.Disk == selected.Disk)) && (s.fsServer.Tasks.UsesMount(v.MountPoint) || (s.dataBackups != nil && s.dataBackups.usesMount(v.MountPoint)) || (s.usbCopy != nil && s.usbCopy.usesMount(v.MountPoint))) {
 				return nil, fmt.Errorf("%s 仍有文件操作，请等待任务完成或取消后重试", v.Name)
 			}
 		}
@@ -181,8 +181,8 @@ func (s *Server) refreshMedia(ctx context.Context, actor string, req syshelper.M
 				linkErr = fmt.Errorf("卷已挂载，加入文件管理失败: %w", err)
 				continue
 			}
-			if !old.Mounted && req.Action == "mount" {
-				s.mediaNotice(v, "分区已挂载", v.Name+" · "+v.MountPoint, false)
+			if !old.Mounted && (req.Action == "mount" || (req.Action == "scan" && v.External)) {
+				s.mediaNotice(v, "分区已自动挂载", v.Name+" · "+v.MountPoint, false)
 			}
 		}
 	}

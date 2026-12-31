@@ -914,6 +914,18 @@ func classifyWorkspaceRequest(method, cleanPath string) (component, resource, re
 		case strings.HasSuffix(cleanPath, "/unlock"):
 			action, actionLabel = "unlock", "解除仓库锁"
 		}
+	case strings.HasPrefix(cleanPath, "/api/harbordesk/usb-copy"):
+		component, resource, resLabel = "system", "usb_copy", "USB 拷贝"
+		if len(parts) >= 5 {
+			target = sanitizeAuditTarget(parts[4])
+		} else if len(parts) >= 4 {
+			target = sanitizeAuditTarget(parts[3])
+		}
+		if strings.HasSuffix(cleanPath, "/run") {
+			action, actionLabel = "run", "执行 USB 拷贝"
+		} else if strings.HasSuffix(cleanPath, "/mkdir") {
+			action, actionLabel = "mkdir", "创建拷贝目录"
+		}
 	case strings.HasPrefix(cleanPath, "/api/harbordesk/ups"):
 		component, resource, resLabel = "system", "ups", "UPS 电源"
 		if len(parts) >= 4 {

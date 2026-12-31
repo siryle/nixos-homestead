@@ -7,6 +7,7 @@ import {
   FolderInput,
   FolderOpen,
   HardDrive,
+  Usb,
   ListChecks,
   LogOut,
   Menu,
@@ -80,6 +81,7 @@ const CORE_NAV_ITEMS: readonly SidebarNavItem[] = [
 const SYSTEM_NAV_ITEMS: readonly SidebarNavItem[] = [
   {id:'resources',label:'资源监控',icon:Activity,adminOnly:true},
   { id: 'disks', label: '磁盘管理', icon: HardDrive, adminOnly: true },
+  { id: 'usbcopy', label: 'USB 拷贝', icon: Usb, adminOnly: true, hideInDemo: true },
   { id: 'backup', label: '数据备份', icon: Archive, adminOnly: true, hideInDemo: true },
   { id: 'ups', label: 'UPS 保护', icon: Zap, adminOnly: true },
   { id: 'network', label: '网络管理', icon: Network, adminOnly: true },
@@ -100,6 +102,7 @@ const PAGE_LABELS: Record<PageId, string> = {
   scripts: '用户脚本',
   resources:'资源监控',
   disks: '磁盘管理',
+  usbcopy: 'USB 拷贝',
   backup: '数据备份',
   ups: 'UPS 保护',
   network: '网络管理',

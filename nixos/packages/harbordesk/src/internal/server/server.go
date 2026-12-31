@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.5.7"
+const Version = "1.5.8"
 
 type Config struct {
 	Host             string
@@ -145,6 +145,7 @@ type Server struct {
 	sharingDoc             *workspace.Document
 	notifications          *notificationManager
 	dataBackups            *dataBackupManager
+	usbCopy                *usbCopyManager
 	ups                    *upsManager
 	managementMu           sync.Mutex
 	terminalsMu            sync.Mutex
@@ -231,6 +232,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initDataBackups(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化用户数据备份：%w", err)
+	}
+	if err := s.initUSBCopy(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("初始化 USB 拷贝：%w", err)
 	}
 	if err := s.initUPS(); err != nil {
 		s.Close()
@@ -499,6 +504,9 @@ func (s *Server) close() {
 	if s.dataBackups != nil {
 		s.dataBackups.Close()
 	}
+	if s.usbCopy != nil {
+		s.usbCopy.Close()
+	}
 	if s.ups != nil {
 		s.ups.Close()
 	}
@@ -550,6 +558,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/harbordesk/backups/{id}", s.requireUnifiedAdmin(http.HandlerFunc(s.workspaceBackups)))
 	mux.Handle("/api/harbordesk/data-backups", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDataBackups)))
 	mux.Handle("/api/harbordesk/data-backups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleDataBackups)))
+	mux.Handle("/api/harbordesk/usb-copy", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUSBCopy)))
+	mux.Handle("/api/harbordesk/usb-copy/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUSBCopy)))
 	mux.Handle("/api/harbordesk/ups", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
 	mux.Handle("/api/harbordesk/ups/", s.requireUnifiedAdmin(http.HandlerFunc(s.handleUPS)))
 	mux.Handle("/api/harbordesk/infra/status", s.requireUnifiedAdmin(http.HandlerFunc(s.handleInfraStatus)))

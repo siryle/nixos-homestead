@@ -94,3 +94,45 @@ func TestMediaRetries(t *testing.T) {
 		t.Fatal("retried permanent error")
 	}
 }
+
+func TestExternalUSBAutoMountAndNTFSFallback(t *testing.T) {
+	s := Service{}
+	// External USB volume without CanTrust or explicit Auto still auto-mounts on boot and hotplug.
+	v := []MediaVolume{{ID: "abcdef012345", Instance: "usb-1", External: true, FS: "exfat", Writable: true}}
+	calls := 0
+	s.autoMount(t.Context(), v, true, func(_ context.Context, vol MediaVolume) error {
+		calls++
+		if !vol.Writable {
+			t.Fatal("expected rw mount for exfat")
+		}
+		return nil
+	})
+	if !v[0].Mounted || calls != 1 {
+		t.Fatalf("expected external USB auto-mount on boot, mounted=%v calls=%d", v[0].Mounted, calls)
+	}
+	// After manual eject/unmount (Mounted=false with same Instance), stay suppressed until replug.
+	v[0].Mounted = false
+	s.autoMount(t.Context(), v, false, func(context.Context, MediaVolume) error {
+		calls++
+		return nil
+	})
+	if v[0].Mounted || calls != 1 {
+		t.Fatalf("expected manual eject suppression to hold, mounted=%v calls=%d", v[0].Mounted, calls)
+	}
+	// Replug changes Instance -> auto-mounts again; dirty NTFS falls back to read-only.
+	ntfsVol := []MediaVolume{{ID: "ntfs00001111", Instance: "usb-2", External: true, FS: "ntfs", Writable: true}}
+	ntfsCalls := 0
+	s.autoMount(t.Context(), ntfsVol, false, func(_ context.Context, vol MediaVolume) error {
+		ntfsCalls++
+		if vol.Writable {
+			return errors.New("ntfs dirty")
+		}
+		return nil
+	})
+	if !ntfsVol[0].Mounted || ntfsVol[0].Writable || ntfsCalls != 2 || ntfsVol[0].Warning == "" {
+		t.Fatalf("expected NTFS RO fallback, got %+v calls=%d", ntfsVol[0], ntfsCalls)
+	}
+	if name := defaultMediaName(MediaVolume{ID: "abcdef012345", Label: " My/USB ", External: true}); name != "My-USB" {
+		t.Fatalf("unexpected defaultMediaName: %q", name)
+	}
+}

@@ -88,7 +88,7 @@ func (s *Server) taskSnapshots(user *fsstore.User, detail bool) []workspaceTask 
 		if task.Type == "script" {
 			source = "scripts"
 		}
-		if task.Type == "data-backup" {
+		if task.Type == "data-backup" || task.Type == "usb-copy" {
 			source = "backup"
 		}
 		status := taskStatus(string(task.Status))

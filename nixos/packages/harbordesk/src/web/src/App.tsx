@@ -112,6 +112,9 @@ const ResourceView=lazy(()=>import('./components/NasPanels').then(m=>({default:m
 const DisksView = lazy(() =>
   import('./components/DisksView').then((m) => ({ default: m.DisksView })),
 );
+const UsbCopyView = lazy(() =>
+  import('./components/UsbCopyView').then((m) => ({ default: m.UsbCopyView })),
+);
 const BackupView = lazy(() =>
   import('./components/BackupView').then((m) => ({ default: m.BackupView })),
 );
@@ -389,9 +392,23 @@ export default function App() {
   const focusedWinId = winState.focusedId;
 
   const [snapPreview, setSnapPreview] = useState<SnapZone>(null);
-  const [desktopPins, setDesktopPins] = useState<PageId[]>(() =>
-    loadDesktopPins(defaultDesktopPins()),
-  );
+  const [desktopPins, setDesktopPins] = useState<PageId[]>(() => {
+    const pins = loadDesktopPins(defaultDesktopPins());
+    try {
+      const migratedKey = 'harbordesk-desktop-pin-usbcopy-v1';
+      if (!window.localStorage.getItem(migratedKey) && !pins.includes('usbcopy')) {
+        window.localStorage.setItem(migratedKey, '1');
+        const next = pins.slice();
+        const diskIdx = next.indexOf('disks');
+        if (diskIdx >= 0) next.splice(diskIdx + 1, 0, 'usbcopy');
+        else next.push('usbcopy');
+        return next;
+      }
+    } catch {
+      // Ignore storage failures.
+    }
+    return pins;
+  });
   const [dragPinId, setDragPinId] = useState<PageId | null>(null);
   const dirtyPagesRef = useRef<Set<PageId>>(new Set());
   const setPageDirty = useCallback((page: PageId, dirty: boolean) => {
@@ -1240,6 +1257,7 @@ export default function App() {
     if (page === 'network' && isAdmin) return <NetworkView onToast={showToast} />;
     if(page==='resources'&&isAdmin)return <ResourceView/>;
     if (page === 'disks' && isAdmin) return <DisksView onToast={showToast} />;
+    if (page === 'usbcopy' && isAdmin && !isDemo) return <UsbCopyView onToast={showToast} />;
     if (page === 'backup' && isAdmin && !isDemo) return <BackupView onToast={showToast} />;
     if (page === 'ups' && isAdmin) return <UpsView onToast={showToast} onDirtyChange={(d) => setPageDirty('ups', d)} />;
     if (page === 'tasks' && !isDemo) {

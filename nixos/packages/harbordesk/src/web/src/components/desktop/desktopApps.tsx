@@ -54,6 +54,15 @@ export const DESKTOP_APPS: DesktopAppDef[] = [
     adminOnly: true,
   },
   {
+    id: 'usbcopy',
+    name: 'USB 拷贝',
+    keywords: 'usb copy sync mirror 拷贝 同步 移动硬盘 u盘 外接 弹出',
+    group: 'sys',
+    desktop: true,
+    adminOnly: true,
+    hideInDemo: true,
+  },
+  {
     id: 'backup',
     name: '数据备份',
     keywords: 'backup restic rclone usb snapshot restore 备份 快照 恢复 云端',
@@ -278,6 +287,22 @@ export function DesktopAppIcon({
           <circle cx="22" cy="19.5" r="2.7" fill="#E2E8F0" />
           <rect x="14.5" y="29.5" width="15" height="2.4" rx="1.2" fill="#334155" fillOpacity="0.45" />
           <circle cx="16.5" cy="30.7" r="1.1" fill="#10B981" />
+        </Squircle>
+      );
+    case 'usbcopy':
+      return (
+        <Squircle top="#22D3EE" bot="#0369A1" rim="rgba(255,255,255,0.44)" className={className}>
+          <rect x="16" y="8.8" width="12" height="7" rx="1.8" fill="#E0F2FE" fillOpacity="0.92" />
+          <rect x="18.6" y="10.8" width="2.2" height="2.6" rx="0.6" fill="#0369A1" />
+          <rect x="23.2" y="10.8" width="2.2" height="2.6" rx="0.6" fill="#0369A1" />
+          <rect x="13" y="15.2" width="18" height="19.5" rx="4.2" fill="#FFFFFF" fillOpacity="0.96" />
+          <path
+            d="M17.2 22.8h9.2l-2.3-2.3M26.8 27.4h-9.2l2.3 2.3"
+            stroke="#0284C7"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </Squircle>
       );
     case 'backup':

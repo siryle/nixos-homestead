@@ -13,6 +13,7 @@ interface WindowSidebarLayoutProps<T extends string> {
   activeId: T;
   onSelect: (id: T) => void;
   ariaLabel?: string;
+  footer?: ReactNode;
   children: ReactNode;
 }
 
@@ -21,6 +22,7 @@ export function WindowSidebarLayout<T extends string>({
   activeId,
   onSelect,
   ariaLabel = '功能导航',
+  footer,
   children,
 }: WindowSidebarLayoutProps<T>) {
   return (
@@ -56,6 +58,7 @@ export function WindowSidebarLayout<T extends string>({
             </button>
           );
         })}
+        {footer && <div className="mt-auto pt-3">{footer}</div>}
       </nav>
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {children}

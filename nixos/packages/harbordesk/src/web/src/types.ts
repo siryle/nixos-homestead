@@ -13,6 +13,7 @@ export type PageId =
   | 'network'
   | 'resources'
   | 'disks'
+  | 'usbcopy'
   | 'backup'
   | 'ups'
   | 'settings';

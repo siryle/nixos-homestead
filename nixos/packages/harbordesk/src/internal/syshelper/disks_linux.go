@@ -54,7 +54,7 @@ func (s *Service) saveStorageState(st StorageState) error {
 }
 
 func (s *Service) activeMounts() ([]MountEntry, error) {
-	out, err := runTool(context.Background(), 5*time.Second, "findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE")
+	out, err := runTool(context.Background(), 5*time.Second, "findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE,OPTIONS")
 	if err != nil {
 		return nil, fmt.Errorf("findmnt 执行失败: %w", err)
 	}
@@ -62,10 +62,15 @@ func (s *Service) activeMounts() ([]MountEntry, error) {
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 3 {
+			opts := ""
+			if len(fields) >= 4 {
+				opts = fields[3]
+			}
 			entries = append(entries, MountEntry{
-				Source: fields[0],
-				Target: fields[1],
-				FSType: fields[2],
+				Source:  fields[0],
+				Target:  fields[1],
+				FSType:  fields[2],
+				Options: opts,
 			})
 		}
 	}
