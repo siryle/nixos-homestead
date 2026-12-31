@@ -187,6 +187,39 @@ func parseLines[T any](text string) ([]T, error) {
 }
 
 func (e *Engine) RefreshSamples() {
+	e.refreshSamples(false)
+}
+
+func (e *Engine) RefreshSamplesForce() {
+	e.refreshSamples(true)
+}
+
+func mergeContainerStats(prev, next []containerStat, activeIDs []string) []containerStat {
+	if len(activeIDs) == 0 {
+		return next
+	}
+	out := make([]containerStat, 0, max(len(next), len(activeIDs)))
+	out = append(out, next...)
+	matched := func(list []containerStat, fullID string) (containerStat, bool) {
+		for _, item := range list {
+			if item.ID != "" && (item.ID == fullID || strings.HasPrefix(fullID, item.ID)) {
+				return item, true
+			}
+		}
+		return containerStat{}, false
+	}
+	for _, id := range activeIDs {
+		if _, ok := matched(next, id); ok {
+			continue
+		}
+		if old, ok := matched(prev, id); ok {
+			out = append(out, old)
+		}
+	}
+	return out
+}
+
+func (e *Engine) refreshSamples(force bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.ctx.Err() != nil {
@@ -197,14 +230,14 @@ func (e *Engine) RefreshSamples() {
 		args         []string
 		ttl, timeout time.Duration
 	}{
-		{"stats", []string{"stats", "--no-stream", "--format", "{{json .}}"}, 15 * time.Second, 5 * time.Second},
+		{"stats", []string{"stats", "--no-stream", "--format", "{{json .}}"}, 5 * time.Second, 10 * time.Second},
 	} {
 		s := e.samples[def.key]
 		ttl := def.ttl
 		if s.err != "" {
-			ttl = 15 * time.Second
+			ttl = 5 * time.Second
 		}
-		if s.pending || (!s.attemptedAt.IsZero() && e.clock().Sub(s.attemptedAt) < ttl) {
+		if s.pending || (!force && !s.attemptedAt.IsZero() && e.clock().Sub(s.attemptedAt) < ttl) {
 			continue
 		}
 		s.pending = true
@@ -215,14 +248,14 @@ func (e *Engine) RefreshSamples() {
 		go func() {
 			defer e.wg.Done()
 			var values []containerStat
+			var activeIDs []string
 			var err error
 			if api != nil {
 				started := time.Now()
-				var ids []string
 				if cached != nil {
 					for _, c := range cached.Containers {
 						if c.State == "running" || c.State == "paused" {
-							ids = append(ids, c.ID)
+							activeIDs = append(activeIDs, c.ID)
 						}
 					}
 				} else {
@@ -231,13 +264,13 @@ func (e *Engine) RefreshSamples() {
 					if err == nil {
 						for _, c := range list {
 							if c.State == "running" || c.State == "paused" {
-								ids = append(ids, c.ID)
+								activeIDs = append(activeIDs, c.ID)
 							}
 						}
 					}
 				}
 				if err == nil {
-					values, err = api.containerStats(e.ctx, ids)
+					values, err = api.containerStats(e.ctx, activeIDs)
 				}
 				e.recordTiming("stats", started)
 			}
@@ -273,7 +306,7 @@ func (e *Engine) RefreshSamples() {
 			if err != nil {
 				s.err = err.Error()
 			} else {
-				s.value = values
+				s.value = mergeContainerStats(s.value, values, activeIDs)
 				s.at = e.clock()
 				s.err = ""
 			}
@@ -393,9 +426,9 @@ func (e *Engine) startLocked() *collection {
 
 func (e *Engine) stateTTL() time.Duration {
 	if e.eventsConnected {
-		return 60 * time.Second
+		return 15 * time.Second
 	}
-	return 15 * time.Second
+	return 10 * time.Second
 }
 
 func (e *Engine) Snapshot(ctx context.Context, force bool) (Snapshot, error) {

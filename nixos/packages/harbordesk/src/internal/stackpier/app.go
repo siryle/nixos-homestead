@@ -525,7 +525,7 @@ func (a *App) routes() {
 			s = cloneSnapshot(*a.db.Demo)
 			a.mu.Unlock()
 		} else if fresh {
-			a.engine.RefreshSamples()
+			a.engine.RefreshSamplesForce()
 			s, err = a.engine.Snapshot(r.Context(), true)
 			s.Freshness = &Freshness{UpdatedAt: now(), Error: optional(s.Info.Error)}
 		} else {
@@ -621,6 +621,7 @@ func (a *App) routes() {
 	})
 	a.handle("POST /api/scan", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		a.engine.Invalidate()
+		a.engine.RefreshSamplesForce()
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.eventLocked("已扫描应用栈目录", a.stacksDir, "info")

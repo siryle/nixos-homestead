@@ -165,6 +165,7 @@ export function StacksView({
     | 'converter'
   >(() => (initialTab && (initialTab !== 'cli' || live) ? initialTab : 'stacks'));
   const lastTabSeqRef = useRef(initialTabSeq);
+  const subMountedRef = useRef(false);
   useEffect(() => {
     if (!initialTabSeq || initialTabSeq === lastTabSeqRef.current) return;
     lastTabSeqRef.current = initialTabSeq;
@@ -173,6 +174,14 @@ export function StacksView({
       setShowVolCleanup(false);
     }
   }, [initialTab, initialTabSeq, live]);
+  useEffect(() => {
+    if (!subMountedRef.current) {
+      subMountedRef.current = true;
+      return;
+    }
+    if (!live || sub === 'converter' || sub === 'cli' || sub === 'maintenance') return;
+    window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
+  }, [sub, live]);
   const [autoDraft, setAutoDraft] = useState<DemoAutomation>(automation);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);

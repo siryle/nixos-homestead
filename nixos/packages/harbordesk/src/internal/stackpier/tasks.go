@@ -704,6 +704,7 @@ func (a *App) enqueueTaskDone(title string, work func(context.Context, func(stri
 		}
 		if lane.invalidate {
 			a.engine.Invalidate()
+			a.engine.RefreshSamplesForce()
 		}
 		a.mu.Lock()
 		t.Output = buf.String()

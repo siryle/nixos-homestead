@@ -408,7 +408,7 @@ func (c *dockerAPIClient) containerStats(ctx context.Context, ids []string) ([]c
 	}
 	results := make([]containerStat, len(ids))
 	present := make([]bool, len(ids))
-	workers := min(6, len(ids))
+	workers := min(12, len(ids))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	var firstErr error
@@ -441,7 +441,7 @@ func (c *dockerAPIClient) containerStats(ctx context.Context, ids []string) ([]c
 						Stats map[string]uint64 `json:"stats"`
 					} `json:"memory_stats"`
 				}
-				callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+				callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				err := c.getJSON(callCtx, "/containers/"+url.PathEscape(ids[idx])+"/stats?stream=false", &payload)
 				cancel()
 				if err != nil {
@@ -910,7 +910,7 @@ func (e *Engine) streamEventsOnce() error {
 		}
 		if err := json.Unmarshal([]byte(line), &ev); err == nil {
 			e.handleDockerEvent(ev.Type, ev.Action, ev.Actor.ID, ev.Actor.Attributes)
-			if strings.HasPrefix(ev.Action, "exec_") || strings.HasPrefix(ev.Action, "health_status") {
+			if strings.HasPrefix(ev.Action, "exec_") {
 				continue
 			}
 		}

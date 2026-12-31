@@ -175,6 +175,21 @@ test('snapshot loads real containers and registry.accounts', async () => {
   assert.equal(result.snapshot.containers[0].id, 'container1');
   assert.equal(result.snapshot.registries[0].server, 'ghcr.io');
 });
+
+test('loadLiveSnapshot fresh option requests /api/docker/state?fresh=1', async () => {
+  fixtures['/api/mounts'] = { mounts: [] };
+  fixtures['/api/admin/mounts'] = { mounts: [] };
+  fixtures['/api/docker/state?fresh=1'] = {
+    containers: [{ id: 'c2', name: 'fresh-name' }],
+  };
+  calls.length = 0;
+  const result = await loadLiveSnapshot(
+    { id: 1, role: 'admin', username: 'admin' },
+    { fresh: true },
+  );
+  assert.equal(result.snapshot.containers[0].id, 'c2');
+  assert.ok(calls.some((c) => c.url === '/api/docker/state?fresh=1'));
+});
 test('HTTP errors reject actions instead of reporting success', async () => {
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ error: 'Docker unavailable' }), {

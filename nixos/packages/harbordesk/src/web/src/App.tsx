@@ -677,10 +677,10 @@ export default function App() {
   }, []);
 
   const refreshLive = useCallback(
-    async (user: AuthUser) => {
+    async (user: AuthUser, options?: { fresh?: boolean }) => {
       if (currentUser.current !== user) return;
       const generation = ++refreshGeneration.current;
-      const { snapshot: snap, warnings } = await loadLiveSnapshot(user);
+      const { snapshot: snap, warnings } = await loadLiveSnapshot(user, options);
       if (currentUser.current !== user || generation !== refreshGeneration.current) return;
       setSnapshot(snap);
       setMount((cur) => {
@@ -780,6 +780,12 @@ export default function App() {
   const activeTaskCount = tasks.filter(
     (t) => t.status === 'queued' || t.status === 'running',
   ).length;
+  const hasActiveDockerTask = tasks.some(
+    (t) =>
+      (t.source === 'containers' || t.id.startsWith('container:')) &&
+      (t.status === 'queued' || t.status === 'running'),
+  );
+  const prevStacksOpenRef = useRef(false);
 
   const isDemo = Boolean(status?.demo);
   const isAdmin = isDemo || authUser?.role === 'admin';
@@ -823,17 +829,23 @@ export default function App() {
         return;
       }
       let finished = false;
+      let finishedDocker = false;
       for (const task of items) {
         const prev = prevTaskStates.current.get(task.id);
         const nowActive = task.status === 'queued' || task.status === 'running';
         const prevActive = prev === 'queued' || prev === 'running';
-        if (prev && prevActive && !nowActive) finished = true;
+        if (prev && prevActive && !nowActive) {
+          finished = true;
+          if (task.source === 'containers' || task.id.startsWith('container:')) {
+            finishedDocker = true;
+          }
+        }
         prevTaskStates.current.set(task.id, task.status);
       }
       setTasks(items);
       setTasksConnected(true);
       if (finished) {
-        void refreshLive(authUser).catch(() => {});
+        void refreshLive(authUser, finishedDocker ? { fresh: true } : undefined).catch(() => {});
         window.dispatchEvent(new Event('harbordesk:files-refresh'));
       }
     });
@@ -854,7 +866,10 @@ export default function App() {
 
   // Live snapshot & telemetry polling (desktop widget / stacks)
   useEffect(() => {
+    const wasStacksOpen = prevStacksOpenRef.current;
+    prevStacksOpenRef.current = stacksOpen;
     if (!authUser || isDemo) return;
+    const pollIntervalMs = stacksOpen ? (hasActiveDockerTask ? 2500 : 5000) : 15000;
     const refresh = () => {
       void refreshLive(authUser).catch((e) => showToast(e.message));
     };
@@ -871,17 +886,28 @@ export default function App() {
           /* next refresh retries */
         }
       }
-      if (!stopped) timer = window.setTimeout(poll, 15000);
+      if (!stopped) timer = window.setTimeout(poll, pollIntervalMs);
     }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || !stacksOpen) return;
+      window.clearTimeout(timer);
+      void poll();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     if (stacksOpen || (isAdmin && showDesktopWidget)) {
-      timer = window.setTimeout(poll, 15000);
+      if (stacksOpen && !wasStacksOpen && document.visibilityState === 'visible') {
+        void poll();
+      } else {
+        timer = window.setTimeout(poll, pollIntervalMs);
+      }
     }
     return () => {
       stopped = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('harbordesk:snapshot-refresh', refresh);
     };
-  }, [authUser, isAdmin, isDemo, stacksOpen, showDesktopWidget, refreshLive, refreshHardware, showToast]);
+  }, [authUser, isAdmin, isDemo, stacksOpen, hasActiveDockerTask, showDesktopWidget, refreshLive, refreshHardware, showToast]);
 
   // Global keyboard shortcuts (Escape works even in demo mode; Alt+Tab / Alt+W window control)
   useEffect(() => {
@@ -959,7 +985,19 @@ export default function App() {
         showToast(message);
         window.dispatchEvent(new Event('harbordesk:files-refresh'));
         if (authUser) {
-          await refreshLive(authUser);
+          const isDockerAction =
+            type.startsWith('stack.') ||
+            type.startsWith('container.') ||
+            type.startsWith('image.') ||
+            type.startsWith('volume') ||
+            type.startsWith('network.') ||
+            type.startsWith('registry.') ||
+            type.startsWith('updates.') ||
+            type === 'backup.create' ||
+            type === 'backup.restore' ||
+            type === 'backup.delete' ||
+            type === 'docker.cli';
+          await refreshLive(authUser, isDockerAction ? { fresh: true } : undefined);
         }
       } catch (e) {
         showToast(`操作失败：${e instanceof Error ? e.message : String(e)}`);

@@ -107,7 +107,10 @@ function emptyAutomation(): DemoAutomation {
   };
 }
 
-export async function loadLiveSnapshot(user: AuthUser): Promise<{
+export async function loadLiveSnapshot(
+  user: AuthUser,
+  options?: { fresh?: boolean },
+): Promise<{
   snapshot: DemoSnapshot;
   warnings: string[];
 }> {
@@ -129,7 +132,9 @@ export async function loadLiveSnapshot(user: AuthUser): Promise<{
       apiReq<{ shares: Array<Record<string, unknown>> }>('/api/shares'),
       apiReq<{ items: Array<Record<string, unknown>> }>('/api/trash'),
       isAdmin
-        ? apiReq<Record<string, unknown>>('/api/docker/state')
+        ? apiReq<Record<string, unknown>>(
+            options?.fresh ? '/api/docker/state?fresh=1' : '/api/docker/state',
+          )
         : Promise.resolve(null),
     ]);
 
