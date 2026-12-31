@@ -60,6 +60,9 @@ const PptxPreview = lazy(() =>
 const AudioPlayer = lazy(() =>
   import('./AudioPlayer').then((m) => ({ default: m.AudioPlayer })),
 );
+const VideoPlayer = lazy(() =>
+  import('./VideoPlayer').then((m) => ({ default: m.VideoPlayer })),
+);
 
 interface ArchiveEntry {
   name: string;
@@ -298,7 +301,8 @@ export function QuickLookModal({
       if (
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
         ((item.kind === 'pptx' && document.querySelector('[data-pptx-viewer]')) ||
-          (item.kind === 'audio' && document.querySelector('[data-audio-player]')))
+          (item.kind === 'audio' && document.querySelector('[data-audio-player]')) ||
+          (item.kind === 'vid' && document.querySelector('[data-video-player]')))
       ) {
         return;
       }
@@ -891,19 +895,25 @@ export function QuickLookModal({
                 </button>
               </div>
             </div>
+          ) : item.rawUrl && item.kind === 'vid' ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 grid place-items-center rounded-xl bg-[#07090e] text-xs text-slate-300">
+                  正在加载视频播放器…
+                </div>
+              }
+            >
+              <VideoPlayer
+                item={item}
+                srcUrl={item.rawUrl}
+                siblings={siblings}
+                onSelectSibling={onSelect}
+                onToast={onToast}
+              />
+            </Suspense>
           ) : (
             <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-              {item.rawUrl && item.kind === 'vid' ? (
-                <video
-                  controls
-                  autoPlay={false}
-                  src={item.rawUrl}
-                  onError={() =>
-                    setLoadError('浏览器无法播放此格式，请下载后播放')
-                  }
-                  className="w-full max-h-[70vh]"
-                />
-              ) : item.kind === 'vid' ? (
+              {item.kind === 'vid' ? (
                 <VideoThumb className="w-44 h-32" />
               ) : (
                 <div className="w-28 h-28 flex items-center justify-center">
@@ -913,9 +923,7 @@ export function QuickLookModal({
               <div className="text-sm font-medium">{item.name}</div>
               <div className="text-xs text-[var(--fg-2)]">
                 {item.rawUrl
-                  ? item.kind === 'vid'
-                    ? 'HTTP Range / 115 直链播放'
-                    : '此格式请下载后打开'
+                  ? '此格式请下载后打开'
                   : item.kind === 'vid'
                     ? '演示媒体预览'
                     : '暂不支持在线预览此格式'}

@@ -134,7 +134,7 @@ func ClassifyFile(name string, isDir bool) (kind string, ext string, mimeType st
 	switch rawExt {
 	case "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif", "ico":
 		return "image", ext, mimeType, rawExt != "svg" && rawExt != "ico" && rawExt != "avif"
-	case "mp4", "mkv", "mov", "webm", "avi", "m4v", "m2ts", "flv":
+	case "mp4", "mkv", "mov", "webm", "avi", "m4v", "m2ts", "flv", "wmv", "rmvb", "rm", "vob", "mpg", "mpeg":
 		return "video", ext, mimeType, true
 	case "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape", "cue", "wv", "tta", "dsf", "dff":
 		return "audio", ext, mimeType, false

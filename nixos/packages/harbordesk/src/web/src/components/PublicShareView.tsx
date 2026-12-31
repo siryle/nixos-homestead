@@ -18,6 +18,9 @@ const DxfPreview = lazy(() =>
 const AudioPlayer = lazy(() =>
   import('./AudioPlayer').then((m) => ({ default: m.AudioPlayer })),
 );
+const VideoPlayer = lazy(() =>
+  import('./VideoPlayer').then((m) => ({ default: m.VideoPlayer })),
+);
 
 type ShareInfo = {
   share: { collect?: boolean; maxDownloads?: number; name: string; isDir: boolean; allowDownload: boolean };
@@ -304,11 +307,31 @@ export function PublicShareView({ token }: { token: string }) {
                     className="max-h-[70vh] mx-auto"
                   />
                 ) : preview.kind === 'video' ? (
-                  <video
-                    controls
-                    src={raw(preview)}
-                    className="w-full max-h-[70vh]"
-                  />
+                  <div className="h-[72vh] min-h-[360px] flex flex-col">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 grid place-items-center rounded-xl bg-[#07090e] text-xs text-slate-300">
+                          正在加载视频播放器…
+                        </div>
+                      }
+                    >
+                      <VideoPlayer
+                        item={{
+                          id: preview.relPath || preview.name,
+                          mount: 'share',
+                          name: preview.name,
+                          kind: 'vid',
+                          cat: 'vid',
+                          size: '',
+                          mtime: '',
+                          perm: '',
+                          folder: '',
+                          rawUrl: raw(preview),
+                        }}
+                        srcUrl={raw(preview)}
+                      />
+                    </Suspense>
+                  </div>
                 ) : preview.kind === 'pdf' ? (
                   <div className="rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
                     <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] text-xs">

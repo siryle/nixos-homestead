@@ -609,7 +609,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                           <h2 className="text-sm font-semibold">{t.name}</h2>
                           {t.syncMode === 'sync' ? (
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--warning-soft)] text-[var(--warning)]">
-                              同步删除 · 镜像一致{t.deleteExcluded ? '（含忽略项）' : ''}
+                              镜像同步 · 清理多余{t.deleteExcluded ? '（含忽略项）' : ''}
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -690,7 +690,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                           </div>
                         </div>
                         <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap ${t.syncMode === 'sync' ? 'bg-[var(--warning-soft)] text-[var(--warning)]' : 'bg-[var(--accent-soft)] text-[var(--accent)]'}`}>
-                          {t.syncMode === 'sync' ? '同步删除 →' : '单向更新 →'}
+                          {t.syncMode === 'sync' ? '镜像同步 →' : '单向更新 →'}
                         </span>
                         <div className="min-w-0">
                           <div className="text-[10px] text-[var(--fg-3)] flex items-center gap-1.5">
@@ -834,10 +834,10 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                         >
                           {form.syncMode === 'sync' && <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)]" />}
                         </span>
-                        同步删除
+                        镜像同步
                       </span>
                       <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--surface)] text-[var(--warning)] border border-[var(--warning)]/30">
-                        镜像一致
+                        清理多余
                       </span>
                     </div>
                     <p className="text-[11.5px] text-[var(--fg-2)] leading-relaxed">
@@ -1074,7 +1074,7 @@ export function UsbCopyView({ onToast }: { onToast: (msg: string) => void }) {
                           </span>
                         )}
                         <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${rec.syncMode === 'sync' ? 'bg-[var(--warning-soft)] text-[var(--warning)]' : 'bg-[var(--accent-soft)] text-[var(--accent)]'}`}>
-                          {rec.syncMode === 'sync' ? '同步删除' : '单向更新'}
+                          {rec.syncMode === 'sync' ? '镜像同步' : '单向更新'}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${

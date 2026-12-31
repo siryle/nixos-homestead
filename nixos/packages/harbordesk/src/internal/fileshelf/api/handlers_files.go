@@ -390,6 +390,73 @@ func (s *Server) handlePlayableAudio(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, flacPath)
 }
 
+func (s *Server) handlePlayableVideo(w http.ResponseWriter, r *http.Request) {
+	mountID := parseMountID(r.URL.Query().Get("mountId"))
+	relPath := r.URL.Query().Get("path")
+	forceTranscode := r.URL.Query().Get("force") == "1"
+
+	m, full, cleanRel, code, msg := s.resolveMountAccess(r, mountID, relPath, false)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	if !forceTranscode && !preview.NeedsVideoTranscode(cleanRel) {
+		target, err := s.Storage.ResolveDownload(r.Context(), m, cleanRel, r.UserAgent(), false)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+		s.Storage.ServeDownload(w, r, target, false)
+		return
+	}
+
+	var mp4Path string
+	var err error
+	if m.Kind == store.MountKindLocal {
+		mp4Path, err = s.Preview.GetPlayableVideo(r.Context(), full)
+	} else {
+		const maxRemoteVideo = 512 << 20
+		info, statErr := s.Storage.Stat(r.Context(), m, cleanRel)
+		if statErr != nil {
+			writeError(w, http.StatusNotFound, statErr.Error())
+			return
+		}
+		if info.Size > maxRemoteVideo {
+			writeError(w, http.StatusRequestEntityTooLarge, "远程挂载的视频超过 512 MiB，请下载后播放")
+			return
+		}
+		key := fmt.Sprintf("remote:%d:%s:%s", m.ID, m.Path, cleanRel)
+		mp4Path, err = s.Preview.GetPlayableVideoFromSource(r.Context(), key, info.Size, info.ModTime, func(workCtx context.Context) (string, func(), error) {
+			raw, _, _, rErr := s.Storage.ReadText(workCtx, m, cleanRel, maxRemoteVideo)
+			if rErr != nil {
+				return "", nil, rErr
+			}
+			ext := filepath.Ext(cleanRel)
+			tmp, tErr := os.CreateTemp("", "hd-video-src-*"+ext)
+			if tErr != nil {
+				return "", nil, tErr
+			}
+			name := tmp.Name()
+			if _, wErr := tmp.Write(raw); wErr != nil {
+				_ = tmp.Close()
+				_ = os.Remove(name)
+				return "", nil, wErr
+			}
+			_ = tmp.Close()
+			return name, func() { _ = os.Remove(name) }, nil
+		})
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	s.DB.RecordRecent(currentUser(r).ID, m.ID, cleanRel)
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeFile(w, r, mp4Path)
+}
+
 func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	mountID := parseMountID(r.URL.Query().Get("mountId"))
 	relPath := r.URL.Query().Get("path")

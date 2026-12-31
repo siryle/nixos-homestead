@@ -62,7 +62,7 @@ function fileKind(
   const lower = name.toLowerCase();
   if (/\.(png|jpe?g|webp|gif|svg|bmp|avif|heic)$/.test(lower))
     return { kind: 'img', cat: 'img' };
-  if (/\.(mp4|mkv|webm|mov|avi|flv|m4v)$/.test(lower))
+  if (/\.(mp4|mkv|webm|mov|avi|flv|m4v|m2ts|wmv|rmvb|rm|vob|mpg|mpeg)$/.test(lower))
     return { kind: 'vid', cat: 'vid' };
   if (/\.(mp3|m4a|aac|flac|wav|ogg|opus|wma|ape|cue|wv|tta|dsf|dff)$/.test(lower))
     return { kind: 'audio', cat: 'audio' };

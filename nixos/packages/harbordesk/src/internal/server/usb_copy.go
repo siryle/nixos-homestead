@@ -41,7 +41,7 @@ type USBCopyTaskStored struct {
 	Name           string   `json:"name"`
 	SourcePath     string   `json:"sourcePath"`
 	TargetPath     string   `json:"targetPath"`
-	SyncMode       string   `json:"syncMode"`                 // sync (同步删除/镜像一致) | copy (单向更新)
+	SyncMode       string   `json:"syncMode"`                 // sync (镜像同步) | copy (单向更新)
 	ConflictPolicy string   `json:"conflictPolicy,omitempty"` // overwrite | newer | skip (effective in copy mode)
 	DeleteExcluded bool     `json:"deleteExcluded,omitempty"` // effective in sync mode
 	Excludes       []string `json:"excludes,omitempty"`
@@ -365,7 +365,7 @@ func applyUSBCopyTaskInput(base USBCopyTaskStored, in USBCopyTaskInput, isNew bo
 		mode = "sync"
 	}
 	if mode != "sync" && mode != "copy" {
-		return base, errors.New("同步模式仅支持 sync（同步删除）或 copy（单向更新）")
+		return base, errors.New("同步模式仅支持 sync（镜像同步）或 copy（单向更新）")
 	}
 	conflict := strings.ToLower(strings.TrimSpace(in.ConflictPolicy))
 	if conflict == "" {
@@ -730,7 +730,7 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 						if task.SyncMode == "copy" {
 							summary = "演练完成（单向更新，未写入磁盘）"
 						} else {
-							summary = "演练完成（同步删除，未写入磁盘）"
+							summary = "演练完成（镜像同步，未写入磁盘）"
 						}
 					} else if task.SyncMode == "copy" {
 						summary = "单向更新完成，已落盘 sync"

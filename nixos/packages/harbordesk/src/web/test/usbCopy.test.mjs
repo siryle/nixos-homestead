@@ -185,7 +185,7 @@ test('UsbCopyView supports sync-delete vs one-way copy modes, conflict policy, i
   // Auto-mounted USB badge and saved task are shown.
   assert.ok(container.textContent.includes('USB 自动挂载就绪（1 卷）'));
   assert.ok(container.textContent.includes('照片库镜像'));
-  assert.ok(container.textContent.includes('同步删除 · 镜像一致'));
+  assert.ok(container.textContent.includes('镜像同步 · 清理多余'));
 
   // Open new task editor and switch to one-way copy with "newer" conflict policy.
   const newBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('新建任务'));
