@@ -687,7 +687,10 @@ func StreamZip(w io.Writer, rootDir string, relPaths []string) error {
 
 func addFileToZip(zw *zip.Writer, fullPath, arcName string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to archive symlink %q", fullPath)
+		return nil
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return nil
 	}
 	hdr, err := zip.FileInfoHeader(info)
 	if err != nil {
@@ -811,7 +814,7 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 			return err
 		}
 		entryName := decodeZipEntryName(f)
-		target, _, err := SafeJoin(absDest, entryName)
+		target, cleanRel, err := SafeJoin(absDest, entryName)
 		if err != nil {
 			return fmt.Errorf("unsafe zip entry %q: %w", entryName, err)
 		}
@@ -823,6 +826,9 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 				return err
 			}
 			continue
+		}
+		if cleanRel == "" {
+			return fmt.Errorf("unsafe zip entry %q", entryName)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -837,14 +843,11 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 			return err
 		}
 		remaining := maxArchiveBytes - done
-		n, err := io.Copy(out, io.LimitReader(rc, remaining+1))
+		n, err := copyWithProgress(ctx, out, rc, remaining, done, declaredTotal, progress)
 		if err == nil {
 			err = out.Chmod(0o644)
 		}
 		err = errors.Join(err, out.Close(), rc.Close(), ctx.Err())
-		if n > remaining {
-			err = errors.New("archive expands beyond the allowed limit")
-		}
 		if err == nil {
 			err = RenameExclusive(out.Name(), target)
 		}
@@ -858,6 +861,35 @@ func extractZip(ctx context.Context, archivePath, destDir string, progress Progr
 		}
 	}
 	return nil
+}
+
+func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, maxBytes int64, baseDone, total int64, progress ProgressFn) (int64, error) {
+	buf := make([]byte, 128<<10)
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > maxBytes {
+				return written, errors.New("archive expands beyond the allowed limit")
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return written, werr
+			}
+			if progress != nil {
+				progress(baseDone+written, total)
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return written, nil
+		}
+		if rerr != nil {
+			return written, rerr
+		}
+	}
 }
 
 type countingReader struct {
@@ -912,7 +944,7 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 			return fmt.Errorf("archive expands beyond the allowed limit")
 		}
 		entryName := decodeArchiveName(hdr.Name, true)
-		target, _, rerr := SafeJoin(absDest, entryName)
+		target, cleanRel, rerr := SafeJoin(absDest, entryName)
 		if rerr != nil {
 			return fmt.Errorf("unsafe tar entry %q: %w", entryName, rerr)
 		}
@@ -922,6 +954,9 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
+			if cleanRel == "" {
+				return fmt.Errorf("unsafe tar entry %q", entryName)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -930,14 +965,15 @@ func extractTarGz(ctx context.Context, archivePath, destDir string, progress Pro
 				return err
 			}
 			remaining := maxArchiveBytes - done
-			n, err := io.Copy(out, io.LimitReader(tr, remaining+1))
+			var tarProg ProgressFn
+			if progress != nil {
+				tarProg = func(_, _ int64) { progress(cr.read, fi.Size()) }
+			}
+			n, err := copyWithProgress(ctx, out, tr, remaining, done, fi.Size(), tarProg)
 			if err == nil {
 				err = out.Chmod(0o644)
 			}
 			err = errors.Join(err, out.Close(), ctx.Err())
-			if n > remaining {
-				err = errors.New("archive expands beyond the allowed limit")
-			}
 			if err == nil {
 				err = RenameExclusive(out.Name(), target)
 			}

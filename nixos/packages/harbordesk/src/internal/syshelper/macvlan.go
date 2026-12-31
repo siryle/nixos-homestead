@@ -372,25 +372,6 @@ func SuggestMacvlanIPRange(subnet, hostIP, gateway string, used []string) string
 	return ""
 }
 
-func FormatMacvlanRoutesFile(entries []MacvlanEntry) string {
-	var b strings.Builder
-	for _, e := range entries {
-		if !e.HostAccess {
-			continue
-		}
-		shim := strings.TrimSpace(e.ShimName)
-		cidr := strings.TrimSpace(e.RouteCIDR)
-		if !IsManagedMacvlanShim(shim) {
-			continue
-		}
-		if _, err := ParseIPv4PrefixStrict(cidr); err != nil {
-			continue
-		}
-		fmt.Fprintf(&b, "%s %s\n", shim, cidr)
-	}
-	return b.String()
-}
-
 func ParseIPv4AddressHost(cidr string) string {
 	ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
 	if err != nil || ip.To4() == nil {

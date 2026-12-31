@@ -157,6 +157,12 @@ func (s *Server) storageInsights(w http.ResponseWriter, r *http.Request) (any, e
 	nonempty := map[string]bool{}
 	e = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if os.IsPermission(err) || os.IsNotExist(err) {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			return err
 		}
 		if r.Context().Err() != nil {
@@ -184,6 +190,9 @@ func (s *Server) storageInsights(w http.ResponseWriter, r *http.Request) (any, e
 		}
 		i, e := d.Info()
 		if e != nil {
+			if os.IsPermission(e) || os.IsNotExist(e) {
+				return nil
+			}
 			return e
 		}
 		st := i.Sys().(*syscall.Stat_t)

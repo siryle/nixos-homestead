@@ -403,13 +403,19 @@ export function FilesView({
     return () =>
       window.removeEventListener('harbordesk:files-refresh', refresh);
   }, []);
+  const mountsRef = useRef(mounts);
+  mountsRef.current = mounts;
+  const activeMountKey = useMemo(() => {
+    const m = mounts.find((x) => x.id === mount);
+    return m ? `${m.id}:${m.name}:${m.path}` : `${mount}:${mounts.length}`;
+  }, [mounts, mount]);
   useEffect(() => {
     if (!live || !['files', 'starred', 'recent'].includes(page)) return;
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
     void loadLiveFiles(
-      mounts,
+      mountsRef.current,
       mount,
       subFolder,
       page,
@@ -426,7 +432,7 @@ export function FilesView({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [live, mounts, mount, subFolder, page, revision, showHidden]);
+  }, [live, activeMountKey, mount, subFolder, page, revision, showHidden]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);

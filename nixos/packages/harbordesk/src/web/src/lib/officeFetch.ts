@@ -137,12 +137,19 @@ function sanitizeCssText(css: string): string {
   if (!css) return '';
   let out = css
     .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\\/g, '')
-    .replace(/@import[^;]*;?/gi, '')
+    .replace(/\\/g, '');
+  // Strip @import in a fixed-point loop so nested sequences like @@import;import cannot survive.
+  for (let i = 0; i < 8; i++) {
+    const next = out.replace(/@import[^;}\n]*;?/gi, '');
+    if (next === out) break;
+    out = next;
+  }
+  out = out
     .replace(/expression\s*\([^)]*\)/gi, '')
     .replace(/vbscript:/gi, '')
     .replace(/javascript:/gi, '')
-    .replace(/data:image\/svg\+xml/gi, '');
+    .replace(/data:image\/svg\+xml/gi, '')
+    .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, 'none');
 
   const neutralizeUrls = (input: string) =>
     input.replace(/url\s*\(\s*([^)]*)\s*\)/gi, (_match, rawArg: string) => {
@@ -252,15 +259,20 @@ export function sanitizeRenderedDocxContainer(root: HTMLElement, styleEl?: HTMLE
         continue;
       }
       if (name === 'href' || name === 'xlink:href') {
-        if (tag === 'image' || tag === 'feimage') {
+        if (tag === 'a') {
+          if (!isSafeHref(attr.value)) {
+            el.removeAttribute(attr.name);
+          } else if (/^(?:https?:|\/\/)/i.test(attr.value.trim())) {
+            el.setAttribute('target', '_blank');
+            el.setAttribute('rel', 'noopener noreferrer');
+          }
+        } else if (tag === 'image' || tag === 'feimage') {
           if (!isSafeDataImageUrl(attr.value)) {
             el.removeAttribute(attr.name);
           }
-        } else if (!isSafeHref(attr.value)) {
+        } else {
+          // Block <use href="https://..."> and any other non-anchor element hrefs.
           el.removeAttribute(attr.name);
-        } else if (/^https?:/i.test(attr.value.trim())) {
-          el.setAttribute('target', '_blank');
-          el.setAttribute('rel', 'noopener noreferrer');
         }
         continue;
       }
@@ -273,7 +285,9 @@ export function sanitizeRenderedDocxContainer(root: HTMLElement, styleEl?: HTMLE
         continue;
       }
       if (name === 'style') {
-        const cleaned = sanitizeCssText(attr.value).trim();
+        const cleaned = sanitizeCssText(attr.value)
+          .replace(/\b(?:position|z-index)\s*:[^;]*(;|$)/gi, '')
+          .trim();
         if (!cleaned) {
           el.removeAttribute(attr.name);
         } else if (cleaned !== attr.value) {

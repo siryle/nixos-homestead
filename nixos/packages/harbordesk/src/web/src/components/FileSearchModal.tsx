@@ -576,10 +576,11 @@ export function FileSearchModal({
           key={preview.id}
           item={preview}
           siblings={files}
+          mounts={mounts}
           onClose={() => setPreview(null)}
           onSelect={setPreview}
-          onSave={async (id, content) => {
-            await onAction('file.save', { id, content });
+          onSave={async (id, content, encoding) => {
+            await onAction('file.save', { id, content, encoding });
             setPreview((p) => (p ? { ...p, content } : p));
           }}
           onOpenStackEditor={onOpenStackEditor}

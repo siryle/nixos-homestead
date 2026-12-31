@@ -311,7 +311,17 @@ func (e *Engine) fetchBearerToken(ctx context.Context, client *http.Client, sche
 	parsed.RawQuery = q.Encode()
 
 	tokenClient := *client
-	if tokenClient.Transport == nil {
+	if !allowPrivate {
+		if baseTr, ok := tokenClient.Transport.(*http.Transport); ok && baseTr != nil {
+			tr := baseTr.Clone()
+			tr.DialContext = httpx.SafeDialContext(15*time.Second, httpx.IsPrivateOrLocalIP)
+			tokenClient.Transport = tr
+		} else if tokenClient.Transport == nil {
+			tr := httpx.NewSafeTransport(15 * time.Second)
+			tr.DialContext = httpx.SafeDialContext(15*time.Second, httpx.IsPrivateOrLocalIP)
+			tokenClient.Transport = tr
+		}
+	} else if tokenClient.Transport == nil {
 		tokenClient.Transport = httpx.NewSafeTransport(15 * time.Second)
 	}
 	origCheckRedirect := client.CheckRedirect

@@ -24,8 +24,28 @@ final class HarborDeskTests: XCTestCase {
         let raw = #"{"id":1,"url":"https://public.example.org:8443/s/abc","token":"abc"}"#
         let share = try JSONDecoder().decode(ShareItem.self, from: Data(raw.utf8))
         XCTAssertEqual(api.shareLink(share), "https://public.example.org:8443/s/abc")
+        let created = try JSONDecoder().decode(CreateShareResponse.self, from: Data(#"{"share":{"id":2,"url":"https://public.example.org:8443/s/xyz","token":"xyz"}}"#.utf8))
+        XCTAssertEqual(api.shareLink(created.share), "https://public.example.org:8443/s/xyz")
         let relative = try JSONDecoder().decode(ShareItem.self, from: Data(#"{"id":1,"url":"/s/abc"}"#.utf8))
         XCTAssertEqual(api.shareLink(relative), "http://nas.local/s/abc")
+    }
+
+    func testDockerFloatMemoryAndBackupOkStatus() throws {
+        let json = """
+        {
+          "hostIp": "10.10.10.10",
+          "info": { "connected": true, "cpu": 18.2, "totalMemory": 17179869184.0, "usedMemory": 4595615006.72 },
+          "images": [{ "id": "sha256:1", "repository": "alpine", "tag": "latest", "size": 7340032.5, "inUse": true }]
+        }
+        """.data(using: .utf8)!
+        let state = try JSONDecoder().decode(DockerStateResponse.self, from: json)
+        XCTAssertEqual(state.info?.usedMemory, 4595615007)
+        XCTAssertEqual(state.images?.first?.size, 7340033)
+
+        let api = HarborDeskAPI(baseURL: try XCTUnwrap(URL(string: "http://10.10.10.10")))
+        let enc = HarborDeskAPI.encodePathSegment("my stack/v1")
+        let url = try api.makeURL(path: "/api/docker/stacks/\(enc)/restart", isAlreadyEncoded: true)
+        XCTAssertEqual(url.absoluteString, "http://10.10.10.10/api/docker/stacks/my%20stack%2Fv1/restart")
     }
 
     func testNormalizeServerURL() {

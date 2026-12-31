@@ -19,6 +19,27 @@ func floatPtr(v float64) *float64 { return &v }
 func intPtr(v int) *int           { return &v }
 func int64Ptr(v int64) *int64     { return &v }
 
+func TestParseProcNetDevHighByteCountersWithoutSpace(t *testing.T) {
+	raw := strings.Join([]string{
+		"Inter-|   Receive                                                |  Transmit",
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+		"    lo: 12345 10 0 0 0 0 0 0 12345 10 0 0 0 0 0 0",
+		"  eno1:123456789012  987654 0 0 0 0 0 0 987654321098 111111 0 0 0 0 0 0",
+		"docker0:999999999999 100 0 0 0 0 0 0 111111111111 100 0 0 0 0 0 0",
+	}, "\n")
+	got := parseProcNetDevMap(raw, nil)
+	c, ok := got["eno1"]
+	if !ok {
+		t.Fatalf("expected eno1 to be parsed even without space after colon, got %+v", got)
+	}
+	if c.rx != 123456789012 || c.tx != 987654321098 {
+		t.Fatalf("unexpected eno1 counters: %+v", c)
+	}
+	if _, hasDocker := got["docker0"]; hasDocker {
+		t.Fatalf("expected virtual docker0 to be excluded")
+	}
+}
+
 func TestMetricsHistoryInsertPruneAndWindow(t *testing.T) {
 	db, err := fsstore.Open(filepath.Join(t.TempDir(), "metrics.db"))
 	if err != nil {

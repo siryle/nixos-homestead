@@ -158,21 +158,31 @@ func (s *Service) Serve(ctx context.Context) error {
 	}()
 
 	if s.cfg.SocketGroup != "" {
-		if grp, err := user.LookupGroup(s.cfg.SocketGroup); err == nil {
-			if gid, err := strconv.Atoi(grp.Gid); err == nil {
-				if owned {
-					_ = os.Chown(sockDir, 0, gid)
-				}
-				_ = os.Chown(s.cfg.SocketPath, 0, gid)
+		grp, err := user.LookupGroup(s.cfg.SocketGroup)
+		if err != nil {
+			return fmt.Errorf("找不到 socket 用户组 %q: %w", s.cfg.SocketGroup, err)
+		}
+		gid, err := strconv.Atoi(grp.Gid)
+		if err != nil {
+			return fmt.Errorf("解析 socket 用户组 %q GID 失败: %w", s.cfg.SocketGroup, err)
+		}
+		if owned {
+			if err := os.Chown(sockDir, 0, gid); err != nil {
+				return fmt.Errorf("设置 socket 目录属组失败: %w", err)
 			}
-		} else {
-			log.Printf("[syshelper] warning: group %q not found: %v", s.cfg.SocketGroup, err)
+		}
+		if err := os.Chown(s.cfg.SocketPath, 0, gid); err != nil {
+			return fmt.Errorf("设置 socket 属组失败: %w", err)
 		}
 	}
 	if owned {
-		_ = os.Chmod(sockDir, 0o750)
+		if err := os.Chmod(sockDir, 0o750); err != nil {
+			return fmt.Errorf("设置 socket 目录权限失败: %w", err)
+		}
 	}
-	_ = os.Chmod(s.cfg.SocketPath, 0o660)
+	if err := os.Chmod(s.cfg.SocketPath, 0o660); err != nil {
+		return fmt.Errorf("设置 socket 权限失败: %w", err)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -544,6 +554,9 @@ func (s *Service) dispatch(ctx context.Context, req Request, peer string) (any, 
 		if err := decodePayload(req.Payload, &p); err != nil {
 			return nil, err
 		}
+		// Always acquire smbMu before diskMu since updating a mounted pool checks SMB sessions.
+		s.smbMu.Lock()
+		defer s.smbMu.Unlock()
 		s.diskMu.Lock()
 		defer s.diskMu.Unlock()
 		log.Printf("[syshelper] audit actor=%s%s disks.mergerfs.save mp=%s branches=%v policy=%s", req.Actor, peer, p.MountPoint, p.Branches, p.CreatePolicy)

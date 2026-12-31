@@ -9,6 +9,7 @@
 
 | 日期 | 提交 / 版本 | 环境 | 关键结果 |
 | --- | --- | --- | --- |
+| 2026-12-31 | HarborDesk `v1.5.7` | 本地 + VMware 独立实例 | 全量审计修复与进化：Web 175/175、Go 22 包、VMware `dockerPublishedFirewall` 7/7、`apply-release` 回滚测试、`lecoo-ec-hwmon`（Linux 6.18.70）内核编译、Nix 全配置求值与 `harbordesk` 离线构建及独立实例冒烟全通过；准备部署至 `10.10.10.10` |
 | 2026-12-31 | HarborDesk `v1.5.6`（基线 `7bd7e89`） | 本地 + VMware 独立实例 | Nix 离线构建，172 项 Web 测试、22 个 Go 包、任务竞态检测、Restic 抽样恢复、隔离 SMB 解压、分片续传和发布回滚测试通过。未切换生产系统。 |
 | 2026-12-30 | `9aa64ce` / `system-88-link` / HarborDesk `v1.5.1` | 生产 `10.10.10.10` + VMware | 新增懒加载客户端 `.docx` / `.xlsx` / `.pptx` 预览（`docx-preview`、`jszip`、`pptxtojson`；`?proxy=1` 读取、32 MiB 上限、`DOMPurify` 清洗，旧版 `.doc`/`.xls`/`.ppt` 除外）并补齐 `officePreview.test.mjs`；离线 ISO 仍为 `v1.3.6` / `da7b4a7` |
 | 2026-12-30 | `c4d77fc` | 本地 + VMware | 完成 `v1.4.9` 全栈审计修复（Range 续传计数、收集上传空间守卫、`rows.Err()`、备份 WaitGroup、按序列号磁盘监控、NixOS 模块/CI/pre-commit 加固与 `track2AuditV149` 回归测试） |

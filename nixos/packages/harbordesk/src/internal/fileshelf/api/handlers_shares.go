@@ -14,6 +14,7 @@ import (
 	"harbordesk/internal/fileshelf/auth"
 	"harbordesk/internal/fileshelf/fsops"
 	"harbordesk/internal/fileshelf/store"
+	"harbordesk/internal/httpx"
 )
 
 func shareUnlockCookie(token string) string {
@@ -189,6 +190,50 @@ func (s *Server) loadActiveShare(token string) (*activeShare, *store.Mount, int,
 	return &activeShare{sh, access}, m, 0, ""
 }
 
+func (s *Server) recordShareLease(shareID int64, r *http.Request) {
+	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r)
+	now := time.Now()
+	s.shareLeaseMu.Lock()
+	if s.shareLeases == nil {
+		s.shareLeases = make(map[string]time.Time)
+	}
+	if len(s.shareLeases) >= 256 {
+		for k, exp := range s.shareLeases {
+			if now.After(exp) {
+				delete(s.shareLeases, k)
+			}
+		}
+	}
+	s.shareLeases[key] = now.Add(15 * time.Minute)
+	s.shareLeaseMu.Unlock()
+}
+
+func (s *Server) hasShareLease(shareID int64, r *http.Request) bool {
+	key := strconv.FormatInt(shareID, 10) + "|" + httpx.ClientIP(r)
+	now := time.Now()
+	s.shareLeaseMu.Lock()
+	exp, ok := s.shareLeases[key]
+	if ok && now.After(exp) {
+		delete(s.shareLeases, key)
+		ok = false
+	}
+	s.shareLeaseMu.Unlock()
+	return ok
+}
+
+func isTrashRelPath(rel string) bool {
+	clean := fsops.NormalizeRel(rel)
+	if clean == "" {
+		return false
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if strings.EqualFold(seg, fsops.TrashDirName) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) shareTargetRel(sh *activeShare, sub string) string {
 	base := fsops.NormalizeRel(sh.RelPath)
 	if !sh.IsDir {
@@ -268,6 +313,10 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusTooManyRequests, "解锁请求过于频繁")
 		return
 	}
+	if allowed, _ := s.authLimiter.AllowAccount("share", token); !allowed {
+		writeError(w, http.StatusTooManyRequests, "提取码错误次数过多，请稍后再试")
+		return
+	}
 	sh, _, code, msg := s.loadActiveShare(token)
 	if code != 0 {
 		writeError(w, code, msg)
@@ -281,9 +330,11 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if sh.HasPassword && !auth.CheckPassword(sh.PasswordHash, strings.TrimSpace(req.Password)) {
+		s.authLimiter.RecordAccountFailure("share", token)
 		writeError(w, http.StatusUnauthorized, "提取码错误")
 		return
 	}
+	s.authLimiter.ResetAccountFailure("share", token)
 	signed, err := s.Auth.IssueShareToken(sh.Share)
 	if err != nil {
 		writeError(w, 500, "无法签发分享授权")
@@ -344,15 +395,19 @@ func (s *Server) handlePublicShareList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "sub": cleanSub})
 }
 
-// isContinuationRange reports whether an HTTP Range header requests a byte
-// offset strictly greater than 0 (e.g. "bytes=1024-2047" or "bytes=1024-").
+// isContinuationRange reports whether an HTTP Range header requests a single
+// byte offset strictly greater than 0 (e.g. "bytes=1024-2047" or "bytes=1024-").
+// Multi-range requests (containing ',') are never treated as continuations.
 func isContinuationRange(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes=") {
 		return false
 	}
-	first, _, _ := strings.Cut(s[6:], ",")
-	startStr, _, ok := strings.Cut(strings.TrimSpace(first), "-")
+	spec := strings.TrimSpace(s[6:])
+	if strings.Contains(spec, ",") {
+		return false
+	}
+	startStr, _, ok := strings.Cut(spec, "-")
 	if !ok || startStr == "" {
 		return false
 	}
@@ -380,7 +435,7 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targetRel := s.shareTargetRel(sh, r.URL.Query().Get("sub"))
-	if !auth.CanRead(sh.access.Level(m, targetRel)) {
+	if isTrashRelPath(targetRel) || !auth.CanRead(sh.access.Level(m, targetRel)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -390,17 +445,24 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Count raw GETs too for capped links: omitting download=1 must not bypass a quota.
-	// Skip incrementing on non-initial Range requests (start > 0) so resumed/chunked
-	// downloads do not double-count against max_downloads.
-	if r.Method == "GET" && (download || sh.MaxDownloads > 0) && !isContinuationRange(r.Header.Get("Range")) {
-		if !s.reserveDownload(sh.ID) {
-			if target.Stream != nil {
-				target.Stream.Close()
+	// Skip incrementing on single non-initial Range requests (start > 0) ONLY when
+	// the link is uncapped or the same client already reserved an active download lease.
+	if r.Method == "GET" && (download || sh.MaxDownloads > 0) {
+		if isContinuationRange(r.Header.Get("Range")) && (sh.MaxDownloads == 0 || s.hasShareLease(sh.ID, r)) {
+			// Continuation chunk for an already-reserved download.
+		} else {
+			if !s.reserveDownload(sh.ID) {
+				if target.Stream != nil {
+					target.Stream.Close()
+				}
+				writeError(w, 429, "下载次数已用完或分享已暂停")
+				return
 			}
-			writeError(w, 429, "下载次数已用完或分享已暂停")
-			return
+			if sh.MaxDownloads > 0 {
+				s.recordShareLease(sh.ID, r)
+			}
+			s.shareEvent(r, sh.ID, "下载")
 		}
-		s.shareEvent(r, sh.ID, "下载")
 	}
 	s.Storage.ServeDownload(w, r, target, download)
 }

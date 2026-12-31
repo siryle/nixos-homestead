@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon, Layers, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import { request } from '../api';
+import { isSafeDataImageUrl } from '../lib/officeFetch';
 
 interface VsdxPath {
   d: string;
@@ -72,7 +73,7 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
         setDoc(data);
         const hasSafeThumb =
           typeof data.thumbnailDataUrl === 'string' &&
-          data.thumbnailDataUrl.startsWith('data:image/');
+          isSafeDataImageUrl(data.thumbnailDataUrl);
         if (data.pages.length === 0 && hasSafeThumb) {
           setMode('thumb');
         } else {
@@ -106,7 +107,7 @@ export function VsdxPreview({ query, name }: VsdxPreviewProps) {
   }
 
   const safeThumbnailUrl =
-    doc.thumbnailDataUrl && doc.thumbnailDataUrl.startsWith('data:image/')
+    doc.thumbnailDataUrl && isSafeDataImageUrl(doc.thumbnailDataUrl)
       ? doc.thumbnailDataUrl
       : undefined;
   const activePage = doc.pages[pageIdx] ?? doc.pages[0];

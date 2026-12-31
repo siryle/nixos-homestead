@@ -94,4 +94,38 @@ func TestBackupMigrationAlertsAndChecks(t *testing.T) {
 	if len(m.history) != 2 || m.history[0].Kind != "verify" || m.history[0].Status != "error" || m.history[1].Status != "ok" || m.jobs[0].LastSuccessAt != old {
 		t.Fatal(m.history)
 	}
+
+	// Regression: aged-out ok run retains LastSuccessAt on migration instead of falsely tripping overdue.
+	aged := DataBackupJobStored{ID: "aged", Kind: "restic", Enabled: true, Schedule: "weekly", LastRunAt: old, LastStatus: "ok"}
+	migrateBackupHistory(&aged, nil)
+	if aged.LastSuccessAt != old {
+		t.Fatalf("expected LastSuccessAt fallback %q, got %q", old, aged.LastSuccessAt)
+	}
+
+	// Regression: restic rclone: target rejects connection strings / local backend override.
+	for _, bad := range []string{"rclone::local:/srv/storage/system/harbordesk", "rclone:any,type=local:/tmp"} {
+		if _, err := validateBackupTarget("restic", bad); err == nil {
+			t.Fatalf("expected restic rclone target %q to be rejected", bad)
+		}
+	}
+	if got, err := validateBackupTarget("restic", "rclone:aliyun:nas-backup/restic"); err != nil || got != "rclone:aliyun:nas-backup/restic" {
+		t.Fatalf("expected valid rclone restic target, got %q err=%v", got, err)
+	}
+
+	// Regression: media-only snapshot with no <=32MiB file passes verify instead of failing weekly checks.
+	m2, _ := newDataBackupManager(nil, nil, nil)
+	m2.lookPath = func(name string) (string, error) { return name, nil }
+	m2.probeVolume = fakeBackupVolume
+	m2.runCmd = func(context.Context, string, []string, []string) (string, error) { return "no errors were found", nil }
+	m2.runCmdSplit = func(_ context.Context, _ string, args, _ []string) (string, string, error) {
+		if args[0] == "snapshots" {
+			return `[{"id":"abcdef123456","short_id":"abcdef12"}]`, "", nil
+		}
+		return `{"message_type":"node","name":"movie.mkv","type":"file","path":"/srv/storage/media/movie.mkv","size":5368709120}` + "\n", "", nil
+	}
+	m2.jobs = []DataBackupJobStored{{ID: "media", Kind: "restic", Target: "rclone:aliyun:media", ResticPassword: "pw"}}
+	out, err := m2.verifyRestic(t.Context(), "media", true)
+	if err != nil || m2.jobs[0].VerifyFailed || !strings.Contains(out, "已跳过单文件抽样") {
+		t.Fatalf("expected non-fatal skip for large-file snapshot, got out=%q err=%v failed=%v", out, err, m2.jobs[0].VerifyFailed)
+	}
 }

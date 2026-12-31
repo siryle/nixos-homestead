@@ -221,7 +221,7 @@ type dataBackupManager struct {
 
 func defaultDataBackupRunCmd(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = append(currentSanitizedEnv(), extraEnv...)
 	var buf bytes.Buffer
 	lb := &limitedBuffer{buf: &buf, max: maxDataBackupOutputBytes}
 	cmd.Stdout = lb
@@ -234,7 +234,7 @@ func defaultDataBackupRunCmd(ctx context.Context, name string, args []string, ex
 
 func defaultDataBackupRunCmdSplit(ctx context.Context, name string, args []string, extraEnv []string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = append(currentSanitizedEnv(), extraEnv...)
 	var outBuf, errBuf bytes.Buffer
 	outLB := &limitedBuffer{buf: &outBuf, max: maxSnapshotJSONBytes}
 	errLB := &limitedBuffer{buf: &errBuf, max: maxDataBackupOutputBytes}
@@ -388,8 +388,11 @@ func newDataBackupManagerWithDataDir(jobsDoc, historyDoc *workspace.Document, da
 		tmpDir := filepath.Join(m.dataDir, "runtime", "tmp")
 		if entries, err := os.ReadDir(tmpDir); err == nil {
 			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), "hd-rclone-") && strings.HasSuffix(e.Name(), ".conf") {
-					_ = os.Remove(filepath.Join(tmpDir, e.Name()))
+				name := e.Name()
+				if strings.HasPrefix(name, "hd-rclone-") && strings.HasSuffix(name, ".conf") {
+					_ = os.Remove(filepath.Join(tmpDir, name))
+				} else if strings.HasPrefix(name, "hd-verify-") {
+					removeAllWritable(filepath.Join(tmpDir, name))
 				}
 			}
 		}
@@ -528,7 +531,14 @@ func validateBackupTargetWithDataDir(kind, raw, extraDataDir string) (string, er
 		return "", errors.New("本地备份目标必须位于 /mnt/、/srv/pools/ 或 /srv/storage/ 子目录下（不得通过符号链接越界）")
 	}
 	if kind == "restic" {
-		for _, scheme := range []string{"sftp:", "s3:", "b2:", "azure:", "gs:", "rest:", "rclone:"} {
+		if strings.HasPrefix(t, "rclone:") {
+			rest := strings.TrimPrefix(t, "rclone:")
+			if !reRcloneRemote.MatchString(rest) {
+				return "", errors.New("Restic 的 rclone: 目标必须使用 remote:路径 格式（禁止连接串参数或本地后端覆盖）")
+			}
+			return t, nil
+		}
+		for _, scheme := range []string{"sftp:", "s3:", "b2:", "azure:", "gs:", "rest:"} {
 			if strings.HasPrefix(t, scheme) && len(t) > len(scheme) {
 				return t, nil
 			}
@@ -2377,7 +2387,66 @@ func (s *Server) handleDataBackups(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "不允许跨来源校验仓库"})
 				return
 			}
-			out, err := m.verifyRestic(r.Context(), id, r.URL.Query().Get("sample") == "1")
+			sample := r.URL.Query().Get("sample") == "1"
+			if s.fsServer != nil && r.URL.Query().Get("async") == "1" {
+				user, ok := s.workspaceUser(w, r)
+				if !ok {
+					return
+				}
+				m.mu.Lock()
+				var jobName string
+				var mountPaths []string
+				var found, busy, isRestic bool
+				for _, j := range m.jobs {
+					if j.ID == id {
+						found = true
+						isRestic = j.Kind == "restic"
+						jobName = j.Name
+						mountPaths = localBackupPaths(j)
+						busy = m.isBusyLocked(id)
+						if isRestic && !busy {
+							m.pending[id] = true
+						}
+						break
+					}
+				}
+				m.mu.Unlock()
+				if !found {
+					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
+					return
+				}
+				if !isRestic {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "仅 Restic 任务支持仓库完整性校验"})
+					return
+				}
+				if busy {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": errBackupBusy.Error()})
+					return
+				}
+				title := "仓库验证：" + jobName
+				if sample {
+					title = "恢复验证：" + jobName
+				}
+				var releaseOnce sync.Once
+				release := func() {
+					releaseOnce.Do(func() {
+						m.mu.Lock()
+						delete(m.pending, id)
+						m.mu.Unlock()
+						m.wg.Done()
+					})
+				}
+				m.wg.Add(1)
+				roots := m.taskMounts(r.Context(), mountPaths)
+				task := s.fsServer.Tasks.StartOnMountsWithDrop(user.ID, "data-backup", title, jobName, roots, release, func(ctx context.Context, _ func(int64, int64)) error {
+					defer release()
+					_, err := m.verifyResticWithReservation(ctx, id, sample, true)
+					return err
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"task": map[string]any{"id": "task:" + task.ID, "status": task.Status}})
+				return
+			}
+			out, err := m.verifyRestic(r.Context(), id, sample)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					writeJSON(w, http.StatusNotFound, map[string]string{"error": "备份任务不存在"})
@@ -2649,17 +2718,22 @@ type ResticFileEntry struct {
 func (m *dataBackupManager) checkResticRepo(ctx context.Context, id string) (string, error) {
 	return m.verifyRestic(ctx, id, false)
 }
-func (m *dataBackupManager) verifyRestic(ctx context.Context, id string, sample bool) (report string, resultErr error) {
+func (m *dataBackupManager) verifyRestic(ctx context.Context, id string, sample bool) (string, error) {
+	return m.verifyResticWithReservation(ctx, id, sample, false)
+}
+
+func (m *dataBackupManager) verifyResticWithReservation(ctx context.Context, id string, sample, reserved bool) (report string, resultErr error) {
 	m.wg.Add(1)
 	defer m.wg.Done()
 	m.mu.Lock()
 	var job *DataBackupJobStored
 	for i := range m.jobs {
 		if m.jobs[i].ID == id {
-			if m.isBusyLocked(id) {
+			if m.running[id] || (!reserved && m.pending[id]) {
 				m.mu.Unlock()
 				return "", errBackupBusy
 			}
+			delete(m.pending, id)
 			m.running[id] = true
 			cp := m.jobs[i]
 			job = &cp
@@ -2718,6 +2792,13 @@ func (m *dataBackupManager) verifyRestic(ctx context.Context, id string, sample 
 }
 
 func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, snapshotID string) ([]ResticFileEntry, error) {
+	return m.listResticSnapshotFilesLimit(ctx, id, snapshotID, 500)
+}
+
+func (m *dataBackupManager) listResticSnapshotFilesLimit(ctx context.Context, id, snapshotID string, maxFiles int) ([]ResticFileEntry, error) {
+	if maxFiles <= 0 {
+		maxFiles = 500
+	}
 	if !reBackupSnapshotID.MatchString(snapshotID) {
 		return nil, errors.New("快照 ID 格式无效")
 	}
@@ -2757,7 +2838,6 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 		env = append(env, "RCLONE_CONFIG="+cfgPath)
 	}
 	snapshotID = resolved
-	const maxFiles = 500
 	parseNodeLine := func(line []byte) (ResticFileEntry, bool) {
 		var row struct {
 			MessageType string `json:"message_type"`
@@ -2779,7 +2859,7 @@ func (m *dataBackupManager) listResticSnapshotFiles(ctx context.Context, id, sna
 	items := make([]ResticFileEntry, 0, 64)
 	if m.runCmdSplit == nil || fmt.Sprintf("%p", m.runCmdSplit) == fmt.Sprintf("%p", defaultDataBackupRunCmdSplit) {
 		cmd := exec.CommandContext(qCtx, "restic", "ls", "--json", snapshotID)
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(currentSanitizedEnv(), env...)
 		stdoutPipe, pipeErr := cmd.StdoutPipe()
 		if pipeErr != nil {
 			return nil, fmt.Errorf("浏览快照文件失败：%w", pipeErr)

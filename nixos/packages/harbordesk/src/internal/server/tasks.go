@@ -9,6 +9,7 @@ import (
 	"time"
 
 	fsstore "harbordesk/internal/fileshelf/store"
+	fstasks "harbordesk/internal/fileshelf/tasks"
 )
 
 func validContainerTaskID(id string) bool {
@@ -263,16 +264,29 @@ func (s *Server) workspaceTasks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	ticker := time.NewTicker(500 * time.Millisecond)
+	var subCh chan []fstasks.Task
+	var unsub func()
+	if s.fsServer != nil && s.fsServer.Tasks != nil {
+		subCh, unsub = s.fsServer.Tasks.Subscribe()
+		defer unsub()
+	}
+	// Event-driven for FileShelf/backup tasks; poll slowly for container tasks & keepalive/auth checks.
+	pollInterval := 2 * time.Second
+	if strings.HasPrefix(id, "container:") {
+		pollInterval = 500 * time.Millisecond
+	}
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	last := ""
-	iteration := 0
+	lastAuthCheck := time.Now()
+	lastPing := time.Now()
 	for {
-		if !s.cfg.Demo {
+		if !s.cfg.Demo && time.Since(lastAuthCheck) >= 10*time.Second {
 			current, err := s.fsServer.Auth.AuthenticateRequest(r)
 			if err != nil || current == nil || current.ID != user.ID || current.Role != user.Role {
 				return
 			}
+			lastAuthCheck = time.Now()
 		}
 		value, found := selected()
 		if !found {
@@ -292,19 +306,24 @@ func (s *Server) workspaceTasks(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 			last = string(encoded)
-		} else if iteration%30 == 0 {
+			lastPing = time.Now()
+		} else if time.Since(lastPing) >= 15*time.Second {
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
+			lastPing = time.Now()
 		}
 		if task, ok := value.(workspaceTask); ok && !taskActive(task.Status) {
 			return
 		}
-		iteration++
 		select {
 		case <-r.Context().Done():
 			return
+		case _, ok := <-subCh:
+			if !ok {
+				subCh = nil
+			}
 		case <-ticker.C:
 		}
 	}

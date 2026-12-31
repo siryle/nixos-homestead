@@ -125,13 +125,12 @@ let
     text = ''
       set -euo pipefail
       ${emitSnapraidAlert}
-      check_mounts "sync" || exit 1
-
       exec 9>${lib.escapeShellArg lockFile}
       if ! flock -n 9; then
         echo "Another SnapRAID job is already running; skipping sync." >&2
         exit 0
       fi
+      check_mounts "sync" || exit 1
 
       diff_rc=0
       diff_out="$(mktemp)"
@@ -191,13 +190,12 @@ let
     text = ''
       set -euo pipefail
       ${emitSnapraidAlert}
-      check_mounts "scrub" || exit 1
-
       exec 9>${lib.escapeShellArg lockFile}
       if ! flock -n 9; then
         echo "Another SnapRAID job is already running; skipping scrub." >&2
         exit 0
       fi
+      check_mounts "scrub" || exit 1
 
       scrub_rc=0
       snapraid scrub -p ${toString cfg.scrubPercent} -o ${toString cfg.scrubOlderThanDays} || scrub_rc=$?
@@ -257,7 +255,8 @@ lib.mkIf cfg.enable {
 
   systemd.services.harbordesk-snapraid-sync = {
     description = "SnapRAID parity sync with HarborDesk alert reporting";
-    after = [ "homelab-storage-ready.service" ];
+    after = [ "local-fs.target" "homelab-storage-ready.service" ]
+      ++ lib.optional homestead.harbordesk.enable "harbordesk-storage-mount.service";
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${snapraidSyncScript}/bin/harbordesk-snapraid-sync";
@@ -290,7 +289,8 @@ lib.mkIf cfg.enable {
 
   systemd.services.harbordesk-snapraid-scrub = lib.mkIf cfg.scrubEnable {
     description = "SnapRAID scrub with HarborDesk alert reporting";
-    after = [ "homelab-storage-ready.service" ];
+    after = [ "local-fs.target" "homelab-storage-ready.service" ]
+      ++ lib.optional homestead.harbordesk.enable "harbordesk-storage-mount.service";
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${snapraidScrubScript}/bin/harbordesk-snapraid-scrub";

@@ -573,14 +573,20 @@ func (m *Manager) ResolveDownload(ctx context.Context, mount *store.Mount, relPa
 // SMB Seekable Range streaming, and 115 server-side proxy streaming cleanly.
 // A valid Content-Range must also match the interval requested by the client.
 func matchesProxyRange(header string, start, end, size int64) bool {
-	value, ok := strings.CutPrefix(header, "bytes=")
-	if !ok {
+	trimmed := strings.TrimSpace(header)
+	if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "bytes=") {
 		return false
 	}
-	left, right, ok := strings.Cut(strings.TrimSpace(value), "-")
+	value := strings.TrimSpace(trimmed[6:])
+	if strings.Contains(value, ",") {
+		return false
+	}
+	left, right, ok := strings.Cut(value, "-")
 	if !ok || size <= 0 {
 		return false
 	}
+	left = strings.TrimSpace(left)
+	right = strings.TrimSpace(right)
 	if left == "" {
 		count, err := strconv.ParseInt(right, 10, 64)
 		return err == nil && count > 0 && start == max(size-count, 0) && end == size-1
@@ -590,10 +596,39 @@ func matchesProxyRange(header string, start, end, size int64) bool {
 		return false
 	}
 	if right == "" {
-		return end == size-1
+		// Compliant CDNs may cap a single 206 chunk for open-ended "bytes=N-" requests.
+		return end >= start && end < size
 	}
 	last, err := strconv.ParseInt(right, 10, 64)
 	return err == nil && end == min(last, size-1)
+}
+
+func capOpenEndedProxyRange(header string, size int64) string {
+	const proxyMediaChunkBytes int64 = 32 << 20
+	if size <= maxProxyFileBytes {
+		return header
+	}
+	trimmed := strings.TrimSpace(header)
+	if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "bytes=") {
+		return header
+	}
+	value := strings.TrimSpace(trimmed[6:])
+	if strings.Contains(value, ",") {
+		return header
+	}
+	left, right, ok := strings.Cut(value, "-")
+	if !ok || strings.TrimSpace(right) != "" {
+		return header
+	}
+	first, err := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+	if err != nil || first < 0 || first >= size {
+		return header
+	}
+	if size-first <= maxProxyFileBytes {
+		return header
+	}
+	end := min(first+proxyMediaChunkBytes-1, size-1)
+	return fmt.Sprintf("bytes=%d-%d", first, end)
 }
 
 func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *DownloadTarget, download bool) {
@@ -644,8 +679,13 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		upstreamRange := ""
 		for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
 			if v := r.Header.Get(h); v != "" {
+				if h == "Range" {
+					v = capOpenEndedProxyRange(v, target.Size)
+					upstreamRange = v
+				}
 				req.Header.Set(h, v)
 			}
 		}
@@ -674,7 +714,11 @@ func (m *Manager) ServeDownload(w http.ResponseWriter, r *http.Request, target *
 				cr := resp.Header.Get("Content-Range")
 				n, err := fmt.Sscanf(cr, "bytes %d-%d/%d", &start, &end, &size)
 				expected = end - start + 1
-				partial = err == nil && n == 3 && cr == fmt.Sprintf("bytes %d-%d/%d", start, end, size) && start >= 0 && end >= start && end < size && size == target.Size && matchesProxyRange(r.Header.Get("Range"), start, end, size) && (resp.ContentLength < 0 || resp.ContentLength == expected)
+				checkRange := upstreamRange
+				if checkRange == "" {
+					checkRange = r.Header.Get("Range")
+				}
+				partial = err == nil && n == 3 && cr == fmt.Sprintf("bytes %d-%d/%d", start, end, size) && start >= 0 && end >= start && end < size && size == target.Size && matchesProxyRange(checkRange, start, end, size) && (resp.ContentLength < 0 || resp.ContentLength == expected)
 			}
 			if (!full && !partial) || expected < 0 {
 				http.Error(w, "上游返回的文件信息异常", http.StatusBadGateway)

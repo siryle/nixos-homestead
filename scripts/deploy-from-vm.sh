@@ -452,7 +452,7 @@ if [ "$BUILD_ISO" -eq 1 ]; then
     mv -f "${dir}/${ISO_NAME}.tmp" "${dir}/${ISO_NAME}"
     printf '%s  %s\n' "$ACTUAL_SHA" "$ISO_NAME" > "${dir}/${ISO_NAME}.sha256.tmp"
     mv -f "${dir}/${ISO_NAME}.sha256.tmp" "${dir}/${ISO_NAME}.sha256"
-    printf 'commit=%s\nversion=%s\nsha256=%s\n' "$COMMIT" "$(cat "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")" "$ACTUAL_SHA" > "${dir}/${ISO_NAME}.release.tmp"
+    printf 'commit=%s\nversion=%s\nsha256=%s\n' "$COMMIT" "$(tr -d '\r\n' < "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")" "$ACTUAL_SHA" > "${dir}/${ISO_NAME}.release.tmp"
     mv -f "${dir}/${ISO_NAME}.release.tmp" "${dir}/${ISO_NAME}.release"
     echo "    Exported ISO to ${dir}/${ISO_NAME} (+ .sha256)"
   done
@@ -536,7 +536,7 @@ MISSING_COUNT=$(sq "$MISSING_COUNT")
 SKIP_LEGACY_DB_CHECK=$(sq "$SKIP_LEGACY_DB_CHECK")
 AUTO_ROLLBACK=$(sq "$AUTO_ROLLBACK")
 REVISION=$(sq "$COMMIT")
-HD_VERSION=$(sq "$(cat "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")")
+HD_VERSION=$(sq "$(tr -d '\r\n' < "$REPO_ROOT/nixos/packages/harbordesk/src/VERSION")")
 EOF
   cat "$REPO_ROOT/scripts/apply-release.sh" >> "$LOCAL_APPLY_SH"
   scp "${PROD_SSH_OPTS[@]}" "$LOCAL_APPLY_SH" "${PROD_TARGET}:${PROD_TMP}/apply.sh"
@@ -544,7 +544,7 @@ EOF
   if [ -n "$SUDO_PASSWORD_FILE" ]; then
     head -n1 "$SUDO_PASSWORD_FILE" | tr -d '\r' | ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo -S -p '' bash $(sq "${PROD_TMP}/apply.sh")"
   else
-    ssh "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/apply.sh")"
+    ssh -t "${PROD_SSH_OPTS[@]}" "$PROD_TARGET" "sudo bash $(sq "${PROD_TMP}/apply.sh")"
   fi
 
 

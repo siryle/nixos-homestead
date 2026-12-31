@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 )
 
 type Status string
@@ -61,6 +62,7 @@ type Manager struct {
 	running     int
 	concurrency int
 	rate        int64
+	limiter     *rate.Limiter
 	queue       []job
 	mu          sync.RWMutex
 	tasks       map[string]*Task
@@ -77,6 +79,7 @@ type Manager struct {
 func NewManager() *Manager {
 	return &Manager{
 		concurrency: maxRunning,
+		limiter:     rate.NewLimiter(rate.Inf, 1<<20),
 		tasks:       make(map[string]*Task),
 		subs:        make(map[chan []Task]struct{}),
 		lastHit:     make(map[string]time.Time),
@@ -151,31 +154,24 @@ func (m *Manager) StartOnMountsWithDrop(userID int64, typ, title, detail string,
 		started := time.Now()
 		ctx = context.WithValue(ctx, progressKey{}, &itemProgress{m, t.ID})
 		var last int64
-		mark := started
 		err := fn(ctx, func(done, total int64) {
 			if t.CanPause {
 				m.mu.RLock()
-				gate, rate := t.gate, m.rate
+				gate := t.gate
 				m.mu.RUnlock()
 				if gate != nil {
 					select {
 					case <-gate:
-						mark = time.Now()
 					case <-ctx.Done():
 						return
 					}
 				}
-				if rate > 0 && done > last && done < total {
-					delay := time.Duration(float64(done-last)/float64(rate)*float64(time.Second)) - time.Since(mark)
-					if delay > 0 {
-						select {
-						case <-time.After(delay):
-						case <-ctx.Done():
-							return
-						}
+				if done > last && done < total {
+					if err := m.WaitRate(ctx, done-last); err != nil {
+						return
 					}
 				}
-				mark, last = time.Now(), done
+				last = done
 			}
 			m.mu.Lock()
 			if cur, ok := m.tasks[t.ID]; ok {
@@ -260,6 +256,9 @@ func (m *Manager) trimLocked() {
 	finished := 0
 	for _, id := range m.order {
 		t := m.tasks[id]
+		if t == nil {
+			continue
+		}
 		if t.Status != StatusRunning && t.Status != StatusQueued {
 			finished++
 			if finished > historyLimit {

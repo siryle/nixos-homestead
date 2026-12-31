@@ -21,6 +21,7 @@ export interface DesktopWinState {
 interface DesktopWindowProps {
   win: DesktopWinState;
   focused: boolean;
+  occluded?: boolean;
   onFocus: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
@@ -52,6 +53,7 @@ function detectSnapZone(clientX: number, clientY: number): SnapZone {
 export function DesktopWindow({
   win,
   focused,
+  occluded = false,
   onFocus,
   onMinimize,
   onToggleMaximize,
@@ -264,7 +266,7 @@ export function DesktopWindow({
 
       {/* Window Content (stays mounted while minimized to preserve PTY/state) */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--surface-solid)]">
-        <WindowVisibilityContext.Provider value={!win.minimized}>
+        <WindowVisibilityContext.Provider value={!win.minimized && !occluded}>
           {children}
         </WindowVisibilityContext.Provider>
       </div>

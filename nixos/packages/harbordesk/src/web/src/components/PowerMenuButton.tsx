@@ -16,8 +16,12 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
   const [confirmText, setConfirmText] = useState('');
   const revision = useRef(0);
 
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+
   useEffect(() => {
     const onOpenPower = () => {
+      if (busyRef.current) return;
       setOverview(null);
       setLoadError('');
       setError('');
@@ -33,33 +37,35 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
     if (!open || busy) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    let controller: AbortController | null = null;
     async function load() {
       if (typeof document !== 'undefined' && document.hidden) {
         if (!stopped) timer = setTimeout(() => void load(), 2000);
         return;
       }
       const current = ++revision.current;
+      controller?.abort();
+      controller = new AbortController();
       try {
-        const data = await fetchSystemOverview();
+        const data = await fetchSystemOverview(controller.signal);
         if (!stopped && current === revision.current) { setOverview(data); setLoadError(''); }
       } catch (e) {
-        if (!stopped && current === revision.current) setLoadError((e as Error).message);
+        if (!stopped && current === revision.current && (e as Error).name !== 'AbortError') {
+          setLoadError((e as Error).message);
+        }
       } finally {
         if (!stopped) timer = setTimeout(() => void load(), 2000);
       }
     }
     void load();
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => { stopped = true; clearTimeout(timer); controller?.abort(); };
   }, [open, busy]);
 
   useVisibilityPoll(
     () => {
       setOverview((prev) => {
         if (!prev?.power.pending) return prev;
-        const remainingSec =
-          typeof prev.power.executeAtUnix === 'number' && prev.power.executeAtUnix > 0
-            ? Math.max(0, Math.ceil(prev.power.executeAtUnix - Date.now() / 1000))
-            : Math.max(0, (prev.power.remainingSec ?? 0) - 1);
+        const remainingSec = Math.max(0, (prev.power.remainingSec ?? 0) - 1);
         return remainingSec === prev.power.remainingSec
           ? prev
           : { ...prev, power: { ...prev.power, remainingSec } };
@@ -121,7 +127,7 @@ export function PowerMenuButton({ className = buttonClass }: { className?: strin
       <div className="flex flex-col gap-4 text-xs">
         <p className="m-0">确认后将在 5 秒倒计时结束时{action === 'reboot' ? '重启' : '关闭'}服务器，期间可取消。</p>
         <label className="flex flex-col gap-2"><span>请输入 {action === 'reboot' ? 'REBOOT' : 'POWEROFF'} 确认</span><input className={`${fieldClass} font-mono`} placeholder={action === 'reboot' ? 'REBOOT' : 'POWEROFF'} value={confirmText} onChange={e => setConfirmText(e.target.value)} /></label>
-        {error && <p role="alert" className="m-0 text-[var(--danger)]">{error}</p>}
+        {(error || loadError) && <p role="alert" className="m-0 text-[var(--danger)]">{error || loadError}</p>}
       </div>
     </Modal>}
   </>;

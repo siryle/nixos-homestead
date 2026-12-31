@@ -589,3 +589,56 @@ test('Office expansion limits and real PPTX text position survive parsing', asyn
     /解压体积/,
   );
 });
+
+test('DOCX sanitizer blocks nested @import, image-set, svg use href, and fixed overlay; DocxPreview uses sandboxed iframe', async () => {
+  const { sanitizeRenderedDocxContainer } = await loadTsModule('src/lib/officeFetch.ts');
+  const root = document.createElement('div');
+  const styleEl = document.createElement('div');
+  styleEl.innerHTML = `<style>@@import;import "https://evil.example/a.css"; .x { background-image: image-set("https://evil.example/p.png" 1x); }</style>`;
+  root.innerHTML = `<div style="position: fixed; inset: 0; z-index: 99999; color: red"><svg><use href="https://evil.example/x.svg#a"></use></svg></div>`;
+  sanitizeRenderedDocxContainer(root, styleEl);
+  assert.doesNotMatch(styleEl.textContent || '', /@import/i);
+  assert.doesNotMatch(styleEl.textContent || '', /evil\.example/i);
+  assert.doesNotMatch(root.firstElementChild?.getAttribute('style') || '', /position|z-index/i);
+  assert.equal(root.querySelector('use')?.getAttribute('href'), null);
+
+  const docxSrc = readFileSync(resolve(webRoot, 'src/components/DocxPreview.tsx'), 'utf8');
+  assert.match(docxSrc, /sandbox="allow-popups allow-popups-to-escape-sandbox"/);
+  assert.match(docxSrc, /srcDoc=\{srcDoc\}/);
+});
+
+test('renderMarkdownSafe blocks input tags, remote image beacons, and protocol-relative blank links', async () => {
+  const { renderMarkdownSafe } = await loadTsModule('src/lib/markdown.ts');
+  const html = renderMarkdownSafe(
+    '![track](https://evil.example/beacon.png)\n\n<input type="password" />\n\n<a href="//evil.example" target="_blank">go</a>',
+  );
+  assert.doesNotMatch(html, /evil\.example\/beacon\.png/i);
+  assert.doesNotMatch(html, /<input\b/i);
+  assert.match(html, /rel="noopener noreferrer"/);
+});
+
+test('SlideChart tolerates missing values and empty area series without crashing', async () => {
+  const { SlideChart } = await loadTsModule('src/components/SlideChart.tsx');
+  const res = SlideChart({
+    chart: {
+      chartType: 'areaChart',
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 120,
+      data: [{ key: 'A', values: [{ x: 0, y: 10 }] }, { key: 'B', values: [] }],
+    },
+  });
+  assert.ok(res);
+  const broken = SlideChart({
+    chart: {
+      chartType: 'barChart',
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 120,
+      data: [{ key: 'Bad' }],
+    },
+  });
+  assert.ok(broken);
+});

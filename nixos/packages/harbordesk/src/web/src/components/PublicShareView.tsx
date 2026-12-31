@@ -17,15 +17,17 @@ const DxfPreview = lazy(() =>
 );
 
 type ShareInfo = {
-  share: { collect?:boolean; maxDownloads?:number; name: string; isDir: boolean; allowDownload: boolean };
+  share: { collect?: boolean; maxDownloads?: number; name: string; isDir: boolean; allowDownload: boolean };
   unlocked: boolean;
   kind: string;
+  ext?: string;
 };
 type SharedFile = {
   name: string;
   relPath: string;
   isDir: boolean;
   kind: string;
+  ext?: string;
 };
 export function PublicShareView({ token }: { token: string }) {
   const base = '/api/public/shares/' + encodeURIComponent(token);
@@ -53,6 +55,7 @@ export function PublicShareView({ token }: { token: string }) {
             relPath: '',
             isDir: false,
             kind: data.kind,
+            ext: data.ext,
           });
       })
       .catch((e) => {
@@ -89,8 +92,17 @@ export function PublicShareView({ token }: { token: string }) {
       sub: file.relPath,
       ...(download ? { download: '1' } : {}),
     });
+  const previewExt = (
+    preview?.ext ||
+    (preview?.name.includes('.') ? preview.name.split('.').pop() : '') ||
+    ''
+  ).toLowerCase();
+  const isSharedDocx = Boolean(preview && (preview.kind === 'docx' || previewExt === 'docx'));
+  const isSharedXlsx = Boolean(preview && (preview.kind === 'xlsx' || previewExt === 'xlsx'));
+  const isSharedPptx = Boolean(preview && (preview.kind === 'pptx' || previewExt === 'pptx'));
+  const isSharedDxf = Boolean(preview && (preview.kind === 'dxf' || preview.kind === 'cad' || previewExt === 'dxf'));
   const isSharedMarkdown = Boolean(
-    preview && /\.(md|markdown|mdx)$/i.test(preview.name),
+    preview && (previewExt === 'md' || previewExt === 'markdown' || previewExt === 'mdx'),
   );
   const renderedMarkdown = useMemo(
     () => (isSharedMarkdown ? renderMarkdownSafe(text) : ''),
@@ -99,8 +111,13 @@ export function PublicShareView({ token }: { token: string }) {
   useEffect(() => {
     if (
       !preview ||
+      isSharedDocx ||
+      isSharedXlsx ||
+      isSharedPptx ||
+      isSharedDxf ||
       (preview.kind !== 'code' &&
-        !/\.(md|markdown|mdx|txt|json|ya?ml|conf|log)$/i.test(preview.name))
+        !isSharedMarkdown &&
+        !/^(txt|json|ya?ml|conf|log)$/i.test(previewExt))
     )
       return;
     const controller = new AbortController();
@@ -314,7 +331,7 @@ export function PublicShareView({ token }: { token: string }) {
                       className="w-full h-[75vh] border-0 bg-white block"
                     />
                   </div>
-                ) : preview.kind === 'docx' || /\.docx$/i.test(preview.name) ? (
+                ) : isSharedDocx ? (
                   <div className="h-[75vh] min-h-[420px] flex flex-col">
                     <Suspense
                       fallback={
@@ -326,7 +343,7 @@ export function PublicShareView({ token }: { token: string }) {
                       <DocxPreview url={raw(preview)} name={preview.name} />
                     </Suspense>
                   </div>
-                ) : preview.kind === 'xlsx' || /\.xlsx$/i.test(preview.name) ? (
+                ) : isSharedXlsx ? (
                   <div className="h-[75vh] min-h-[420px] flex flex-col">
                     <Suspense
                       fallback={
@@ -338,7 +355,7 @@ export function PublicShareView({ token }: { token: string }) {
                       <XlsxPreview url={raw(preview)} name={preview.name} />
                     </Suspense>
                   </div>
-                ) : preview.kind === 'pptx' || /\.pptx$/i.test(preview.name) ? (
+                ) : isSharedPptx ? (
                   <div className="h-[75vh] min-h-[420px] flex flex-col">
                     <Suspense
                       fallback={
@@ -350,7 +367,7 @@ export function PublicShareView({ token }: { token: string }) {
                       <PptxPreview url={raw(preview)} name={preview.name} />
                     </Suspense>
                   </div>
-                ) : preview.kind === 'dxf' || /\.dxf$/i.test(preview.name) ? (
+                ) : isSharedDxf ? (
                   <div className="h-[75vh] min-h-[420px] flex flex-col">
                     <Suspense
                       fallback={
@@ -365,9 +382,8 @@ export function PublicShareView({ token }: { token: string }) {
                 ) : preview.kind === 'audio' ? (
                   <audio controls src={raw(preview)} />
                 ) : preview.kind === 'code' ||
-                  /\.(md|markdown|mdx|txt|json|ya?ml|conf|log)$/i.test(
-                    preview.name,
-                  ) ? (
+                  isSharedMarkdown ||
+                  /^(txt|json|ya?ml|conf|log)$/i.test(previewExt) ? (
                   isSharedMarkdown ? (
                     <article
                       className="markdown-body rounded-xl bg-[var(--surface)] p-6"

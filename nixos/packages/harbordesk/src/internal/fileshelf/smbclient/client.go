@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -534,10 +535,19 @@ func (c *Conn) Walk(ctx context.Context, rel string, fn func(childRel string, in
 			childRel = rel + "/" + name
 		}
 		if err := fn(childRel, info); err != nil {
+			if errors.Is(err, filepath.SkipDir) {
+				if info.IsDir() {
+					continue
+				}
+				return nil
+			}
 			return err
 		}
 		if info.IsDir() {
 			if err := c.Walk(ctx, childRel, fn); err != nil {
+				if errors.Is(err, filepath.SkipDir) {
+					continue
+				}
 				return err
 			}
 		}

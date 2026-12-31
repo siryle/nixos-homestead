@@ -244,6 +244,10 @@ func (s *Server) handleSaveText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if len(encoded) > textLimit {
+		writeError(w, http.StatusRequestEntityTooLarge, "编码后的文本不能超过 4 MiB")
+		return
+	}
 	m, _, cleanRel, code, msg := s.resolveMountAccess(r, req.MountID, req.Path, true)
 	if code != 0 {
 		writeError(w, code, msg)
@@ -262,13 +266,20 @@ type downloadProgress struct {
 	ctx    context.Context
 	done   int64
 	status int
+	wait   func(context.Context, int64) error
 	update func(int64)
 }
 
-func (w *downloadProgress) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *downloadProgress) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *downloadProgress) WriteHeader(code int)        { w.status = code; w.ResponseWriter.WriteHeader(code) }
 func (w *downloadProgress) Write(p []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if w.wait != nil && len(p) > 0 {
+		if err := w.wait(w.ctx, int64(len(p))); err != nil {
+			return 0, err
+		}
 	}
 	n, err := w.ResponseWriter.Write(p)
 	w.done += int64(n)
@@ -297,11 +308,11 @@ func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		id := s.Tasks.BeginDownload(currentUser(r).ID, cleanRel, target.Size, cancel)
-		stream := &downloadProgress{ResponseWriter: w, ctx: ctx, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
+		stream := &downloadProgress{ResponseWriter: w, ctx: ctx, wait: s.Tasks.WaitRate, update: func(n int64) { s.Tasks.DownloadProgress(id, n) }}
 		finished := false
 		defer func() {
 			err := ctx.Err()
-			if err == nil && (!finished || stream.status >= 400 || stream.done != target.Size) {
+			if err == nil && stream.status != http.StatusNotModified && (!finished || stream.status >= 400 || stream.done != target.Size) {
 				err = errors.New("下载中断或文件大小不符")
 			}
 			s.Tasks.FinishStream(id, err)

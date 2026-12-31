@@ -111,7 +111,7 @@ let
     if [ -z "$raw_logs" ]; then
       body="No recent journal entries available for $unit."
     else
-      body="$(printf '%s' "$raw_logs" | ${pkgs.coreutils}/bin/head -c 3500)"
+      body="$(printf '%s' "$raw_logs" | ${pkgs.coreutils}/bin/head -c 3500 | ${pkgs.glibc.bin}/bin/iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || printf '%s' "$raw_logs" | ${pkgs.coreutils}/bin/head -c 3500)"
       raw_len="$(printf '%s' "$raw_logs" | ${pkgs.coreutils}/bin/wc -c)"
       if [ "$raw_len" -gt 3500 ]; then
         body="$body

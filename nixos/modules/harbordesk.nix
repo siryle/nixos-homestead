@@ -155,6 +155,7 @@ let
         owner_ug="$(${pkgs.coreutils}/bin/stat -c '%u:%g' -- "$directory")"
         if [ "$owner_ug" != "$admin_uid:$admin_gid" ] && ! ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg adminName} -- ${pkgs.coreutils}/bin/test -w "$directory" -a -x "$directory"; then
           echo "ERROR: $directory is owned by $owner_ug and not writable by ${adminName} ($admin_uid:$admin_gid). Fix ownership manually if migrating UID/GID (auto-chown is disabled)." >&2
+          exit 1
         fi
       fi
     done
@@ -340,25 +341,15 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       TimeoutStopSec = "45s";
       UMask = "0007";
       # Allow privileged HTTP ports without running the workbench as root.
-      # Do NOT set NoNewPrivileges=true, restrict CapabilityBoundingSet, or enable
-      # ProtectSystem/ProtectHome here: the built-in web terminal runs as a child
-      # process and must allow admins to run `sudo -i` / `su` with /etc and /root access.
+      # Do NOT enable systemd directives that implicitly force PR_SET_NO_NEW_PRIVS=1
+      # on non-root units (such as NoNewPrivileges=true, ProtectKernel*, Restrict*,
+      # LockPersonality, SystemCallArchitectures, ProtectSystem/ProtectHome): the
+      # built-in web terminal runs as a child process and must allow admins to run
+      # `sudo -i` / `su` with /etc and /root access.
       AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
       NoNewPrivileges = false;
       PrivateTmp = true;
       # Do NOT enable PrivateDevices=true: local terminal PTY needs /dev/ptmx and /dev/pts/*.
-      ProtectHostname = true;
-      ProtectClock = true;
-      ProtectKernelTunables = true;
-      ProtectKernelModules = true;
-      ProtectKernelLogs = true;
-      ProtectControlGroups = true;
-      RestrictNamespaces = true;
-      LockPersonality = true;
-      RestrictRealtime = true;
-      RestrictSUIDSGID = true;
-      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
-      SystemCallArchitectures = "native";
     };
   };
 }

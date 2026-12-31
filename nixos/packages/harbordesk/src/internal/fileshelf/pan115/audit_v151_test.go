@@ -7,16 +7,16 @@ import (
 )
 
 func TestNormalizeUACacheKeyAndSafeTransports(t *testing.T) {
-	ua1 := normalizeUACacheKey("Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.1 noise-1")
-	ua2 := normalizeUACacheKey("Mozilla/5.0 (Windows NT 10.0) Chrome/121.0.9999.0 noise-9999")
-	if ua1 != ua2 || ua1 != "chrome" {
-		t.Fatalf("expected noisy Chrome UAs to share bucket, got %q and %q", ua1, ua2)
+	ua1 := normalizeUACacheKey("Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.1")
+	ua2 := normalizeUACacheKey("Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/121.0.0.0")
+	if ua1 == ua2 || len(ua1) != 16 || len(ua2) != 16 {
+		t.Fatalf("expected distinct UAs to have distinct 16-hex cache keys (115 binds URLs to exact UA), got %q and %q", ua1, ua2)
 	}
-	if got := normalizeUACacheKey("RandomScanner/99999"); got != "other" {
-		t.Fatalf("expected unknown UA bucket 'other', got %q", got)
+	if ua1 != normalizeUACacheKey("  Mozilla/5.0 (Windows NT 10.0) Chrome/120.0.0.1  ") {
+		t.Fatal("expected identical UAs (trimmed) to share cache key")
 	}
-	if got := normalizeUACacheKey("ArbitraryJunk/12345"); got != "other" {
-		t.Fatalf("expected unknown UA bucket 'other', got %q", got)
+	if normalizeUACacheKey("") != normalizeUACacheKey(defaultUserAgent) {
+		t.Fatal("expected empty UA to map to defaultUserAgent cache key")
 	}
 
 	metaRedirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +26,7 @@ func TestNormalizeUACacheKeyAndSafeTransports(t *testing.T) {
 
 	c := NewClient()
 	if _, err := c.httpClient.Get(metaRedirect.URL); err == nil {
-		t.Fatal("expected pan115 client to block redirect to 169.254.169.254")
+		t.Fatal("expected pan115 client to block loopback/private and metadata targets")
 	}
 
 	qr := NewQRManager()

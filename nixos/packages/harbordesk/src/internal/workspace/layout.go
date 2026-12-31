@@ -142,20 +142,6 @@ func (l *Layout) Archive() error {
 	return nil
 }
 
-// RebaseCertificate is retained for legacy Linky migration compatibility.
-func (l *Layout) RebaseCertificate(path string) string {
-	if path == "" {
-		return path
-	}
-	for _, old := range []string{filepath.Join(l.Root, "linky", "ssl"), filepath.Join(l.Legacy("linky"), "ssl")} {
-		rel, err := filepath.Rel(old, path)
-		if err == nil && safeRelative(rel) {
-			return filepath.Join(l.Root, "certificates", rel)
-		}
-	}
-	return path
-}
-
 func AtomicWrite(path string, data []byte) error {
 	return fsutil.AtomicWrite(path, data, 0o600)
 }

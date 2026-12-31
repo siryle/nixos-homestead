@@ -556,8 +556,7 @@ function renderBaseElement(el: BaseElement, key: string) {
       return renderTableNode(el, key);
     case 'chart':
       if (/^(line|bar|pie|area|doughnut)/.test(el.chartType)) {
-        const drawing = SlideChart({chart:el});
-        if (drawing) return <div key={key} style={{display:"contents"}}>{drawing}</div>;
+        return <SlideChart key={key} chart={el} fallback={renderChartPlaceholder(el, `${key}-fb`)} />;
       }
       return renderChartPlaceholder(el, key);
     case 'math': {
@@ -650,7 +649,7 @@ function renderElement(el: PptxElement, key: string) {
           transform: elementTransform(g.rotate, g.isFlipH, g.isFlipV),
         }}
       >
-        {g.elements.map((child, idx) => renderBaseElement(child, `${key}-g-${idx}`))}
+        {g.elements.map((child, idx) => renderElement(child as PptxElement, `${key}-g-${idx}`))}
       </div>
     );
   }
@@ -775,6 +774,10 @@ function parseSlides(buffer: ArrayBuffer, signal: AbortSignal): Promise<ParsedDe
       cleanup();
       reject(new Error(event.message || '预览进程启动失败'));
     };
+    worker.onmessageerror = () => {
+      cleanup();
+      reject(new Error('预览数据反序列化失败'));
+    };
     worker.onmessage = ({
       data,
     }: MessageEvent<{ deck: ParsedDeck; posters: Record<string, string>; error?: string }>) => {
@@ -784,10 +787,16 @@ function parseSlides(buffer: ArrayBuffer, signal: AbortSignal): Promise<ParsedDe
         return;
       }
       try {
+        const posters = data.posters && typeof data.posters === 'object' ? data.posters : {};
         const addPoster = (elements?: PptxElement[]) => {
           for (const el of elements ?? []) {
             if (el.type === 'group') addPoster(el.elements);
-            if (el.type === 'video' || el.type === 'audio') el.blob = data.posters[el.ref] ?? '';
+            if (el.type === 'video' || el.type === 'audio') {
+              el.blob =
+                typeof el.ref === 'string' && Object.prototype.hasOwnProperty.call(posters, el.ref)
+                  ? posters[el.ref]
+                  : '';
+            }
           }
         };
         for (const slide of data.deck.slides) {
@@ -819,9 +828,11 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
+  const convertedSlidesRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     const controller = new AbortController();
+    convertedSlidesRef.current = new Set([0]);
     setLoading(true);
     setError('');
     setDeck(null);
@@ -868,14 +879,21 @@ export function PptxPreview({ url, name }: PptxPreviewProps) {
     if (!deck) return;
     const ac = new AbortController();
     const pending = [slideIdx, slideIdx + 1, slideIdx - 1].filter(
-      (i) => deck.slides[i] && collectMetafileRefs([deck.slides[i]]).length,
+      (i) =>
+        !convertedSlidesRef.current.has(i) &&
+        deck.slides[i] &&
+        collectMetafileRefs([deck.slides[i]]).length > 0,
     );
     if (!pending.length) return;
     void (async () => {
       for (const i of pending) {
         const slide = structuredClone(deck.slides[i]);
+        const beforeRefs = collectMetafileRefs([slide]).length;
         await convertMetafilesInSlides([slide], ac.signal);
         if (ac.signal.aborted) return;
+        convertedSlidesRef.current.add(i);
+        const afterRefs = collectMetafileRefs([slide]).length;
+        if (afterRefs === beforeRefs) continue;
         setDeck((old) =>
           old && old.slides[i] === deck.slides[i]
             ? { ...old, slides: old.slides.map((s, idx) => (idx === i ? slide : s)) }

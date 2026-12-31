@@ -133,7 +133,9 @@ final class AppState {
         activeProfile = profile
         ServerProfileStore.saveActiveId(profile.id)
         if let url = profile.normalizedURL {
-            api.clearCookies()
+            let old = api
+            old.clearCookies()
+            old.invalidateSessions()
             api = HarborDeskAPI(baseURL: url)
             if let cookie = KeychainStore.get(account: KeychainStore.sessionCookieKey(for: profile.id)) {
                 api.restoreSessionCookie(cookie)
@@ -190,47 +192,58 @@ final class AppState {
         guard let url = HDFormat.normalizeServerURL(serverURL) else {
             throw HarborDeskAPIError.invalidURL
         }
-        self.api.clearCookies()
-        let api = HarborDeskAPI(baseURL: url)
+        let nextAPI = HarborDeskAPI(baseURL: url)
+        do {
+            var st = try await nextAPI.fetchStatus()
+            let demoMode = st.demo == true
 
-        let st = try await api.fetchStatus()
-        status = st
-        isDemo = st.demo == true
+            let user: AuthUser
+            var issuedToken: String?
+            if demoMode {
+                user = AuthUser(id: 0, username: username.isEmpty ? "admin" : username, role: "admin")
+            } else {
+                let loginRes = try await nextAPI.login(username: username, password: password, totpCode: totpCode)
+                user = loginRes.user
+                issuedToken = loginRes.token ?? nextAPI.currentSessionCookieValue()
+                if let authedStatus = try? await nextAPI.fetchStatus() {
+                    st = authedStatus
+                }
+            }
 
-        let user: AuthUser
-        var issuedToken: String?
-        if isDemo {
-            user = AuthUser(id: 0, username: username.isEmpty ? "admin" : username, role: "admin")
-        } else {
-            let loginRes = try await api.login(username: username, password: password, totpCode: totpCode)
-            user = loginRes.user
-            issuedToken = loginRes.token ?? api.currentSessionCookieValue()
-        }
+            let oldAPI = self.api
+            oldAPI.clearCookies()
+            oldAPI.invalidateSessions()
+            self.api = nextAPI
+            self.status = st
+            self.isDemo = demoMode
 
-        self.api = api
-        let key = ServerProfile.identity(url, user.username)
-        let profileID = profiles.first(where: { $0.identity == key })?.id ?? UUID().uuidString
-        let updatedProfile = ServerProfile(
-            id: profileID,
-            name: st.hostname?.isEmpty == false ? st.hostname! : (url.host ?? "NAS"),
-            baseURL: url.absoluteString,
-            username: user.username
-        )
-        if let token = issuedToken, !token.isEmpty {
-            api.restoreSessionCookie(token)
-            KeychainStore.set(token, account: KeychainStore.sessionCookieKey(for: updatedProfile.id))
-        }
-        upsertProfile(updatedProfile, preserveActiveSession: true)
-        if rememberPassword && !password.isEmpty {
-            KeychainStore.set(password, account: KeychainStore.passwordKey(for: updatedProfile.id))
-        } else if !rememberPassword {
-            KeychainStore.delete(account: KeychainStore.passwordKey(for: updatedProfile.id))
-        }
+            let key = ServerProfile.identity(url, user.username)
+            let profileID = profiles.first(where: { $0.identity == key })?.id ?? UUID().uuidString
+            let updatedProfile = ServerProfile(
+                id: profileID,
+                name: st.hostname?.isEmpty == false ? st.hostname! : (url.host ?? "NAS"),
+                baseURL: url.absoluteString,
+                username: user.username
+            )
+            if let token = issuedToken, !token.isEmpty {
+                nextAPI.restoreSessionCookie(token)
+                KeychainStore.set(token, account: KeychainStore.sessionCookieKey(for: updatedProfile.id))
+            }
+            upsertProfile(updatedProfile, preserveActiveSession: true)
+            if rememberPassword && !password.isEmpty {
+                KeychainStore.set(password, account: KeychainStore.passwordKey(for: updatedProfile.id))
+            } else if !rememberPassword {
+                KeychainStore.delete(account: KeychainStore.passwordKey(for: updatedProfile.id))
+            }
 
-        currentUser = user
-        await refreshDashboard()
-        if !isDemo {
-            startTaskStream()
+            currentUser = user
+            await refreshDashboard()
+            if !isDemo {
+                startTaskStream()
+            }
+        } catch {
+            nextAPI.invalidateSessions()
+            throw error
         }
     }
 
@@ -240,6 +253,7 @@ final class AppState {
         let previous = api
         api = HarborDeskAPI(baseURL: previous.baseURL)
         HarborDeskAPI.clearPreviewCache()
+        URLCache.shared.removeAllCachedResponses()
         KeychainStore.delete(account: KeychainStore.sessionCookieKey(for: activeProfile.id))
         currentUser = nil
         dockerState = nil
@@ -254,6 +268,7 @@ final class AppState {
         selectedMountId = nil
         try? await previous.logout()
         previous.clearCookies()
+        previous.invalidateSessions()
     }
 
     func refreshDashboard() async {
@@ -296,12 +311,20 @@ final class AppState {
         guard !isDemo, isAuthenticated else { return }
         sseTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { break }
-                for await incoming in self.api.streamTasks() {
+                guard let self, self.isAuthenticated else { break }
+                for await incoming in self.api.streamTasks(onUnauthorized: { [weak self] in
+                    await MainActor.run {
+                        guard let self, self.isAuthenticated else { return }
+                        Task {
+                            await self.signOut()
+                            self.showToast("登录状态已过期，请重新登录", isError: true)
+                        }
+                    }
+                }) {
                     if Task.isCancelled { break }
                     self.tasks = incoming
                 }
-                if Task.isCancelled { break }
+                if Task.isCancelled || !self.isAuthenticated { break }
                 try? await Task.sleep(for: .seconds(5))
             }
         }

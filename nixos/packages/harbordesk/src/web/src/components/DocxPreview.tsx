@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FileText, Loader2, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import { renderAsync } from 'docx-preview';
 import {
@@ -17,21 +17,19 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
   const [zoom, setZoom] = useState(100);
   const [breakPages, setBreakPages] = useState(true);
   const [buffer, setBuffer] = useState<ArrayBuffer | null>(null);
-  const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const styleRef = useRef<HTMLDivElement>(null);
+  const [renderedDoc, setRenderedDoc] = useState<{ styles: string; body: string } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError('');
     setBuffer(null);
+    setRenderedDoc(null);
     setZoom(100);
-    setContentSize({ width: 0, height: 0 });
     void fetchOfficeArrayBuffer(url, controller.signal)
       .then(async (buf) => {
         const { inspectOfficePackage } = await import('../lib/officePackage');
-        await inspectOfficePackage(buf,controller.signal);
+        await inspectOfficePackage(buf, controller.signal);
         if (controller.signal.aborted) return;
         setBuffer(buf);
       })
@@ -45,30 +43,10 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
   }, [url]);
 
   useEffect(() => {
-    const bodyEl = bodyRef.current;
-    if (!bodyEl) return;
-    const measure = () => {
-      const w = bodyEl.scrollWidth || bodyEl.offsetWidth;
-      const h = bodyEl.scrollHeight || bodyEl.offsetHeight;
-      if (w > 0 && h > 0) {
-        setContentSize((cur) =>
-          Math.abs(cur.width - w) < 2 && Math.abs(cur.height - h) < 2
-            ? cur
-            : { width: w, height: h },
-        );
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(bodyEl);
-    return () => ro.disconnect();
-  }, [buffer, breakPages]);
-
-  useEffect(() => {
-    const bodyEl = bodyRef.current;
-    const styleEl = styleRef.current;
-    if (!buffer || !bodyEl || !styleEl) return;
+    if (!buffer) {
+      setRenderedDoc(null);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError('');
@@ -98,19 +76,14 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
       .then(() => {
         if (cancelled) return;
         sanitizeRenderedDocxContainer(tmpBody, tmpStyle);
-        styleEl.replaceChildren(...Array.from(tmpStyle.childNodes));
-        bodyEl.replaceChildren(...Array.from(tmpBody.childNodes));
-        requestAnimationFrame(() => {
-          if (cancelled) return;
-          const w = bodyEl.scrollWidth || bodyEl.offsetWidth;
-          const h = bodyEl.scrollHeight || bodyEl.offsetHeight;
-          if (w > 0 && h > 0) {
-            setContentSize({ width: w, height: h });
-          }
+        setRenderedDoc({
+          styles: tmpStyle.innerHTML,
+          body: tmpBody.innerHTML,
         });
       })
       .catch((e) => {
         if (!cancelled) {
+          setRenderedDoc(null);
           setError(
             e instanceof Error
               ? `Word 文档解析失败：${e.message}`
@@ -127,11 +100,59 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
     };
   }, [buffer, breakPages]);
 
-  const scale = zoom / 100;
-  const scaledWidth =
-    zoom !== 100 && contentSize.width > 0 ? Math.ceil(contentSize.width * scale) : undefined;
-  const scaledHeight =
-    zoom !== 100 && contentSize.height > 0 ? Math.ceil(contentSize.height * scale) : undefined;
+  const srcDoc = useMemo(() => {
+    if (!renderedDoc) return '';
+    const scale = zoom / 100;
+    return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:;" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #e5e7eb;
+    min-height: 100%;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .hd-docx-zoom-root {
+    transform-origin: top center;
+    transform: ${zoom === 100 ? 'none' : `scale(${scale})`};
+  }
+  .hd-docx-stage .hd-docx-wrapper {
+    background: transparent !important;
+    padding: 20px 16px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    gap: 18px !important;
+    width: max-content !important;
+    min-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  .hd-docx-stage .hd-docx-wrapper > section.hd-docx {
+    background: #ffffff !important;
+    color: #111827 !important;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.14) !important;
+    border-radius: 4px !important;
+    margin-bottom: 0 !important;
+    max-width: none !important;
+  }
+  .hd-docx-stage img {
+    max-width: 100%;
+    height: auto;
+  }
+</style>
+${renderedDoc.styles}
+</head>
+<body>
+  <div class="hd-docx-zoom-root">
+    <div class="hd-docx-stage">${renderedDoc.body}</div>
+  </div>
+</body>
+</html>`;
+  }, [renderedDoc, zoom]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col rounded-[14px] border border-[var(--border)] overflow-hidden bg-[var(--surface)]">
@@ -141,7 +162,7 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
           <FileText className="w-4 h-4 text-[#2563EB] shrink-0" />
           <span className="font-medium text-[var(--fg)]">Word 预览</span>
           <span className="px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--surface)] border border-[var(--border)] text-[var(--fg-3)]">
-            只读
+            只读隔离
           </span>
         </div>
 
@@ -189,62 +210,16 @@ export function DocxPreview({ url, name }: DocxPreviewProps) {
         </div>
       </div>
 
-      {/* Scrollable paper canvas + viewport-locked status overlays */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
-        <div className="flex-1 min-h-0 overflow-auto bg-[#e5e7eb] dark:bg-slate-900">
-          <style>{`
-            .hd-docx-stage .hd-docx-wrapper {
-              background: transparent !important;
-              padding: 20px 16px !important;
-              display: flex !important;
-              flex-direction: column !important;
-              align-items: center !important;
-              gap: 18px !important;
-              width: max-content !important;
-              min-width: 100% !important;
-              box-sizing: border-box !important;
-            }
-            .hd-docx-stage .hd-docx-wrapper > section.hd-docx {
-              background: #ffffff !important;
-              color: #111827 !important;
-              box-shadow: 0 4px 18px rgba(15, 23, 42, 0.14) !important;
-              border-radius: 4px !important;
-              margin-bottom: 0 !important;
-              max-width: none !important;
-            }
-            .hd-docx-stage img {
-              max-width: 100%;
-              height: auto;
-            }
-          `}</style>
-          <div ref={styleRef} className="hidden" aria-hidden="true" />
-          <div
-            className="mx-auto"
-            style={
-              zoom === 100
-                ? undefined
-                : {
-                    width: scaledWidth ? `${scaledWidth}px` : undefined,
-                    height: scaledHeight ? `${scaledHeight}px` : undefined,
-                    overflow: 'hidden',
-                  }
-            }
-          >
-            <div
-              className="hd-docx-stage origin-top-left"
-              style={
-                zoom === 100
-                  ? undefined
-                  : {
-                      transform: `scale(${scale})`,
-                      width: contentSize.width ? `${contentSize.width}px` : '100%',
-                    }
-              }
-            >
-              <div ref={bodyRef} className="w-max min-w-full" />
-            </div>
-          </div>
-        </div>
+      {/* Sandboxed iframe paper canvas + viewport-locked status overlays */}
+      <div className="relative flex-1 min-h-0 flex flex-col bg-[#e5e7eb] dark:bg-slate-900">
+        {srcDoc && (
+          <iframe
+            title={`Word 预览：${name}`}
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={srcDoc}
+            className="flex-1 w-full h-full border-0 bg-[#e5e7eb] block"
+          />
+        )}
 
         {loading && (
           <div

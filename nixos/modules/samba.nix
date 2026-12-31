@@ -96,10 +96,10 @@ let
     managed=${lib.escapeShellArg "${dataPath}/syshelper/samba/smb.conf"}
     use_managed=0
     if [ -f "$managed" ]; then
-      ifaces=$(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*(.*)$/\1/p' "$managed" | ${pkgs.coreutils}/bin/head -n1)
+      ifaces=$(${pkgs.gnused}/bin/sed -nE 's/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*(.*)$/\1/p' "$managed" | ${pkgs.coreutils}/bin/head -n1 | ${pkgs.coreutils}/bin/tr ',' ' ')
       use_managed=1
       for iface in $ifaces; do
-        if [ "$iface" != "lo" ] && [ ! -e "/sys/class/net/$iface" ]; then
+        if [ "$iface" != "lo" ] && [[ "$iface" != */* ]] && [ ! -e "/sys/class/net/$iface" ]; then
           use_managed=0
           break
         fi
@@ -256,14 +256,19 @@ lib.mkIf (cfg.storage.enable && cfg.samba.enable) {
       '') (builtins.attrValues sharePaths))
       + ''
 
-        # Apply one-time Samba password created by homelab-install, then remove it.
+        # Apply one-time Samba password created by homelab-install, then remove it only on success.
         if [ -f /etc/homelab/samba-bootstrap.pass ]; then
           IFS= read -r smb_pass < /etc/homelab/samba-bootstrap.pass || smb_pass=""
           if [ -n "$smb_pass" ]; then
             cfg="$(${resolveSmbConfig})"
-            printf '%s\n%s\n' "$smb_pass" "$smb_pass" | ${config.services.samba.package}/bin/smbpasswd -c "$cfg" -s -a ${admin}
+            if printf '%s\n%s\n' "$smb_pass" "$smb_pass" | ${config.services.samba.package}/bin/smbpasswd -c "$cfg" -s -a ${admin}; then
+              ${pkgs.coreutils}/bin/rm -f /etc/homelab/samba-bootstrap.pass
+            else
+              echo "WARNING: smbpasswd bootstrap failed; keeping /etc/homelab/samba-bootstrap.pass for retry." >&2
+            fi
+          else
+            ${pkgs.coreutils}/bin/rm -f /etc/homelab/samba-bootstrap.pass
           fi
-          ${pkgs.coreutils}/bin/rm -f /etc/homelab/samba-bootstrap.pass
         fi
       ''
     );

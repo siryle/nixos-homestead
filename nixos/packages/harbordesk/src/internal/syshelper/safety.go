@@ -488,6 +488,14 @@ var forbiddenSMBDirectives = map[string]bool{
 	"allow insecure wide links":     true,
 	"follow symlinks":               true,
 	"unix extensions":               true,
+	"log file":                      true,
+	"public":                        true,
+	"guest only":                    true,
+	"guest account":                 true,
+	"usershare allow guests":        true,
+	"min protocol":                  true,
+	"server smb encrypt":            true,
+	"force group":                   true,
 }
 
 var allowedSMBPasswdVFS = map[string]bool{
@@ -553,6 +561,44 @@ func ValidateSMBConfRaw(content string) error {
 		val := strings.TrimSpace(v)
 		if forbiddenSMBDirectives[key] {
 			return fmt.Errorf("smb.conf 包含禁止的指令 %q", key)
+		}
+		lval := strings.ToLower(val)
+		switch key {
+		case "guest ok":
+			if lval != "no" && lval != "false" && lval != "0" {
+				return fmt.Errorf("smb.conf 禁止开启访客访问（guest ok = %q）", val)
+			}
+		case "map to guest":
+			if lval != "never" {
+				return fmt.Errorf("smb.conf 禁止修改 map to guest 为 %q", val)
+			}
+		case "server min protocol":
+			if !strings.HasPrefix(lval, "smb3") {
+				return fmt.Errorf("smb.conf 禁止降级最低协议（server min protocol = %q）", val)
+			}
+		case "smb encrypt":
+			if lval != "required" && lval != "mandatory" {
+				return fmt.Errorf("smb.conf 禁止关闭强制加密（smb encrypt = %q）", val)
+			}
+		case "bind interfaces only":
+			if lval != "yes" && lval != "true" && lval != "1" {
+				return fmt.Errorf("smb.conf 必须启用 bind interfaces only = yes")
+			}
+		case "security":
+			if lval != "user" {
+				return fmt.Errorf("smb.conf 仅允许 security = user（收到 %q）", val)
+			}
+		case "invalid users":
+			hasRoot := false
+			for _, u := range strings.FieldsFunc(lval, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' }) {
+				if u == "root" {
+					hasRoot = true
+					break
+				}
+			}
+			if !hasRoot {
+				return fmt.Errorf("smb.conf 的 invalid users 必须包含 root")
+			}
 		}
 		if key == "vfs objects" {
 			for _, obj := range strings.Fields(val) {

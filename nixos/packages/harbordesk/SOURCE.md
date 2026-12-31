@@ -9,7 +9,7 @@
 
 ## 构建与测试
 
-[default.nix](default.nix) 从 `src/VERSION` 读取版本号（当前 `v1.5.1`，基线 `9aa64ce` / `system-88-link`），按 `web/package-lock.json` 构建前端，再编译嵌入前端的 `harbordesk` 与 `harbordesk-syshelper`。当 `nixpkgs` 自带 Go 版本低于 `1.27.5` 时，会通过 `lib.versionOlder go.version "1.27.5"` 条件覆盖至 Go `1.27.5` 源码以满足 `go.mod` 要求。前端依赖包含懒加载 Office 文档预览库 `docx-preview`、`jszip` 与 `pptxtojson`（仅支持 `.docx`/`.xlsx`/`.pptx`，不含旧版 `.doc`/`.xls`/`.ppt`）。
+[default.nix](default.nix) 从 [VERSION](src/VERSION) 动态读取版本号，按 `web/package-lock.json` 构建前端，再编译嵌入前端的 `harbordesk` 与 `harbordesk-syshelper`。当 `nixpkgs` 自带 Go 版本低于 `1.27.5` 时，会通过 `lib.versionOlder go.version "1.27.5"` 条件覆盖至 Go `1.27.5` 源码以满足 `go.mod` 要求。前端依赖包含懒加载 Office 文档预览库 `docx-preview`、`jszip`、`pptxtojson` 与按需加载的 `emf-converter/lite`（仅支持 `.docx`/`.xlsx`/`.pptx`，不含旧版 `.doc`/`.xls`/`.ppt`）。
 
 ```sh
 # 使用 Nix 完整构建（含前端 npm test 与 Go 离线单测）

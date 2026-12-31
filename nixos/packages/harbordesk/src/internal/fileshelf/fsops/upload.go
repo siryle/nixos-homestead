@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,6 +214,9 @@ func (m *UploadManager) Init(userID, mountID int64, mountRoot, relPath string, t
 
 // Resume accepts only the original, private upload session. Never merge sessions by filename.
 func (m *UploadManager) Resume(id string, userID, mountID int64, rel string, size, chunk int64) (*UploadSession, []int, error) {
+	if chunk <= 0 {
+		chunk = 4 * 1024 * 1024
+	}
 	release := m.acquire(id)
 	defer release()
 	sess, err := m.loadMeta(id)
@@ -256,9 +260,8 @@ func (m *UploadManager) loadMeta(uploadID string) (*UploadSession, error) {
 
 func (m *UploadManager) WriteChunk(uploadID string, userID int64, index int, r io.Reader) error {
 	release := m.acquire(uploadID)
-	defer release()
-
 	s, err := m.loadMeta(uploadID)
+	release()
 	if err != nil {
 		return err
 	}
@@ -278,9 +281,10 @@ func (m *UploadManager) WriteChunk(uploadID string, userID int64, index int, r i
 	if err := m.checkFreeSpace(m.tmpDir, uint64(expected)); err != nil {
 		return err
 	}
-	chunkPath := filepath.Join(m.tmpDir, filepath.Base(uploadID), fmt.Sprintf("chunk_%06d", index))
-	tmpPath := chunkPath + ".tmp"
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	sessDir := filepath.Join(m.tmpDir, filepath.Base(uploadID))
+	chunkPath := filepath.Join(sessDir, fmt.Sprintf("chunk_%06d", index))
+	tmpPath := fmt.Sprintf("%s.%s.tmp", chunkPath, uuid.NewString())
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -298,11 +302,23 @@ func (m *UploadManager) WriteChunk(uploadID string, userID int64, index int, r i
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("chunk %d has %d bytes, expected %d", index, n, expected)
 	}
+	// Re-acquire per-upload lock only for the brief atomic publish so parallel chunks
+	// and abort/complete calls are never blocked behind slow WAN reads.
+	release = m.acquire(uploadID)
+	defer release()
+	if cur, err := m.loadMeta(uploadID); err != nil || cur.UserID != userID {
+		_ = os.Remove(tmpPath)
+		if err != nil {
+			return err
+		}
+		return errors.New("forbidden upload session")
+	}
 	if err := os.Rename(tmpPath, chunkPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	now := time.Now()
-	return os.Chtimes(filepath.Join(m.tmpDir, uploadID, "meta.json"), now, now)
+	return os.Chtimes(filepath.Join(sessDir, "meta.json"), now, now)
 }
 
 func (m *UploadManager) Session(uploadID string, userID int64) (*UploadSession, error) {
@@ -444,6 +460,15 @@ func (m *UploadManager) CleanupExpired(before time.Time) error {
 	var failures []error
 	for _, entry := range entries {
 		id := entry.Name()
+		if strings.HasPrefix(id, "smb_stage-") || strings.HasPrefix(id, "fileshelf-extract-") || strings.HasPrefix(id, "fileshelf-archive-") {
+			full := filepath.Join(m.tmpDir, id)
+			if info, e := os.Lstat(full); e == nil && info.ModTime().Before(before) {
+				if e = os.RemoveAll(full); e != nil {
+					failures = append(failures, e)
+				}
+			}
+			continue
+		}
 		parsed, err := uuid.Parse(id)
 		if !entry.IsDir() || err != nil || parsed.String() != id {
 			continue

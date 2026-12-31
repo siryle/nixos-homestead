@@ -188,4 +188,17 @@ func TestShareRangeDownloadQuotaNoDoubleCount(t *testing.T) {
 	if w := doGet("bytes=0-3"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("second initial range status = %d, want 429", w.Code)
 	}
+	// Multi-range bypass (bytes=1-15, 0-0) must be rejected with 429.
+	if w := doGet("bytes=1-15, 0-0"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("multi-range bypass status = %d, want 429", w.Code)
+	}
+	// A different client attempting Range: bytes=1- without a lease must be rejected with 429.
+	rOther := httptest.NewRequest(http.MethodGet, "/api/public/shares/rngtok/raw?download=1", nil)
+	rOther.RemoteAddr = "192.0.2.99:55555"
+	rOther.Header.Set("Range", "bytes=1-15")
+	wOther := httptest.NewRecorder()
+	s.Router().ServeHTTP(wOther, rOther)
+	if wOther.Code != http.StatusTooManyRequests {
+		t.Fatalf("unleased other-client continuation range status = %d, want 429", wOther.Code)
+	}
 }

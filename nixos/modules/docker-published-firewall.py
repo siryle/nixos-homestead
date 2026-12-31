@@ -76,26 +76,51 @@ def published_rules(containers, networks):
 
     result = {4: [], 6: []}
     for family, protocol, port, address, bridge in sorted(scoped_rules):
-        rule = ["-i", bridge, "-p", protocol, "-m", protocol, "--dport", str(port)]
+        rule = []
         if address:
             rule += ["-d", address]
-        rule += ["-m", "addrtype", "--dst-type", "LOCAL", "-j", "nixos-fw-accept"]
+        rule += ["-i", bridge, "-p", protocol, "-m", protocol, "--dport", str(port),
+                 "-m", "addrtype", "--dst-type", "LOCAL", "-j", "nixos-fw-accept"]
         result[family].append(rule)
     return result
 
 
 def snapshot():
     ids = run(["docker", "ps", "-q", "--no-trunc"]).split()
-    containers = json.loads(run(["docker", "inspect", *ids])) if ids else []
-    ids = run(["docker", "network", "ls", "--filter", "driver=bridge", "-q"]).split()
-    networks = json.loads(run(["docker", "network", "inspect", *ids])) if ids else []
+    containers = []
+    if ids:
+        try:
+            containers = json.loads(run(["docker", "inspect", *ids]))
+        except subprocess.CalledProcessError:
+            # Tolerate short-lived containers that exited between `docker ps` and `docker inspect`.
+            for cid in ids:
+                try:
+                    containers.extend(json.loads(run(["docker", "inspect", cid])))
+                except (subprocess.CalledProcessError, ValueError):
+                    continue
+    net_ids = run(["docker", "network", "ls", "--filter", "driver=bridge", "-q"]).split()
+    networks = []
+    if net_ids:
+        try:
+            networks = json.loads(run(["docker", "network", "inspect", *net_ids]))
+        except subprocess.CalledProcessError:
+            for nid in net_ids:
+                try:
+                    networks.extend(json.loads(run(["docker", "network", "inspect", nid])))
+                except (subprocess.CalledProcessError, ValueError):
+                    continue
     return published_rules(containers, networks)
 
 
 def apply(family, rules):
     cmd = "iptables" if family == 4 else "ip6tables"
     # Firewall reloads can remove the chain or empty it without changing Docker.
-    run([cmd, "-w", "-S", "nixos-fw"])
+    try:
+        run([cmd, "-w", "-S", "nixos-fw"])
+    except (OSError, subprocess.SubprocessError):
+        if family == 6 and not rules:
+            return
+        raise
     subprocess.run([cmd, "-w", "-N", CHAIN], capture_output=True, timeout=20)
     desired = ["-A " + CHAIN + " " + shlex.join(rule) for rule in rules]
     current = run([cmd, "-w", "-S", CHAIN]).splitlines()[1:]

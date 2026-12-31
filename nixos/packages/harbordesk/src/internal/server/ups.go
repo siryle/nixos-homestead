@@ -716,8 +716,15 @@ func (s *Server) handleUPS(w http.ResponseWriter, r *http.Request) {
 			um.shutdownTriggered = false
 			um.lastShutdownError = ""
 			um.poweroffRetryAt = time.Time{}
+			if !valid.Enabled {
+				um.lastReading = UPSReading{
+					State:     "disabled",
+					CheckedAt: um.nowFn().UTC().Format(time.RFC3339),
+				}
+			}
 			um.mu.Unlock()
 
+			um.wakeMonitor()
 			if valid.Enabled {
 				um.pollOnce(r.Context())
 			}

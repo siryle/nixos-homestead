@@ -287,6 +287,7 @@ type notificationManager struct {
 	history      []NotificationHistoryEntry
 	cooldowns    map[string]time.Time
 	activeAlerts map[string]activeAlertState
+	inflight     map[string]bool
 	wecomToken   wecomTokenCache
 	wecomTokenMu sync.Mutex
 	httpClient   *http.Client
@@ -403,6 +404,7 @@ func newNotificationManagerWithState(settingsDoc, historyDoc, cooldownsDoc, acti
 		history:      []NotificationHistoryEntry{},
 		cooldowns:    map[string]time.Time{},
 		activeAlerts: map[string]activeAlertState{},
+		inflight:     map[string]bool{},
 		httpClient:   newNotificationHTTPClient(),
 		host:         hostname,
 		dataDir:      dataDir,
@@ -1303,7 +1305,20 @@ func (nm *notificationManager) dispatchAlertDetailed(ctx context.Context, event,
 			return false, false, true
 		}
 	}
+	if nm.inflight == nil {
+		nm.inflight = map[string]bool{}
+	}
+	if nm.inflight[fullKey] {
+		nm.mu.Unlock()
+		return false, false, true
+	}
+	nm.inflight[fullKey] = true
 	nm.mu.Unlock()
+	defer func() {
+		nm.mu.Lock()
+		delete(nm.inflight, fullKey)
+		nm.mu.Unlock()
+	}()
 
 	payload := alertPayload{
 		Event:    event,
@@ -2266,8 +2281,10 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 			)
 		}
 	}
+	seenTempDevs := map[string]bool{}
 	for _, d := range hw.Disks {
 		if d.TempC != nil {
+			seenTempDevs[d.Device] = true
 			if *d.TempC >= tempThreshold {
 				s.notifications.dispatchAlert(
 					ctx,
@@ -2294,7 +2311,7 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 	if hm.helper.SocketExists() {
 		var ov syshelper.DiskOverview
 		if err := hm.helper.Call(ctx, "disks.overview", "alert-patrol", nil, &ov); err == nil {
-			s.checkDiskOverviewAlerts(ctx, st, ov)
+			s.checkDiskOverviewAlerts(ctx, st, ov, seenTempDevs)
 		}
 	}
 
@@ -2357,9 +2374,13 @@ func (s *Server) checkResourceAlertsOnce(ctx context.Context) {
 	}
 }
 
-func (s *Server) checkDiskOverviewAlerts(ctx context.Context, st notificationSettingsStored, ov syshelper.DiskOverview) {
+func (s *Server) checkDiskOverviewAlerts(ctx context.Context, st notificationSettingsStored, ov syshelper.DiskOverview, skipTempDevs ...map[string]bool) {
 	if s.notifications == nil || !st.Enabled {
 		return
+	}
+	var skipTemp map[string]bool
+	if len(skipTempDevs) > 0 {
+		skipTemp = skipTempDevs[0]
 	}
 	tempThreshold := float64(st.TempThresholdC)
 	diskFreeThreshold := float64(st.DiskFreePctThreshold)
@@ -2383,7 +2404,7 @@ func (s *Server) checkDiskOverviewAlerts(ctx context.Context, st notificationSet
 				fmt.Sprintf("磁盘 %s SMART 健康状态已恢复为 %s。", d.Path, d.Health),
 			)
 		}
-		if d.TempC != nil {
+		if d.TempC != nil && !skipTemp[d.Path] {
 			if *d.TempC >= tempThreshold {
 				s.notifications.dispatchAlert(
 					ctx,

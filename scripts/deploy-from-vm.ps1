@@ -313,7 +313,11 @@ if ($ProdKey -and -not (Test-Path -LiteralPath $ProdKey)) {
 }
 if ($VmKnownHosts) {
     if (-not (Test-Path -LiteralPath $VmKnownHosts)) {
-        throw "VM known_hosts file not found: $VmKnownHosts"
+        if ($Builder -eq "vmware") {
+            throw "VM known_hosts file not found: $VmKnownHosts"
+        }
+        Write-WarnMsg "VM known_hosts file not found ($VmKnownHosts); ignoring unless VMware builder is used."
+        $VmKnownHosts = ""
     }
 }
 else {
@@ -645,7 +649,7 @@ HD_VERSION=$(ConvertTo-BashSingleQuoted $HdVersion)
             Invoke-ProcessWithStdin -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo -S -p '' bash $qApplySh")) -StdinText ($SudoPassword + "`n") -ErrorMessage "Production apply failed"
         }
         else {
-            Invoke-Checked -FilePath "ssh" -Arguments ($ProdSshArgs + @($ProdTarget, "sudo bash $qApplySh")) -ErrorMessage "Production apply failed"
+            Invoke-Checked -FilePath "ssh" -Arguments (@("-t") + $ProdSshArgs + @($ProdTarget, "sudo bash $qApplySh")) -ErrorMessage "Production apply failed"
         }
 
     }

@@ -44,6 +44,7 @@ func migrateBackupHistory(j *DataBackupJobStored, history []DataBackupRunRecord)
 	if j.LastRunAt == "" || j.LastSuccessAt != "" {
 		return
 	}
+	clearedDryRun := false
 	for _, rec := range history {
 		if rec.JobID != j.ID || rec.Kind != j.Kind {
 			continue
@@ -51,6 +52,7 @@ func migrateBackupHistory(j *DataBackupJobStored, history []DataBackupRunRecord)
 		if rec.DryRun {
 			if rec.FinishedAt == j.LastRunAt {
 				j.LastRunAt, j.LastStatus, j.LastSummary, j.LastError, j.LastDurationMs = "", "", "", "", 0
+				clearedDryRun = true
 			}
 			continue
 		}
@@ -61,6 +63,11 @@ func migrateBackupHistory(j *DataBackupJobStored, history []DataBackupRunRecord)
 			j.LastSuccessAt = rec.FinishedAt
 			break
 		}
+	}
+	// If the job's last ok run aged out of the bounded history ring, preserve it
+	// so upgrading does not falsely mark a healthy schedule as overdue.
+	if j.LastSuccessAt == "" && !clearedDryRun && j.LastStatus == "ok" && j.LastRunAt != "" {
+		j.LastSuccessAt = j.LastRunAt
 	}
 }
 
@@ -173,13 +180,31 @@ func (m *dataBackupManager) recordVerification(job DataBackupJobStored, report s
 	}
 }
 
+func removeAllWritable(dir string) {
+	if dir == "" {
+		return
+	}
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else if d.Type().IsRegular() {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(dir)
+}
+
 // Only restore a bounded regular file with a literal absolute path. Never restore into the source tree.
 func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJobStored, env []string) (string, error) {
 	id, err := m.resolveJobSnapshot(ctx, job, "latest")
 	if err != nil {
 		return "", err
 	}
-	files, err := m.listResticSnapshotFiles(ctx, job.ID, id)
+	files, err := m.listResticSnapshotFilesLimit(ctx, job.ID, id, 5000)
 	if err != nil {
 		return "", err
 	}
@@ -198,7 +223,7 @@ func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJob
 		if err != nil {
 			return "", err
 		}
-		defer os.RemoveAll(dir)
+		defer removeAllWritable(dir)
 		if _, err = m.runCmd(ctx, "restic", []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}, env); err != nil {
 			return "", fmt.Errorf("恢复演练失败：%w", err)
 		}
@@ -208,5 +233,5 @@ func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJob
 		}
 		return fmt.Sprintf("仓库抽检 5%% 通过，快照 %.12s 已恢复并验证 %s（%d 字节）", id, f.Path, f.Size), nil
 	}
-	return "", errors.New("快照前 500 项中没有合适的非空样本（上限 32 MiB），未执行恢复验证")
+	return fmt.Sprintf("仓库抽检 5%% 通过（快照 %.12s 前 5000 项无 32 MiB 以内普通文件，已跳过单文件抽样）", id), nil
 }

@@ -11,7 +11,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-dom/client', 'scheduler'],
-          markdown: ['marked', 'dompurify'],
+          marked: ['marked'],
+          dompurify: ['dompurify'],
           yaml: ['yaml'],
           jszip: ['jszip'],
           codemirror: ['@codemirror/state', '@codemirror/view', '@codemirror/language'],

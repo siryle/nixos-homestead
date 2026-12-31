@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.5.6"
+const Version = "1.5.7"
 
 type ctxKey string
 
@@ -49,6 +49,8 @@ type Server struct {
 	ShareBaseURL func() (string, error)
 	setupMu      sync.Mutex
 	authLimiter  *auth.AttemptLimiter
+	shareLeaseMu sync.Mutex
+	shareLeases  map[string]time.Time
 }
 
 func NewServer(cfg *config.Config, db *store.DB, webFS fs.FS) *Server {

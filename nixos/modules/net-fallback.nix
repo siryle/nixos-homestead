@@ -21,7 +21,7 @@ let
   );
 
   # Management ports follow live listeners on the selected fallback interface.
-  fallbackPorts = lib.optionals sambaEnabled [ 445 ];
+  fallbackPorts = [ 22 ] ++ lib.optionals sambaEnabled [ 445 ];
 
   fwExtraScript = ''
     if [ -r /run/homelab/active-iface ]; then
@@ -31,7 +31,7 @@ let
         *)
           for port in ${lib.concatMapStringsSep " " toString fallbackPorts}; do
             iptables -w -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
-            ip6tables -w -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept
+            ip6tables -w -A nixos-fw -i "$fb_iface" -p tcp -m tcp --dport "$port" -j nixos-fw-accept 2>/dev/null || true
           done
           ;;
       esac
@@ -180,6 +180,7 @@ let
         fi
         nm_args=(
           connection add
+          save no
           type ethernet
           ifname "$fallback_iface"
           con-name "$NM_CON"

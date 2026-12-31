@@ -592,6 +592,7 @@ func (s *Service) stopPower(ctx context.Context) error {
 				return errors.New("电源定时器仍在运行")
 			}
 		}
+		_, _ = runTool(ctx, 3*time.Second, "systemctl", "reset-failed", SystemPowerUnit+suffix)
 	}
 	if err := os.Remove(s.systemPowerStatePath()); err != nil && !os.IsNotExist(err) {
 		return err
@@ -606,10 +607,16 @@ func (s *Service) systemPowerStatus(ctx context.Context) SystemPowerState {
 	timer, te := powerUnitActive(ctx, ".timer")
 	service, se := powerUnitActive(ctx, ".service")
 	if !timer && !service && te == nil && se == nil {
+		if readErr == nil {
+			_ = os.Remove(s.systemPowerStatePath())
+		}
 		return SystemPowerState{}
 	}
 	if !valid {
-		return SystemPowerState{Pending: timer || service, Action: "unknown"}
+		if timer || service {
+			return SystemPowerState{Pending: true, Action: "unknown"}
+		}
+		return SystemPowerState{}
 	}
 	rem := int(time.Until(time.Unix(st.ExecuteAtUnix, 0)).Seconds())
 	if rem < 0 {
@@ -669,6 +676,7 @@ func (s *Service) systemPower(ctx context.Context, req SystemPowerRequest) (Syst
 	defer cancel()
 	out, err := exec.CommandContext(cmdCtx, bin,
 		"--unit="+SystemPowerUnit,
+		"--collect",
 		"--on-active="+strconv.Itoa(delaySec)+"s",
 		"--timer-property=AccuracySec=100ms",
 		systemctlBin, action,

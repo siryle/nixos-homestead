@@ -63,14 +63,16 @@ func snapshot() (map[int]procRow, map[string]ioRow, uint64) {
 	}
 	net, _ := os.ReadFile("/proc/net/dev")
 	for _, line := range strings.Split(string(net), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 17 || !strings.HasSuffix(f[0], ":") {
+		rawName, rest, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		name := strings.TrimSuffix(f[0], ":")
-		if name != "lo" {
-			rows["net:"+name] = ioRow{Name: name, RX: num(f[1]), TX: num(f[9])}
+		name := strings.TrimSpace(rawName)
+		f := strings.Fields(rest)
+		if name == "" || name == "lo" || len(f) < 16 {
+			continue
 		}
+		rows["net:"+name] = ioRow{Name: name, RX: num(f[0]), TX: num(f[8])}
 	}
 	disk, _ := os.ReadFile("/proc/diskstats")
 	for _, line := range strings.Split(string(disk), "\n") {

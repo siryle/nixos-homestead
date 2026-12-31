@@ -424,7 +424,7 @@ func (s *Server) handleScriptRunStream(w http.ResponseWriter, r *http.Request, i
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !s.validUnifiedAdmin(r) {
+				if !s.cfg.Demo && !s.validUnifiedAdmin(r) {
 					cancel()
 					return
 				}

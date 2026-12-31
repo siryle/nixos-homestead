@@ -1,9 +1,10 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { isSafeDataImageUrl } from './officeFetch';
 
 /**
  * Safely render Markdown to HTML with strict DOMPurify tag/attribute bans,
- * external-link noopener hardening, and responsive table wrapping.
+ * external-link noopener hardening, media beacon blocking, and responsive table wrapping.
  */
 export function renderMarkdownSafe(source: string): string {
   const rawHtml = marked.parse(source, {
@@ -19,6 +20,7 @@ export function renderMarkdownSafe(source: string): string {
       'object',
       'embed',
       'form',
+      'input',
       'textarea',
       'button',
       'select',
@@ -39,11 +41,21 @@ export function renderMarkdownSafe(source: string): string {
   const tpl = document.createElement('template');
   tpl.innerHTML = cleanHtml;
   tpl.content.querySelectorAll('a').forEach((a) => {
-    const href = a.getAttribute('href') || '';
-    if (/^https?:\/\//i.test(href)) {
+    const href = (a.getAttribute('href') || '').trim();
+    if (/^(?:https?:|\/\/)/i.test(href)) {
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
+    } else if (a.getAttribute('target') === '_blank') {
+      a.setAttribute('rel', 'noopener noreferrer');
     }
+  });
+  tpl.content.querySelectorAll('img, video, audio, source').forEach((media) => {
+    const src = (media.getAttribute('src') || '').trim();
+    if (src && !isSafeDataImageUrl(src)) {
+      media.removeAttribute('src');
+    }
+    media.removeAttribute('srcset');
+    media.removeAttribute('poster');
   });
   tpl.content.querySelectorAll('table').forEach((table) => {
     const wrapDiv = document.createElement('div');

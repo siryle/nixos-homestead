@@ -11,7 +11,7 @@ if [ ! -f "${bump_script}" ]; then
 fi
 
 # Only run when this commit actually touches files under HarborDesk source.
-staged="$(git diff --cached --name-only -- "${hd_rel}/" || true)"
+staged="$(git -c core.quotepath=false diff --cached --name-only -- "${hd_rel}/" || true)"
 if [ -z "${staged}" ]; then
   exit 0
 fi
@@ -22,8 +22,8 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 # Avoid computing a hash from unstaged or untracked HarborDesk functional edits that aren't in this commit.
-unstaged="$(git diff --name-only -- "${hd_rel}/" || true)"
-untracked="$(git ls-files --others --exclude-standard -- "${hd_rel}/" || true)"
+unstaged="$(git -c core.quotepath=false diff --name-only -- "${hd_rel}/" || true)"
+untracked="$(git -c core.quotepath=false ls-files --others --exclude-standard -- "${hd_rel}/" || true)"
 dirty_candidates="$(printf '%s\n%s\n' "${unstaged}" "${untracked}" | sed '/^$/d' | sort -u || true)"
 if [ -n "${dirty_candidates}" ]; then
   dirty_functional="$(

@@ -66,9 +66,14 @@
 ```text
 .githooks/pre-commit           # 功能代码变更时自动递增 HarborDesk 版本号
 docs/                          # 架构、安装、升级、存储恢复与验证文档
+ios/                           # 原生 SwiftUI iOS 客户端（Xcode 工程与单测）
 scripts/
+  apply-release.sh             # 生产机远程发布、健康校验与自动回滚共享脚本
   deploy-from-vm.ps1           # Windows 一键构建与差量部署（VMware / 本地 / WSL）
   deploy-from-vm.sh            # Linux / macOS / WSL 一键构建与差量部署
+  test-apply-release.sh        # 发布与自动回滚脚本回归测试
+  test-harbordesk-vm.sh        # VMware 独立实例端到端冒烟测试
+  test-ios.sh                  # macOS / iOS Simulator 自动测试脚本
 nixos/
   flake.nix / flake.lock       # NixOS 26.11 flake 定义与锁文件
   hosts/

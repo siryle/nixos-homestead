@@ -40,6 +40,12 @@ struct DisksDetailView: View {
                 }
             } else if let error {
                 Text(error).foregroundStyle(HDTheme.danger)
+            } else if let overview {
+                ContentUnavailableView(
+                    "暂无物理磁盘",
+                    systemImage: "internaldrive",
+                    description: Text(overview.notice ?? "未检测到可用磁盘信息")
+                )
             } else {
                 ProgressView("正在读取磁盘信息…")
             }
@@ -107,6 +113,21 @@ struct BackupDetailView: View {
                                     .font(.caption2)
                                     .foregroundStyle(HDTheme.fgSecondary)
                                 Spacer()
+                                if job.kind == "restic" {
+                                    Button("验证") {
+                                        Task {
+                                            do {
+                                                try await appState.api.verifyDataBackupJob(id: job.id, sample: true)
+                                                appState.showToast("已提交验证任务「\(job.name)」")
+                                                await load()
+                                            } catch {
+                                                appState.showToast(error.localizedDescription, isError: true)
+                                            }
+                                        }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .disabled(job.running == true)
+                                }
                                 Button("立即运行") {
                                     Task {
                                         do {
@@ -130,6 +151,8 @@ struct BackupDetailView: View {
             if !history.isEmpty {
                 Section("最近执行记录") {
                     ForEach(history.prefix(10)) { rec in
+                        let isOk = rec.status == "ok" || rec.status == "success"
+                        let isCanceled = rec.status == "canceled"
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rec.jobName ?? rec.kind ?? "备份")
@@ -140,8 +163,8 @@ struct BackupDetailView: View {
                             }
                             Spacer()
                             HDStatusPill(
-                                text: rec.status == "success" ? "成功" : (rec.status ?? "完成"),
-                                tone: rec.status == "success" ? .success : .danger
+                                text: isOk ? "成功" : (isCanceled ? "已取消" : (rec.status ?? "失败")),
+                                tone: isOk ? .success : (isCanceled ? .neutral : .danger)
                             )
                         }
                     }
@@ -519,7 +542,9 @@ struct PowerControlSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var powerState: HostSystemPowerState?
+    @State private var powerSyncedAt: Date = .now
     @State private var pendingAction: String?
+    @State private var showRestartWorkbenchAlert: Bool = false
     @State private var confirmInput: String = ""
     @State private var isBusy: Bool = false
 
@@ -530,7 +555,9 @@ struct PowerControlSheet: View {
                     Section {
                         HStack {
                             TimelineView(.periodic(from: .now, by: 1)) { tick in
-                                let seconds = max(0, Int(ceil((powerState?.executeAtUnix ?? 0) - tick.date.timeIntervalSince1970)))
+                                let base = powerState?.remainingSec ?? 0
+                                let elapsed = max(0, Int(tick.date.timeIntervalSince(powerSyncedAt)))
+                                let seconds = max(0, base - elapsed)
                                 if powerState?.action == "poweroff" || powerState?.action == "reboot" {
                                     Text("服务器即将\(powerState?.action == "poweroff" ? "关机" : "重启")（剩余 \(seconds)s）")
                                 } else {
@@ -550,17 +577,7 @@ struct PowerControlSheet: View {
 
                 Section("工作台") {
                     Button {
-                        Task {
-                            isBusy = true
-                            defer { isBusy = false }
-                            do {
-                                try await appState.api.restartWorkbench()
-                                appState.showToast("已请求重启 HarborDesk 工作台")
-                                dismiss()
-                            } catch {
-                                appState.showToast(error.localizedDescription, isError: true)
-                            }
-                        }
+                        showRestartWorkbenchAlert = true
                     } label: {
                         Label("重启 HarborDesk 工作台（不影响容器）", systemImage: "arrow.triangle.2.circlepath")
                     }
@@ -604,7 +621,7 @@ struct PowerControlSheet: View {
                 Button("取消", role: .cancel) { pendingAction = nil }
                 Button("确认执行", role: .destructive) {
                     if let act = pendingAction {
-                        let word = confirmInput
+                        let word = confirmInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         pendingAction = nil
                         Task { await submitPower(act, confirm: word) }
                     }
@@ -612,9 +629,30 @@ struct PowerControlSheet: View {
             } message: {
                 Text("确认后将在 5 秒倒计时结束时执行，期间可随时取消。")
             }
+            .alert("确认重启工作台", isPresented: $showRestartWorkbenchAlert) {
+                Button("取消", role: .cancel) {}
+                Button("重启工作台", role: .destructive) {
+                    Task {
+                        isBusy = true
+                        defer { isBusy = false }
+                        do {
+                            try await appState.api.restartWorkbench()
+                            appState.showToast("已请求重启 HarborDesk 工作台")
+                            dismiss()
+                        } catch {
+                            appState.showToast(error.localizedDescription, isError: true)
+                        }
+                    }
+                }
+            } message: {
+                Text("将重新加载 HarborDesk 服务，运行中的 Docker 容器不受影响。")
+            }
             .task {
                 let overview = try? await appState.api.fetchSystemOverview()
-                if !isBusy && powerState == nil { powerState = overview?.power }
+                if !isBusy && powerState == nil {
+                    powerState = overview?.power
+                    powerSyncedAt = .now
+                }
             }
         }
     }
@@ -624,6 +662,7 @@ struct PowerControlSheet: View {
         defer { isBusy = false }
         do {
             powerState = try await appState.api.sendSystemPower(action: action, confirm: confirm)
+            powerSyncedAt = .now
             appState.showToast(action == "cancel" ? "已取消电源操作" : "已提交主机电源指令")
         } catch {
             appState.showToast(error.localizedDescription, isError: true)

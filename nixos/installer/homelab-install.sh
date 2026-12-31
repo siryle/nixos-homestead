@@ -849,6 +849,18 @@ SSD_UUID="$(blkid -s UUID -o value "$part4")"
 log "Formatted $part4 with XFS UUID $SSD_UUID"
 
 log "Mounting target root and EFI partitions..."
+cleanup_install_mounts() {
+  local rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "Installation aborted (exit $rc); cleaning up /mnt mounts and swap..." >&2
+    umount -R /mnt 2>/dev/null || true
+    swapoff "$part2" 2>/dev/null || true
+  fi
+  if [[ -n "${RECOVERY_SCRATCH:-}" ]]; then
+    rm -rf "$RECOVERY_SCRATCH" 2>/dev/null || true
+  fi
+}
+trap cleanup_install_mounts EXIT
 mount "$part3" /mnt
 mkdir -p /mnt/boot
 mount "$part1" /mnt/boot
@@ -972,6 +984,10 @@ if ((is_interactive)); then
   sync
   umount -R /mnt || true
   swapoff "$part2" || true
+fi
+trap - EXIT
+if [[ -n "${RECOVERY_SCRATCH:-}" ]]; then
+  rm -rf "$RECOVERY_SCRATCH" 2>/dev/null || true
 fi
 
 display_ip="<server-ip>"

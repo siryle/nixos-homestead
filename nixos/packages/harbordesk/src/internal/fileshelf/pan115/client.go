@@ -3,6 +3,7 @@ package pan115
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +84,7 @@ type Client struct {
 
 func NewClient() *Client {
 	tr := httpx.NewSafeTransport(35 * time.Second)
+	tr.DialContext = httpx.SafeDialContext(35*time.Second, httpx.IsPrivateOrLocalIP)
 	return &Client{
 		httpClient: &http.Client{
 			Timeout:   35 * time.Second,
@@ -109,6 +111,7 @@ func NewClient() *Client {
 // NewClientWithEndpoints is intended for tests against mock HTTP servers.
 func NewClientWithEndpoints(webBase, proBase, myBase string) *Client {
 	c := NewClient()
+	c.httpClient.Transport = httpx.NewSafeTransport(35 * time.Second)
 	c.webBase = strings.TrimRight(webBase, "/")
 	c.proBase = strings.TrimRight(proBase, "/")
 	c.myBase = strings.TrimRight(myBase, "/")
@@ -553,42 +556,16 @@ func (c *Client) ResolvePath(ctx context.Context, cookie, rootCID, relPath strin
 	return matched, nil
 }
 
-// normalizeUACacheKey buckets User-Agent strings into a small fixed set of client
-// families so callers cannot churn the 1024-entry urlCache with arbitrary UA noise.
+// normalizeUACacheKey hashes the exact User-Agent string because 115 CDN
+// signatures strictly bind direct download URLs to the requesting UA.
+// urlCache is already capped at maxURLCacheEntries to bound memory.
 func normalizeUACacheKey(ua string) string {
-	lower := strings.ToLower(strings.TrimSpace(ua))
-	switch {
-	case lower == "", strings.Contains(lower, "fileshelf"):
-		return "fileshelf"
-	case strings.Contains(lower, "edg/"), strings.Contains(lower, "edge/"):
-		return "edge"
-	case strings.Contains(lower, "chrome/"), strings.Contains(lower, "crios/"):
-		return "chrome"
-	case strings.Contains(lower, "firefox/"), strings.Contains(lower, "fxios/"):
-		return "firefox"
-	case strings.Contains(lower, "safari/"):
-		return "safari"
-	case strings.Contains(lower, "vlc"):
-		return "vlc"
-	case strings.Contains(lower, "mpv"):
-		return "mpv"
-	case strings.Contains(lower, "iina"):
-		return "iina"
-	case strings.Contains(lower, "kodi"):
-		return "kodi"
-	case strings.Contains(lower, "curl/"):
-		return "curl"
-	case strings.Contains(lower, "wget/"):
-		return "wget"
-	case strings.Contains(lower, "android"):
-		return "android"
-	case strings.Contains(lower, "iphone"), strings.Contains(lower, "ipad"), strings.Contains(lower, "darwin"):
-		return "ios"
-	case strings.Contains(lower, "mozilla"):
-		return "mozilla"
-	default:
-		return "other"
+	trimmed := strings.TrimSpace(ua)
+	if trimmed == "" {
+		trimmed = defaultUserAgent
 	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:8])
 }
 
 // ResolveDirectDownload resolves a 115 download URL bound to the caller's User-Agent,

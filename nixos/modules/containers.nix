@@ -244,7 +244,7 @@ let
             if [ "$include_icmp" = "1" ]; then
               printf -- '-A %s %s-i %s -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
             else
-              printf -- '-A %s %s-i %s -m addrtype --dst-type LOCAL -p tcp -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
+              printf -- '-A %s %s-i %s -p tcp -m addrtype --dst-type LOCAL -m tcp --dport %s -j nixos-fw-accept\n' "$chain" "$src_args" "$iface" "$p"
             fi
           done <<< "$tcp_ports_text"
           if [ "$AUTO_ALLOW_HOST_PORTS" = "1" ] && [ -n "$ports_text" ]; then

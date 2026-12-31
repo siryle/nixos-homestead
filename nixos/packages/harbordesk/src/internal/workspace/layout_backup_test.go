@@ -90,14 +90,6 @@ func TestLayoutMigrationRebaseAndRollback(t *testing.T) {
 			t.Fatalf("archived dir legacy/%s missing: %v", legacy, err)
 		}
 	}
-	oldCert := filepath.Join(root, "linky", "ssl", "site.pem")
-	wantCert := filepath.Join(root, "certificates", "site.pem")
-	if got := layout.RebaseCertificate(oldCert); got != wantCert {
-		t.Fatalf("rebase got %q want %q", got, wantCert)
-	}
-	if got := layout.RebaseCertificate(wantCert); got != wantCert {
-		t.Fatalf("idempotent rebase got %q want %q", got, wantCert)
-	}
 
 	if err := RollbackLayout(root); err != nil {
 		t.Fatal(err)

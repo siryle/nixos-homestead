@@ -61,6 +61,7 @@ interface DataBackupJob {
   lastStatus?: string;
   lastSummary?: string;
   lastError?: string;
+  credentialError?: string;
   lastDurationMs?: number;
 }
 
@@ -455,11 +456,17 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
     if (checkingId) return;
     setCheckingId(job.id);
     try {
-      const res = await request<{ ok: boolean; output?: string }>(
-        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/check${sample ? '?sample=1' : ''}`,
+      const qs = sample ? '?sample=1&async=1' : '?async=1';
+      const res = await request<{ ok?: boolean; output?: string; task?: { id: string } }>(
+        `/api/harbordesk/data-backups/jobs/${encodeURIComponent(job.id)}/check${qs}`,
         { method: 'POST', body: '{}' },
       );
-      onToast(sample ? res.output || '验证完成' : res.output?.trim() ? `校验通过：${job.name}` : `已完成仓库完整性校验：${job.name}`);
+      if (res.task) {
+        window.dispatchEvent(new CustomEvent('harbordesk:task', { detail: res.task }));
+        onToast(`已提交${sample ? '抽样恢复验证' : '仓库完整性校验'}任务：${job.name}`);
+      } else {
+        onToast(sample ? res.output || '验证完成' : res.output?.trim() ? `校验通过：${job.name}` : `已完成仓库完整性校验：${job.name}`);
+      }
     } catch (e) {
       onToast(`仓库校验失败：${(e as Error).message}`);
     } finally {
@@ -606,9 +613,9 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
             ? res.summary || 'USB 备份演练完成'
             : `${res.summary || 'USB 一键备份完成'}（缓存已落盘，可安全弹出外接盘）`,
         );
-        if (usbEngine === 'restic') {
-          setUsbPassword('');
-        }
+      }
+      if (usbEngine === 'restic') {
+        setUsbPassword('');
       }
       await loadAll();
     } catch (e) {
@@ -720,6 +727,16 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--danger-soft)] text-[var(--danger)]">
                           <AlertTriangle className="w-3 h-3" /> 失败
                         </span>
+                      )}
+                      {job.credentialError && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(job)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer hover:underline"
+                          title={job.credentialError}
+                        >
+                          <AlertTriangle className="w-3 h-3" /> 凭据需重新填写
+                        </button>
                       )}
                       {job.lastStatus === 'canceled' && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-[var(--surface-2)] text-[var(--fg-2)] border border-[var(--border)]">
@@ -1323,9 +1340,11 @@ export function DataBackupPanel({ onToast }: { onToast: (msg: string) => void })
                             name="restic-snap"
                             checked={selected}
                             onChange={() => {
+                              snapReqSeq.current++;
                               setRestoreSnapId(sid);
                               setSnapFiles([]);
                               setSnapFilesError('');
+                              setSnapFilesLoading(false);
                             }}
                             className="mt-0.5"
                           />

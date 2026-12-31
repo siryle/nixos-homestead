@@ -13,6 +13,10 @@ let
   validIpv4 = ip:
     builtins.isString ip
     && builtins.match "${ipv4Octet}\\.${ipv4Octet}\\.${ipv4Octet}\\.${ipv4Octet}" ip != null;
+  sshIfaces = lib.unique (
+    (lib.optional (isStaticNet && net.interface != null && net.interface != "") net.interface)
+    ++ cfg.samba.trustedInterfaces
+  );
 in
 {
   assertions = [
@@ -71,6 +75,11 @@ in
   };
 
   networking.firewall.enable = true;
+  networking.firewall.interfaces = lib.mkIf (sshIfaces != [ ]) (
+    lib.genAttrs sshIfaces (_: {
+      allowedTCPPorts = [ 22 ];
+    })
+  );
   time.timeZone = cfg.timeZone;
 
   # Include redistributable Linux firmware on the installed system (RTL8125 NIC,
@@ -91,6 +100,7 @@ in
 
   services.openssh = {
     enable = true;
+    openFirewall = sshIfaces == [ ];
     settings = {
       PermitRootLogin = if allowRootPasswordLogin then "yes" else "prohibit-password";
       PasswordAuthentication = allowPasswordAuth;

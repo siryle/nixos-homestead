@@ -83,19 +83,6 @@ func TestSuggestMacvlanIPRange(t *testing.T) {
 	}
 }
 
-func TestFormatMacvlanRoutesFile(t *testing.T) {
-	got := FormatMacvlanRoutesFile([]MacvlanEntry{
-		{NetworkName: "lan", ShimName: "shim-eno1", RouteCIDR: "10.10.10.192/27", HostAccess: true},
-		{NetworkName: "iso", ShimName: "shim-eno1", RouteCIDR: "10.10.10.128/27", HostAccess: false},
-		{NetworkName: "bad", ShimName: "eno1;rm", RouteCIDR: "10.10.10.64/27", HostAccess: true},
-		{NetworkName: "bad2", ShimName: "shim-eno1", RouteCIDR: "not-a-cidr", HostAccess: true},
-	})
-	want := "shim-eno1 10.10.10.192/27\n"
-	if got != want {
-		t.Fatalf("expected %q, got %q", want, got)
-	}
-}
-
 func TestDynamicMacvlanModeValidationAndGuards(t *testing.T) {
 	mode, routeCIDR, err := ValidateMacvlanParamsWithMode(MacvlanModeDynamic, "eno1", "10.10.10.0/24", "10.10.10.254", "", []string{"10.10.10.10"})
 	if err != nil {

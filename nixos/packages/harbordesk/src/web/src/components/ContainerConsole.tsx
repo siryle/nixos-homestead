@@ -36,6 +36,9 @@ export function ContainerConsole({ id }: { id: string }) {
     let ready = false;
     setStatus('正在连接');
     const sendSize = () => {
+      if (!host.current || host.current.clientWidth === 0 || host.current.clientHeight === 0) {
+        return;
+      }
       try {
         fit.fit();
       } catch {

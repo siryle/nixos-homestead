@@ -249,7 +249,7 @@ struct DockerView: View {
                             .foregroundStyle(HDTheme.fgSecondary)
                         }
 
-                        // Action Bar (Tap Port to open Web UI in Safari, Logs, Start/Restart/Stop)
+                        // Action Bar (Tap Port to open Web UI in Safari, Start/Stop, Logs, Restart)
                         Divider()
                         HStack(spacing: 8) {
                             if let firstPort = ctr.openablePorts.first, ctr.isRunning {
@@ -264,20 +264,20 @@ struct DockerView: View {
                                         .foregroundStyle(HDTheme.accent)
                                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                            } else {
-                                Button {
-                                    Task { await runContainerAction(ctr, action: ctr.isRunning ? "stop" : "start") }
-                                } label: {
-                                    Label(ctr.isRunning ? "停止" : "启动", systemImage: ctr.isRunning ? "stop.fill" : "play.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 36)
-                                        .background(ctr.isRunning ? HDTheme.surfaceSecondary : HDTheme.accent.opacity(0.13))
-                                        .foregroundStyle(ctr.isRunning ? HDTheme.fg : HDTheme.accent)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .disabled(busyIds.contains(ctr.id))
                             }
+
+                            Button {
+                                Task { await runContainerAction(ctr, action: ctr.isRunning ? "stop" : "start") }
+                            } label: {
+                                Label(ctr.isRunning ? "停止" : "启动", systemImage: ctr.isRunning ? "stop.fill" : "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(ctr.isRunning ? HDTheme.surfaceSecondary : HDTheme.accent.opacity(0.13))
+                                    .foregroundStyle(ctr.isRunning ? HDTheme.fg : HDTheme.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .disabled(busyIds.contains(ctr.id))
 
                             Button {
                                 logContainer = ctr

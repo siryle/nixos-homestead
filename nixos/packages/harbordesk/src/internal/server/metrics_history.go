@@ -190,19 +190,23 @@ type diskDevCounter struct {
 func parseProcNetDevMap(content string, isPhysicalNet func(string) bool) map[string]netDevCounter {
 	out := make(map[string]netDevCounter)
 	for _, line := range strings.Split(content, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 17 || !strings.HasSuffix(f[0], ":") {
+		rawName, rest, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		name := strings.TrimSuffix(f[0], ":")
-		if isVirtualNetName(name) {
+		name := strings.TrimSpace(rawName)
+		if name == "" || isVirtualNetName(name) {
 			continue
 		}
 		if isPhysicalNet != nil && !isPhysicalNet(name) {
 			continue
 		}
-		r, errR := strconv.ParseInt(f[1], 10, 64)
-		t, errT := strconv.ParseInt(f[9], 10, 64)
+		f := strings.Fields(rest)
+		if len(f) < 16 {
+			continue
+		}
+		r, errR := strconv.ParseInt(f[0], 10, 64)
+		t, errT := strconv.ParseInt(f[8], 10, 64)
 		if errR != nil || errT != nil || r < 0 || t < 0 {
 			continue
 		}

@@ -60,11 +60,20 @@ let
     samba = {
       trustedInterfaces = [ "eth0" ];
     };
+    network = {
+      mode = "static";
+      interface = "eth0";
+      address = "10.10.10.10";
+      prefixLength = 24;
+      gateway = "10.10.10.254";
+      dns = [ "10.10.10.254" ];
+    };
   };
 
   refHardware = { modulesPath, ... }: {
     imports = [ "${modulesPath}/installer/scan/not-detected.nix" ];
     boot.initrd.availableKernelModules = [ "nvme" "xhci_pci" "ahci" "usb_storage" "sd_mod" ];
+    hardware.cpu.amd.updateMicrocode = true;
     fileSystems."/" = { device = "/dev/disk/by-label/NIXOS_ROOT"; fsType = "ext4"; };
     fileSystems."/boot" = { device = "/dev/disk/by-label/NIXOS_EFI"; fsType = "vfat"; };
     swapDevices = [ { device = "/dev/disk/by-label/NIXOS_SWAP"; } ];

@@ -258,8 +258,7 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.resumeUploadTask(sess)
-	if err := s.Uploads.WriteChunk(uploadID, currentUser(r).ID, idx, r.Body); err != nil {
-		s.Tasks.FinishStream(uploadID, err)
+	if err := s.Uploads.WriteChunk(uploadID, currentUser(r).ID, idx, s.Tasks.LimitReader(r.Context(), r.Body)); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -327,10 +326,12 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 			rel = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
 		}
 		if _, _, _, code, msg := s.resolveMountAccess(r, req.MountID, rel, true); code != 0 {
+			s.Tasks.FinishStream(req.UploadID, errors.New(msg))
 			writeError(w, code, msg)
 			return
 		}
 		if r.Context().Err() != nil {
+			s.Tasks.FinishStream(req.UploadID, r.Context().Err())
 			return
 		}
 		// Probe SMB before assembling a potentially large file for every occupied suffix.
@@ -343,6 +344,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "同名文件已存在")
 				return
 			} else if !errors.Is(e, os.ErrNotExist) {
+				s.Tasks.FinishStream(req.UploadID, e)
 				writeError(w, http.StatusInternalServerError, e.Error())
 				return
 			}
@@ -373,6 +375,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "relPath": cleanRel})
 		return
 	}
+	s.Tasks.FinishStream(req.UploadID, errors.New("无法分配不重名的目标路径"))
 	writeError(w, 400, "无法分配不重名的目标路径")
 }
 

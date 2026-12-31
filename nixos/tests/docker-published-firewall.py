@@ -93,6 +93,18 @@ class PublishedFirewallTests(unittest.TestCase):
             payload = run.call_args_list[2].kwargs["input"]
             self.assertIn("-F " + fw.CHAIN, payload)
             self.assertNotIn("28080", payload)
+        # Canonical iptables -S prints -d <ip>/32 BEFORE -i <bridge>; ensure no reload churn.
+        bound_rule = self.rules({"53/udp": [{"HostIp": "10.10.10.10", "HostPort": "5353"}]})[4][0]
+        self.assertEqual(bound_rule[:4], ["-d", "10.10.10.10", "-i", "appbr"])
+        canonical_existing = (
+            "-N " + fw.CHAIN + "\n"
+            + "-A " + fw.CHAIN + " -d 10.10.10.10/32 -i appbr -p udp -m udp --dport 5353 -m addrtype --dst-type LOCAL -j nixos-fw-accept\n"
+        )
+        with patch.object(fw, "run", side_effect=["", canonical_existing]) as run, patch.object(
+                fw.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            fw.apply(4, [bound_rule])
+            self.assertEqual(len(run.call_args_list), 2)
+
         # An emptied chain after firewall reload must be rebuilt even if Docker is unchanged.
         with patch.object(fw, "run", side_effect=["", "-N " + fw.CHAIN + "\n", ""]) as run, patch.object(
                 fw.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):

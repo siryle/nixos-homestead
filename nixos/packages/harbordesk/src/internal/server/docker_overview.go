@@ -144,7 +144,10 @@ func (s *Server) dockerOverview(w http.ResponseWriter, r *http.Request, action s
 		if e != nil {
 			return nil, e
 		}
-		for _, line := range strings.Split(raw, "\n") {
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
 			var it item
 			if e = json.Unmarshal([]byte(line), &it); e != nil {
 				return nil, e

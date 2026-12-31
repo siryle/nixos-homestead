@@ -1,15 +1,18 @@
+import type { ReactNode } from 'react';
 import type { Chart } from 'pptxtojson';
 
 const palette = ['#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5', '#70ad47'];
 
-export function SlideChart({ chart }: { chart: Chart }) {
+export function SlideChart({ chart, fallback = null }: { chart: Chart; fallback?: ReactNode }) {
   if (
     chart.chartType === 'comboChart' ||
     chart.chartType === 'bubbleChart' ||
     chart.chartType === 'scatterChart'
   )
-    return null;
-  const series = chart.data;
+    return <>{fallback}</>;
+  const series = Array.isArray(chart.data)
+    ? chart.data.filter((s) => s && Array.isArray(s.values))
+    : [];
   const color = (i: number) => {
     const raw = chart.colors?.[i];
     return raw && /^#?[a-f\d]{6}$/i.test(raw)
@@ -19,10 +22,11 @@ export function SlideChart({ chart }: { chart: Chart }) {
   const pie = /^(pie|doughnut)/.test(chart.chartType);
   const bar = chart.chartType.startsWith('bar');
   const horizontal = bar && chart.barDir === 'bar';
-  if (!series.length || series.length > 100) return null;
-  const values = series.flatMap((s) => s.values.map((v) => v.y));
+  if (!series.length || series.length > 100) return <>{fallback}</>;
+  const values = series.flatMap((s) => s.values.map((v) => v?.y));
   const count = Math.max(0, ...series.map((s) => s.values.length));
-  if (!count || values.length > 3000 || !values.every(Number.isFinite)) return null;
+  if (!count || values.length > 3000 || !values.every((v) => typeof v === 'number' && Number.isFinite(v)))
+    return <>{fallback}</>;
   const label = (i: number) =>
     series[0].xlabels?.[series[0].values[i]?.x] ??
     series[0].xlabels?.[i] ??
@@ -130,7 +134,7 @@ export function SlideChart({ chart }: { chart: Chart }) {
             const points = s.values.map((v, i) => 50 + (i + 0.5) * gap + ',' + y(v.y));
             return (
               <g key={j}>
-                {!bar && chart.chartType.startsWith('area') && (
+                {!bar && chart.chartType.startsWith('area') && points.length > 0 && (
                   <polygon
                     fill={color(j)}
                     opacity=".28"
@@ -141,7 +145,7 @@ export function SlideChart({ chart }: { chart: Chart }) {
                     ].join(' ')}
                   />
                 )}
-                {!bar && (
+                {!bar && points.length > 0 && (
                   <polyline
                     points={points.join(' ')}
                     fill="none"

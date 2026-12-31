@@ -8,6 +8,11 @@ command -v node >/dev/null
 run=$(mktemp -d)
 pid=
 cleanup() {
+  local rc=$?
+  if [[ "$rc" -ne 0 && -r "$run/server.log" ]]; then
+    echo "=== harbordesk server.log (last 80 lines) ===" >&2
+    tail -n 80 "$run/server.log" >&2 || :
+  fi
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || :
     wait "$pid" || :

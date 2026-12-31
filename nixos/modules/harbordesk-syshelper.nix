@@ -629,11 +629,13 @@ let
           fi
           if ! /nix/var/nix/profiles/system/bin/switch-to-configuration switch; then
             if [ -n "$prev_gen" ] && [[ "$prev_gen" =~ ^system-([0-9]+)-link$ ]]; then
-              echo "[WARN] 激活失败，正在恢复 profile 链接至世代 #''${BASH_REMATCH[1]}"
+              echo "[WARN] 激活失败，正在恢复 profile 链接并重新激活世代 #''${BASH_REMATCH[1]}"
               nix-env -p /nix/var/nix/profiles/system --switch-generation "''${BASH_REMATCH[1]}" || true
-            elif [ -n "$prev_gen" ] && [ -e "$prev_gen" ]; then
-              echo "[WARN] 激活失败，正在恢复 profile 链接至 $prev_gen"
-              nix-env -p /nix/var/nix/profiles/system --set "$prev_gen" || true
+              /nix/var/nix/profiles/system/bin/switch-to-configuration switch || true
+            elif [ -n "$prev_gen" ] && [ -e "/nix/var/nix/profiles/$prev_gen" ]; then
+              echo "[WARN] 激活失败，正在恢复 profile 链接并重新激活 $prev_gen"
+              nix-env -p /nix/var/nix/profiles/system --set "/nix/var/nix/profiles/$prev_gen" || true
+              /nix/var/nix/profiles/system/bin/switch-to-configuration switch || true
             fi
             fail 1 "激活世代 #$TARGET_GEN 失败"
           fi

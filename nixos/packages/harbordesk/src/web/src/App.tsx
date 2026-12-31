@@ -789,6 +789,9 @@ export default function App() {
     }
   }, [authUser, isAdmin, isDemo, settingsOpen, showDesktopWidget, refreshHardware, refreshLive]);
 
+  const openAppRef = useRef(openApp);
+  openAppRef.current = openApp;
+
   // Task center SSE stream
   useEffect(() => {
     if (!authUser || isDemo) return;
@@ -822,7 +825,7 @@ export default function App() {
       const task = (event as CustomEvent<{ id: string }>).detail;
       if (task?.id) setActiveModalTaskId(task.id);
     };
-    const onOpenTasks = () => openApp('tasks');
+    const onOpenTasks = () => openAppRef.current('tasks');
     window.addEventListener('harbordesk:task', onSubmitted);
     window.addEventListener('harbordesk:open-tasks', onOpenTasks);
     return () => {
@@ -830,7 +833,7 @@ export default function App() {
       window.removeEventListener('harbordesk:task', onSubmitted);
       window.removeEventListener('harbordesk:open-tasks', onOpenTasks);
     };
-  }, [authUser, isDemo, refreshLive, openApp]);
+  }, [authUser, isDemo, refreshLive]);
 
   // Live snapshot & telemetry polling (desktop widget / stacks)
   useEffect(() => {
@@ -1643,11 +1646,16 @@ export default function App() {
 
       {/* Multi-Window Layer (Auto-Maximize on Open, Minimized Windows Stay Mounted) */}
       <div className="absolute inset-0 pointer-events-none z-40">
-        {openWindows.map((win) => (
+        {openWindows.map((win) => {
+          const occluded = openWindows.some(
+            (other) => !other.minimized && other.maximized && other.zIndex > win.zIndex,
+          );
+          return (
           <DesktopWindow
             key={win.id}
             win={win}
             focused={focusedWinId === win.id}
+            occluded={occluded}
             onFocus={() => focusWindow(win.id)}
             onMinimize={() => minimizeWindow(win.id)}
             onToggleMaximize={() => toggleMaximizeWindow(win.id)}
@@ -1669,7 +1677,8 @@ export default function App() {
               </Suspense>
             </div>
           </DesktopWindow>
-        ))}
+          );
+        })}
       </div>
 
       {/* Global Modals */}

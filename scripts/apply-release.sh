@@ -19,26 +19,30 @@ fi
 PREV_SYSTEM=$(readlink -f /run/current-system)
 [[ "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]] || exit 1
 profile=/nix/var/nix/profiles/system
+PREV_PROFILE=$(readlink -f "$profile" 2>/dev/null || printf '%s' "$PREV_SYSTEM")
 repo_head() { git -c "safe.directory=$PROD_REPO" -C "$PROD_REPO" rev-parse HEAD; }
 
 rollback_prod() {
   local rc="${1:-1}"
-  trap - INT TERM
+  trap - INT TERM HUP
   if [ "$AUTO_ROLLBACK" != "1" ]; then
     exit "$rc"
   fi
   echo "WARNING: Switch failed (exit $rc); executing auto-rollback while holding deploy lock..." >&2
   local current
   current=$(readlink -f "$profile")
-  if [[ "$current" != "$TOPLEVEL" && "$current" != "$PREV_SYSTEM" ]] ||
+  if [[ "$current" != "$TOPLEVEL" && "$current" != "$PREV_SYSTEM" && "$current" != "$PREV_PROFILE" ]] ||
      { [[ "$GIT_MERGED" == 1 ]] && [[ "$(repo_head)" != "$REVISION" ]]; }; then
     echo "Deployment superseded. Leaving the current system and repository unchanged." >&2
     exit "$rc"
   fi
+  local rb_rc=0
   if [ "$SWITCH_ATTEMPTED" -eq 1 ] && [[ "$PREV_SYSTEM" =~ ^/nix/store/[A-Za-z0-9._+-]+$ ]]; then
     echo "Rolling back system profile to $PREV_SYSTEM..." >&2
-    nix-env -p /nix/var/nix/profiles/system --set "$PREV_SYSTEM" || exit "$rc"
-    "$PREV_SYSTEM/bin/switch-to-configuration" switch || exit "$rc"
+    nix-env -p /nix/var/nix/profiles/system --set "$PREV_SYSTEM" || rb_rc=$?
+    if [ "$rb_rc" -eq 0 ]; then
+      "$PREV_SYSTEM/bin/switch-to-configuration" switch || rb_rc=$?
+    fi
   fi
   if [ -r "$PROD_TMP/prev_git_head" ] && [ -d "$PROD_REPO/.git" ]; then
     local prev_head cur_head
@@ -51,6 +55,9 @@ rollback_prod() {
       fi
     fi
   fi
+  if [ "$rb_rc" -ne 0 ]; then
+    exit "$rb_rc"
+  fi
   exit "$rc"
 }
 
@@ -58,7 +65,8 @@ on_interrupt() {
   local sig="${1:-TERM}"
   local rc=143
   if [ "$sig" = "INT" ]; then rc=130; fi
-  trap - INT TERM
+  if [ "$sig" = "HUP" ]; then rc=129; fi
+  trap - INT TERM HUP
   if [ "$AUTO_ROLLBACK" = "1" ] && { [ "$SWITCH_ATTEMPTED" -eq 1 ] || [ "$GIT_MERGED" -eq 1 ]; }; then
     rollback_prod "$rc"
   fi
@@ -66,6 +74,7 @@ on_interrupt() {
 }
 trap 'on_interrupt INT' INT
 trap 'on_interrupt TERM' TERM
+trap 'on_interrupt HUP' HUP
 
 if [ "$MISSING_COUNT" -gt 0 ]; then
   echo "Importing $MISSING_COUNT Nix store path(s)..."
@@ -121,5 +130,5 @@ elif [[ -e "$TOPLEVEL/etc/systemd/system/harbordesk.service" ]]; then
   rollback_prod 1
 fi
 [[ "$(readlink -f /run/current-system)" == "$TOPLEVEL" ]] || rollback_prod 1
-trap - INT TERM
+trap - INT TERM HUP
 printf 'commit=%s\nversion=%s\nsystem=%s\nprevious=%s\n' "$REVISION" "$HD_VERSION" "$TOPLEVEL" "$PREV_SYSTEM"

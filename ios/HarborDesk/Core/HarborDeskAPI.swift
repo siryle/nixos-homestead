@@ -48,6 +48,8 @@ final class HarborDeskAPI: @unchecked Sendable {
         config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config)
 
         let dlConfig = URLSessionConfiguration.default
@@ -56,9 +58,10 @@ final class HarborDeskAPI: @unchecked Sendable {
         dlConfig.httpCookieAcceptPolicy = .always
         dlConfig.httpMaximumConnectionsPerHost = 4
         dlConfig.timeoutIntervalForRequest = 30
-        dlConfig.timeoutIntervalForResource = 300
+        dlConfig.timeoutIntervalForResource = 1800
+        dlConfig.urlCache = nil
         dlConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.downloadSession = URLSession(configuration: dlConfig)
+        self.downloadSession = URLSession(configuration: dlConfig, delegate: RedirectStrippingDelegate.shared, delegateQueue: nil)
 
         let sseConfig = URLSessionConfiguration.default
         sseConfig.httpCookieStorage = storage
@@ -67,9 +70,16 @@ final class HarborDeskAPI: @unchecked Sendable {
         sseConfig.httpMaximumConnectionsPerHost = 2
         sseConfig.timeoutIntervalForRequest = 3600
         sseConfig.timeoutIntervalForResource = 86400
+        sseConfig.urlCache = nil
         self.sseSession = URLSession(configuration: sseConfig)
 
         self.decoder = JSONDecoder()
+    }
+
+    func invalidateSessions() {
+        session.invalidateAndCancel()
+        downloadSession.invalidateAndCancel()
+        sseSession.invalidateAndCancel()
     }
 
     func restoreSessionCookie(_ rawValue: String) {
@@ -115,12 +125,26 @@ final class HarborDeskAPI: @unchecked Sendable {
         }
     }
 
-    func makeURL(path: String, query: [URLQueryItem] = []) throws -> URL {
+    private static let pathSegmentAllowed: CharacterSet = {
+        var set = CharacterSet.urlPathAllowed
+        set.remove(charactersIn: "/?&#%")
+        return set
+    }()
+
+    static func encodePathSegment(_ raw: String) -> String {
+        raw.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? raw
+    }
+
+    func makeURL(path: String, query: [URLQueryItem] = [], isAlreadyEncoded: Bool = false) throws -> URL {
         let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw HarborDeskAPIError.invalidURL
         }
-        comps.path = cleanPath
+        if isAlreadyEncoded {
+            comps.percentEncodedPath = cleanPath
+        } else {
+            comps.path = cleanPath
+        }
         if !query.isEmpty {
             comps.queryItems = query
         }
@@ -133,9 +157,10 @@ final class HarborDeskAPI: @unchecked Sendable {
         method: String = "GET",
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        contentType: String? = "application/json"
+        contentType: String? = "application/json",
+        isAlreadyEncoded: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
-        let url = try makeURL(path: path, query: query)
+        let url = try makeURL(path: path, query: query, isAlreadyEncoded: isAlreadyEncoded)
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.httpBody = body
@@ -171,10 +196,11 @@ final class HarborDeskAPI: @unchecked Sendable {
         path: String,
         method: String = "GET",
         query: [URLQueryItem] = [],
-        body: [String: Any]? = nil
+        body: [String: Any]? = nil,
+        isAlreadyEncoded: Bool = false
     ) async throws -> T {
         let encoded = try body.map { try JSONSerialization.data(withJSONObject: $0) }
-        let (data, _) = try await send(path: path, method: method, query: query, body: encoded)
+        let (data, _) = try await send(path: path, method: method, query: query, body: encoded, isAlreadyEncoded: isAlreadyEncoded)
         return try decoder.decode(T.self, from: data)
     }
 
@@ -182,17 +208,14 @@ final class HarborDeskAPI: @unchecked Sendable {
         path: String,
         method: String = "POST",
         query: [URLQueryItem] = [],
-        body: [String: Any]? = nil
+        body: [String: Any]? = nil,
+        isAlreadyEncoded: Bool = false
     ) async throws {
         let encoded = try body.map { try JSONSerialization.data(withJSONObject: $0) }
-        _ = try await send(path: path, method: method, query: query, body: encoded)
+        _ = try await send(path: path, method: method, query: query, body: encoded, isAlreadyEncoded: isAlreadyEncoded)
     }
 
     // MARK: - Auth & Core
-
-    func fetchSystemInfo() async throws -> SystemInfoResponse {
-        try await requestJSON(SystemInfoResponse.self, path: "/api/system/info")
-    }
 
     func fetchStatus() async throws -> SystemStatus {
         try await requestJSON(SystemStatus.self, path: "/api/harbordesk/status")
@@ -273,11 +296,6 @@ final class HarborDeskAPI: @unchecked Sendable {
 
     func fetchFavorites() async throws -> [FileItem] {
         let res = try await requestJSON(FileListResponse.self, path: "/api/favorites")
-        return res.items ?? []
-    }
-
-    func fetchRecentFiles() async throws -> [FileItem] {
-        let res = try await requestJSON(FileListResponse.self, path: "/api/recent")
         return res.items ?? []
     }
 
@@ -367,18 +385,18 @@ final class HarborDeskAPI: @unchecked Sendable {
     }
 
     func deleteShare(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        try await requestVoid(path: "/api/shares/\(enc)", method: "DELETE")
+        let enc = Self.encodePathSegment(id)
+        try await requestVoid(path: "/api/shares/\(enc)", method: "DELETE", isAlreadyEncoded: true)
     }
 
     func restoreTrashItem(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        try await requestVoid(path: "/api/trash/\(enc)/restore", method: "POST")
+        let enc = Self.encodePathSegment(id)
+        try await requestVoid(path: "/api/trash/\(enc)/restore", method: "POST", isAlreadyEncoded: true)
     }
 
     func purgeTrashItem(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        try await requestVoid(path: "/api/trash/\(enc)", method: "DELETE")
+        let enc = Self.encodePathSegment(id)
+        try await requestVoid(path: "/api/trash/\(enc)", method: "DELETE", isAlreadyEncoded: true)
     }
 
     func fetchThumbnailData(mountId: String, path: String) async throws -> Data {
@@ -441,7 +459,12 @@ final class HarborDeskAPI: @unchecked Sendable {
         req.timeoutInterval = 30
         applyAuthHeaders(to: &req)
 
-        let (bytes, response) = try await downloadSession.bytes(for: req)
+        let (tempURL, response) = try await downloadSession.download(for: req)
+        defer {
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        }
         guard let http = response as? HTTPURLResponse else {
             throw HarborDeskAPIError.serverError(status: 0, message: "无效的服务器响应")
         }
@@ -451,52 +474,20 @@ final class HarborDeskAPI: @unchecked Sendable {
             }
             throw HarborDeskAPIError.serverError(status: http.statusCode, message: "下载文件失败（HTTP \(http.statusCode)）")
         }
-
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let expectedTotal = http.expectedContentLength > 0 ? http.expectedContentLength : sizeHint
-        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-        let partURL = itemDir.appendingPathComponent(".\(UUID().uuidString).part")
-        FileManager.default.createFile(atPath: partURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: partURL)
-        defer {
-            try? handle.close()
-            if FileManager.default.fileExists(atPath: partURL.path) {
-                try? FileManager.default.removeItem(at: partURL)
-            }
-        }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65536)
-        var received: Int64 = 0
-        var lastReported: Int64 = 0
-
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            buffer.append(byte)
-            if buffer.count >= 65536 {
-                try handle.write(contentsOf: buffer)
-                received += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if received - lastReported >= 131072 {
-                    lastReported = received
-                    await onProgress?(received, expectedTotal)
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            try Task.checkCancellation()
-            try handle.write(contentsOf: buffer)
-            received += Int64(buffer.count)
-        }
         try Task.checkCancellation()
-        guard sizeHint == received,
-              (http.expectedContentLength < 0 || http.expectedContentLength == received) else {
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let received = (attrs[.size] as? Int64) ?? 0
+        if http.expectedContentLength >= 0 && http.expectedContentLength != received {
             throw HarborDeskAPIError.serverError(status: 0, message: "文件下载不完整，请重试")
         }
-        try handle.close()
+        if http.expectedContentLength < 0 && sizeHint > 0 && sizeHint != received {
+            throw HarborDeskAPIError.serverError(status: 0, message: "文件下载不完整，请重试")
+        }
+        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: partURL, to: dest)
-        await onProgress?(received, max(received, expectedTotal))
+        try FileManager.default.moveItem(at: tempURL, to: dest)
+        await onProgress?(received, max(received, http.expectedContentLength > 0 ? http.expectedContentLength : sizeHint))
         return dest
     }
 
@@ -514,9 +505,16 @@ final class HarborDeskAPI: @unchecked Sendable {
         for (dir, date) in entries.sorted(by: { $0.1 > $1.1 }) {
             guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
             if files.contains(where: { $0.pathExtension == "part" }) && date.timeIntervalSinceNow > -3600 { continue }
-            for file in files { used += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
-            if used > 512 * 1024 * 1024 || date.timeIntervalSinceNow < -86400 {
+            if date.timeIntervalSinceNow < -86400 {
                 try? fm.removeItem(at: dir)
+                continue
+            }
+            var dirSize = 0
+            for file in files { dirSize += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+            if used + dirSize > 512 * 1024 * 1024 {
+                try? fm.removeItem(at: dir)
+            } else {
+                used += dirSize
             }
         }
     }
@@ -541,9 +539,14 @@ final class HarborDeskAPI: @unchecked Sendable {
         let size = Int(try file.seekToEnd())
         try file.seek(toOffset: 0)
         var digest = SHA256()
-        while let block = try file.read(upToCount: chunkSize), !block.isEmpty {
+        while true {
             try Task.checkCancellation()
-            digest.update(data: block)
+            let done: Bool = try autoreleasepool {
+                guard let block = try file.read(upToCount: chunkSize), !block.isEmpty else { return true }
+                digest.update(data: block)
+                return false
+            }
+            if done { break }
         }
         let fingerprint = Data(digest.finalize()).base64EncodedString()
         let resumeKey = "hd.upload." + Self.stableCacheFolderName([profileID, baseURL.absoluteString, mountId, targetPath, fingerprint].joined(separator: "|"))
@@ -572,14 +575,16 @@ final class HarborDeskAPI: @unchecked Sendable {
                     try Task.checkCancellation()
                     try file.seek(toOffset: UInt64(start))
                     let length = min(chunkSize, size - start)
-                    let slice = try file.read(upToCount: max(1, length)) ?? Data()
-                    guard slice.count == length else { throw URLError(.cannotReadFromFile) }
+                    let part = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try autoreleasepool {
+                        let slice = try file.read(upToCount: max(1, length)) ?? Data()
+                        guard slice.count == length else { throw URLError(.cannotReadFromFile) }
+                        try slice.write(to: part)
+                    }
                     var req = URLRequest(url: try makeURL(path: "/api/upload/chunk/\(uploadId)/\(i)"))
                     req.httpMethod = "PUT"
                     req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                     applyAuthHeaders(to: &req)
-                    let part = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                    try slice.write(to: part)
                     defer { try? FileManager.default.removeItem(at: part) }
                     try await ChunkTransfer.shared.upload(req, from: part)
                 }
@@ -626,27 +631,29 @@ final class HarborDeskAPI: @unchecked Sendable {
     }
 
     func containerAction(id: String, action: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let enc = Self.encodePathSegment(id)
         try await requestVoid(
             path: "/api/docker/containers/\(enc)/\(action)",
             method: "POST",
-            body: ["confirm": id]
+            body: ["confirm": id],
+            isAlreadyEncoded: true
         )
     }
 
     func fetchContainerLogs(id: String) async throws -> String {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let res = try await requestJSON(ContainerOutputResponse.self, path: "/api/docker/containers/\(enc)/logs")
+        let enc = Self.encodePathSegment(id)
+        let res = try await requestJSON(ContainerOutputResponse.self, path: "/api/docker/containers/\(enc)/logs", isAlreadyEncoded: true)
         return res.output ?? ""
     }
 
     func stackAction(name: String, action: String) async throws {
-        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let enc = Self.encodePathSegment(name)
         let body: [String: Any] = (action == "start" || action == "stop" || action == "deactivate") ? ["confirm": name] : [:]
         try await requestVoid(
             path: "/api/docker/stacks/\(enc)/\(action)",
             method: "POST",
-            body: body
+            body: body,
+            isAlreadyEncoded: true
         )
     }
 
@@ -691,12 +698,28 @@ final class HarborDeskAPI: @unchecked Sendable {
     }
 
     func runDataBackupJob(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let enc = Self.encodePathSegment(id)
         try await requestVoid(
             path: "/api/harbordesk/data-backups/jobs/\(enc)/run",
             method: "POST",
             query: [URLQueryItem(name: "async", value: "1")],
-            body: [:]
+            body: [:],
+            isAlreadyEncoded: true
+        )
+    }
+
+    func verifyDataBackupJob(id: String, sample: Bool = true) async throws {
+        let enc = Self.encodePathSegment(id)
+        var query = [URLQueryItem(name: "async", value: "1")]
+        if sample {
+            query.append(URLQueryItem(name: "sample", value: "1"))
+        }
+        try await requestVoid(
+            path: "/api/harbordesk/data-backups/jobs/\(enc)/check",
+            method: "POST",
+            query: query,
+            body: [:],
+            isAlreadyEncoded: true
         )
     }
 
@@ -711,7 +734,7 @@ final class HarborDeskAPI: @unchecked Sendable {
     }
 
     func restartWorkbench() async throws {
-        try await requestVoid(path: "/api/harbordesk/restart", method: "POST", body: [:])
+        try await requestVoid(path: "/api/harbordesk/restart", method: "POST", body: ["confirm": "RESTART"])
     }
 
     func fetchLogs(component: String = "", level: String = "", query: String = "") async throws -> [LogEntry] {
@@ -734,17 +757,18 @@ final class HarborDeskAPI: @unchecked Sendable {
     }
 
     func controlTask(id: String, action: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/\(action)", method: "POST", body: [:])
+        let enc = Self.encodePathSegment(id)
+        try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/\(action)", method: "POST", body: [:], isAlreadyEncoded: true)
     }
 
     func cancelTask(id: String) async throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/cancel", method: "POST", body: [:])
+        let enc = Self.encodePathSegment(id)
+        try await requestVoid(path: "/api/harbordesk/tasks/\(enc)/cancel", method: "POST", body: [:], isAlreadyEncoded: true)
     }
 
     /// Streams live WorkspaceTask arrays from `/api/harbordesk/tasks/stream` (SSE).
-    func streamTasks() -> AsyncStream<[WorkspaceTask]> {
+    /// Reads raw bytes instead of `bytes.lines` because Apple's AsyncLineSequence skips empty lines.
+    func streamTasks(onUnauthorized: (@Sendable () async -> Void)? = nil) -> AsyncStream<[WorkspaceTask]> {
         AsyncStream { continuation in
             let task = Task {
                 guard let url = try? self.makeURL(path: "/api/harbordesk/tasks/stream") else {
@@ -757,14 +781,26 @@ final class HarborDeskAPI: @unchecked Sendable {
                 self.applyAuthHeaders(to: &req)
                 do {
                     let (bytes, response) = try await self.sseSession.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.finish()
+                        return
+                    }
+                    if http.statusCode == 401 {
+                        await onUnauthorized?()
+                        continuation.finish()
+                        return
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
                         continuation.finish()
                         return
                     }
                     var currentEvent = ""
                     var dataLines: [String] = []
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
+                    var lineBuffer = Data()
+                    lineBuffer.reserveCapacity(4096)
+
+                    func processLine(_ raw: String) {
+                        let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
                         if line.hasPrefix("event:") {
                             currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
@@ -772,13 +808,26 @@ final class HarborDeskAPI: @unchecked Sendable {
                         } else if line.isEmpty {
                             if (currentEvent.isEmpty || currentEvent == "tasks"), !dataLines.isEmpty {
                                 let payload = dataLines.joined(separator: "\n")
-                                if let raw = payload.data(using: .utf8),
-                                   let decoded = try? self.decoder.decode([WorkspaceTask].self, from: raw) {
+                                if let rawData = payload.data(using: .utf8),
+                                   let decoded = try? self.decoder.decode([WorkspaceTask].self, from: rawData) {
                                     continuation.yield(decoded)
                                 }
                             }
                             currentEvent = ""
                             dataLines.removeAll(keepingCapacity: true)
+                        }
+                    }
+
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            let str = String(decoding: lineBuffer, as: UTF8.self)
+                            lineBuffer.removeAll(keepingCapacity: true)
+                            processLine(str)
+                        } else {
+                            if lineBuffer.count < 2 * 1024 * 1024 {
+                                lineBuffer.append(byte)
+                            }
                         }
                     }
                 } catch {
@@ -790,6 +839,30 @@ final class HarborDeskAPI: @unchecked Sendable {
         }
     }
 }
+
+private final class RedirectStrippingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = RedirectStrippingDelegate()
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var next = request
+        let oldHost = task.originalRequest?.url?.host?.lowercased()
+        let newHost = request.url?.host?.lowercased()
+        let oldScheme = task.originalRequest?.url?.scheme?.lowercased()
+        let newScheme = request.url?.scheme?.lowercased()
+        if oldHost != newHost || oldScheme != newScheme {
+            next.setValue(nil, forHTTPHeaderField: "Cookie")
+            next.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(next)
+    }
+}
+
 // One session for the app. iOS can finish the current file-backed request while suspended.
 private final class ChunkTransfer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = ChunkTransfer()
@@ -821,8 +894,32 @@ private final class ChunkTransfer: NSObject, URLSessionTaskDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let c = lock.withLock({ waiting.removeValue(forKey: task.taskIdentifier) }) else { return }
-        if let error { c.resume(throwing: error) }
-        else if let code = (task.response as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) { c.resume() }
-        else { c.resume(throwing: URLError(.badServerResponse)) }
+        if let error {
+            c.resume(throwing: error)
+        } else if let code = (task.response as? HTTPURLResponse)?.statusCode {
+            if (200..<300).contains(code) {
+                c.resume()
+            } else if code == 401 {
+                c.resume(throwing: HarborDeskAPIError.unauthorized)
+            } else if code == 409 {
+                c.resume(throwing: HarborDeskAPIError.conflict)
+            } else {
+                c.resume(throwing: HarborDeskAPIError.serverError(status: code, message: "分片上传失败（HTTP \(code)）"))
+            }
+        } else {
+            c.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            let all = Array(waiting.values)
+            waiting.removeAll()
+            return all
+        }
+        let err = error ?? URLError(.cancelled)
+        for c in pending {
+            c.resume(throwing: err)
+        }
     }
 }

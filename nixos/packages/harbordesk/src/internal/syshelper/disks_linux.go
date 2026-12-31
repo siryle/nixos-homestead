@@ -1039,6 +1039,16 @@ func (s *Service) mergerfsSave(ctx context.Context, req MergerFSSaveRequest) (Me
 		pool.CreatedAt = prevPool.CreatedAt
 		wasMounted = s.isTargetMounted(prevPool.MountPoint)
 		if wasMounted {
+			if err := s.checkMediaSessions(ctx, []MediaVolume{{MountPoint: prevPool.MountPoint, Name: prevPool.Name}}); err != nil {
+				return MergerFSPool{}, err
+			}
+			probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+			out, ferr := exec.CommandContext(probeCtx, findTool("fuser"), "-mM", prevPool.MountPoint).CombinedOutput()
+			cancelProbe()
+			var exitErr *exec.ExitError
+			if !errors.As(ferr, &exitErr) || exitErr.ExitCode() != 1 || len(out) > 0 {
+				return MergerFSPool{}, fmt.Errorf("%s 正在使用或无法检查占用，请关闭文件、共享连接和容器后重试", prevPool.Name)
+			}
 			if err := s.umountMergerFS(ctx, prevPool); err != nil {
 				return MergerFSPool{}, fmt.Errorf("更新前卸载旧池失败: %w", err)
 			}
@@ -1139,6 +1149,9 @@ func (s *Service) mergerfsUnmount(ctx context.Context, req MergerFSUnmountReques
 	if req.Remove {
 		st.MergerFSPools = append(st.MergerFSPools[:idx], st.MergerFSPools[idx+1:]...)
 		if err := s.saveStorageState(st); err != nil {
+			if rbErr := s.mountMergerFS(ctx, pool); rbErr != nil {
+				log.Printf("[syshelper] error: rollback remount mergerfs %s failed: %v", pool.MountPoint, rbErr)
+			}
 			return nil, err
 		}
 	}

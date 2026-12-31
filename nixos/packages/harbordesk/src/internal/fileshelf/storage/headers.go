@@ -9,19 +9,34 @@ import (
 )
 
 // SetDownloadHeaders keeps user-controlled documents from becoming application
-// pages. Media and PDF previews retain their normal inline responses.
+// pages. Only an explicit allowlist of safe raster/media/PDF/plain-text types
+// may render inline; all other types (including HTML, SVG, and *+xml) are
+// forced to attachment download with a sandbox CSP.
 func SetDownloadHeaders(w http.ResponseWriter, name, contentType string, download bool) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if contentType == "" {
 		contentType = mime.TypeByExtension(filepath.Ext(name))
 	}
 	mediaType, _, _ := mime.ParseMediaType(contentType)
-	switch strings.ToLower(mediaType) {
-	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml":
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	inlineSafe := false
+	switch {
+	case mt == "application/pdf",
+		mt == "text/plain",
+		mt == "image/jpeg",
+		mt == "image/png",
+		mt == "image/gif",
+		mt == "image/webp",
+		mt == "image/bmp",
+		mt == "image/avif",
+		mt == "image/x-icon",
+		mt == "image/vnd.microsoft.icon":
+		inlineSafe = true
+	case strings.HasPrefix(mt, "video/"), strings.HasPrefix(mt, "audio/"):
+		inlineSafe = !strings.Contains(mt, "xml") && !strings.Contains(mt, "html")
+	}
+	if !inlineSafe {
 		download = true
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'")
-	case "":
-		// An extensionless stream may be sniffed as HTML by its server.
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'")
 	}
 	if download {

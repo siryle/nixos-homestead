@@ -27,7 +27,12 @@ func (m *Manager) UsePersistence(store Persistence) error {
 		}
 	}
 	m.mu.Lock()
+	seen := make(map[string]bool, len(saved))
 	for _, task := range saved {
+		if task.ID == "" || seen[task.ID] {
+			continue
+		}
+		seen[task.ID] = true
 		task.CanPause, task.Paused, task.CanRetry = false, false, false
 		if task.Status == StatusRunning || task.Status == StatusQueued {
 			task.Status = StatusError

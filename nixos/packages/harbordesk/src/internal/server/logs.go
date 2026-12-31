@@ -206,10 +206,12 @@ type workspaceLogEntry struct {
 
 type workspaceLogs struct {
 	mu                      sync.Mutex
+	flushMu                 sync.Mutex
 	db                      *sql.DB
 	auditPath               string
 	auditSeq                uint64
 	flushedSeq              uint64
+	clearSeq                uint64
 	audits                  []workspaceAuditEvent
 	pendingClearAll         bool
 	pendingDeleteComponents map[string]bool
@@ -413,6 +415,8 @@ func (wl *workspaceLogs) flushAudit() {
 	if wl.db == nil && wl.auditPath == "" {
 		return
 	}
+	wl.flushMu.Lock()
+	defer wl.flushMu.Unlock()
 	wl.mu.Lock()
 	if !wl.dirty && !wl.pendingClearAll && len(wl.pendingDeleteComponents) == 0 {
 		wl.mu.Unlock()
@@ -421,6 +425,7 @@ func (wl *workspaceLogs) flushAudit() {
 	snap := make([]workspaceAuditEvent, len(wl.audits))
 	copy(snap, wl.audits)
 	snapLen := wl.auditSeq
+	snapClearSeq := wl.clearSeq
 	prevFlushed := wl.flushedSeq
 	clearAll := wl.pendingClearAll
 	var deleteComps []string
@@ -445,13 +450,15 @@ func (wl *workspaceLogs) flushAudit() {
 			if maxFlushed > wl.flushedSeq {
 				wl.flushedSeq = maxFlushed
 			}
-			if clearAll {
-				wl.pendingClearAll = false
+			if wl.clearSeq == snapClearSeq {
+				if clearAll {
+					wl.pendingClearAll = false
+				}
+				for _, c := range deleteComps {
+					delete(wl.pendingDeleteComponents, c)
+				}
 			}
-			for _, c := range deleteComps {
-				delete(wl.pendingDeleteComponents, c)
-			}
-			if wl.auditSeq == snapLen && !wl.pendingClearAll && len(wl.pendingDeleteComponents) == 0 {
+			if wl.auditSeq == snapLen && wl.clearSeq == snapClearSeq && !wl.pendingClearAll && len(wl.pendingDeleteComponents) == 0 {
 				wl.dirty = false
 			}
 			wl.mu.Unlock()
@@ -1405,6 +1412,7 @@ func (s *Server) workspaceAuditHandler(w http.ResponseWriter, r *http.Request) {
 				s.logs.audits = []workspaceAuditEvent{}
 				s.logs.pendingClearAll = true
 				s.logs.pendingDeleteComponents = nil
+				s.logs.clearSeq++
 				s.logs.dirty = true
 			} else {
 				kept := make([]workspaceAuditEvent, 0, len(s.logs.audits))
@@ -1420,6 +1428,7 @@ func (s *Server) workspaceAuditHandler(w http.ResponseWriter, r *http.Request) {
 					}
 					s.logs.pendingDeleteComponents[comp] = true
 				}
+				s.logs.clearSeq++
 				s.logs.dirty = true
 			}
 			s.logs.mu.Unlock()

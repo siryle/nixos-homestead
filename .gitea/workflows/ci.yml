@@ -27,6 +27,8 @@ jobs:
           bash -n scripts/deploy-from-vm.sh
           bash -n scripts/apply-release.sh
           bash scripts/test-apply-release.sh
+          bash -n scripts/test-harbordesk-vm.sh
+          bash -n scripts/test-ios.sh
           bash -n nixos/tests/installer-target.sh
           bash -n nixos/tests/media-vm.sh
           bash -n nixos/tests/audit-backup-vm.sh

@@ -76,7 +76,6 @@ export function TasksView({
   const [error, setError] = useState('');
   const [limits, setLimits] = useState<{ concurrent: number; rate: number } | null>(null);
   const selectedSummary = tasks.find((t) => t.id === selectedId) ?? null;
-  const selectedActive = Boolean(selectedSummary && isActive(selectedSummary.status));
   async function control(task: WorkspaceTask, action: string) {
     try {
       const next = await request<{ id: string }>(
@@ -129,9 +128,32 @@ export function TasksView({
       setError('');
       if (!isActive(task.status)) stream.close();
     });
-    stream.onerror = () => { if (alive) setError('任务日志连接中断，正在重连…'); };
+    stream.onerror = () => {
+      if (!alive) return;
+      if (stream.readyState === EventSource.CLOSED) {
+        setError('任务日志流已关闭');
+        return;
+      }
+      // Verify whether the task still exists so deleted/cleared tasks (404) do not loop forever.
+      void request<WorkspaceTask>(`/api/harbordesk/tasks/${encodeURIComponent(selectedId)}`)
+        .then((task) => {
+          if (!alive) return;
+          setDetail(task);
+          if (!isActive(task.status)) {
+            stream.close();
+            setError('');
+          } else {
+            setError('任务日志连接中断，正在重连…');
+          }
+        })
+        .catch(() => {
+          if (!alive) return;
+          stream.close();
+          setError('任务不存在或已清理');
+        });
+    };
     return () => { alive = false; stream.close(); };
-  }, [selectedId, selectedActive]);
+  }, [selectedId]);
 
   const visible = tasks.filter(
     (t) =>
@@ -498,8 +520,11 @@ export function TaskDialog({
         }
       } catch (e) {
         if (alive) {
-          setError(e instanceof Error ? e.message : String(e));
-          timer = window.setTimeout(() => void poll(), 3000);
+          const msg = e instanceof Error ? e.message : String(e);
+          setError(msg);
+          if (!/404|403|401|不存在|未登录/.test(msg)) {
+            timer = window.setTimeout(() => void poll(), 3000);
+          }
         }
       }
     };

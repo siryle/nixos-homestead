@@ -227,14 +227,27 @@ func (idx *Indexer) AnalyzeStorageWithFilter(ctx context.Context, mountID int64,
 		}
 
 		if visible != nil {
-			filteredLargest = append(filteredLargest, StorageFileStat{
+			item := StorageFileStat{
 				MountID: rowMountID,
 				RelPath: relPath,
 				Name:    name,
 				Kind:    kind,
 				Size:    size,
 				Mtime:   mtime,
-			})
+			}
+			if len(filteredLargest) < storageLargestLimit {
+				filteredLargest = append(filteredLargest, item)
+			} else {
+				minIdx := 0
+				for i := 1; i < len(filteredLargest); i++ {
+					if filteredLargest[i].Size < filteredLargest[minIdx].Size {
+						minIdx = i
+					}
+				}
+				if item.Size > filteredLargest[minIdx].Size {
+					filteredLargest[minIdx] = item
+				}
+			}
 			if size >= storageDupMinBytes {
 				filteredDupCounts[size]++
 				if len(filteredDupSamples[size]) < storageDupSampleMax {

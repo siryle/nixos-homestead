@@ -57,6 +57,8 @@ struct FilesView: View {
     @State private var previewTotalBytes: Int64 = 0
     @State private var previewTask: Task<Void, Never>?
     @State private var actionTarget: FileItem?
+    @State private var pendingPermanentDelete: FileItem?
+    @State private var pendingPurgeTrash: TrashItem?
     @State private var showRenameAlert: Bool = false
     @State private var renameDraft: String = ""
     @State private var showNewFolderAlert: Bool = false
@@ -79,6 +81,13 @@ struct FilesView: View {
 
     private var activeMount: MountItem? {
         appState.mounts.first(where: { $0.id == appState.selectedMountId }) ?? appState.mounts.first
+    }
+
+    private func mountForItem(_ item: FileItem) -> MountItem? {
+        if let mid = item.mountId, let found = appState.mounts.first(where: { $0.id == mid }) {
+            return found
+        }
+        return activeMount
     }
 
     private var filteredFiles: [FileItem] {
@@ -226,16 +235,64 @@ struct FilesView: View {
                 let copy = items
                 selectedPhotoItems = []
                 let batch = UUID().uuidString.prefix(8)
-                startUpload(copy.enumerated().map { .photo($0.element, "IMG_\(batch)_\($0.offset + 1)") }, mount: activeMount?.id, folder: currentFolder)
+                startUpload(copy.enumerated().map { idx, item in
+                    let stableStem: String
+                    if let assetId = item.itemIdentifier, !assetId.isEmpty {
+                        let safe = assetId.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+                        stableStem = "IMG_\(safe.prefix(32))"
+                    } else {
+                        stableStem = "IMG_\(batch)_\(idx + 1)"
+                    }
+                    return .photo(item, stableStem)
+                }, mount: activeMount?.id, folder: currentFolder)
             }
             .fileImporter(
                 isPresented: $showFileImporter,
                 allowedContentTypes: [.item],
                 allowsMultipleSelection: true
             ) { result in
-                if case .success(let urls) = result {
+                switch result {
+                case .success(let urls):
                     startUpload(urls.map(UploadSource.file), mount: activeMount?.id, folder: currentFolder)
+                case .failure(let err):
+                    appState.showToast("选择文件失败：\(err.localizedDescription)", isError: true)
                 }
+            }
+            .onChange(of: appState.isAuthenticated) { _, authed in
+                if !authed {
+                    uploadTask?.cancel()
+                    previewTask?.cancel()
+                }
+            }
+            .alert("确认永久删除", isPresented: Binding(get: { pendingPermanentDelete != nil }, set: { if !$0 { pendingPermanentDelete = nil } })) {
+                Button("取消", role: .cancel) { pendingPermanentDelete = nil }
+                Button("永久删除", role: .destructive) {
+                    if let target = pendingPermanentDelete {
+                        pendingPermanentDelete = nil
+                        Task { await deleteItem(target) }
+                    }
+                }
+            } message: {
+                Text("远程挂载不支持回收站，「\(pendingPermanentDelete?.name ?? "")」将被永久删除且无法恢复。")
+            }
+            .alert("确认彻底删除", isPresented: Binding(get: { pendingPurgeTrash != nil }, set: { if !$0 { pendingPurgeTrash = nil } })) {
+                Button("取消", role: .cancel) { pendingPurgeTrash = nil }
+                Button("彻底删除", role: .destructive) {
+                    if let item = pendingPurgeTrash {
+                        pendingPurgeTrash = nil
+                        Task {
+                            do {
+                                try await appState.api.purgeTrashItem(id: item.id)
+                                appState.showToast("已彻底删除「\(item.displayName)」")
+                                await reloadCurrentView()
+                            } catch {
+                                appState.showToast(error.localizedDescription, isError: true)
+                            }
+                        }
+                    }
+                }
+            } message: {
+                Text("将从回收站永久删除「\(pendingPurgeTrash?.displayName ?? "")」，无法恢复。")
             }
             .alert("新建文件夹", isPresented: $showNewFolderAlert) {
                 TextField("文件夹名称", text: $newFolderName)
@@ -631,21 +688,33 @@ struct FilesView: View {
                                         .foregroundStyle(HDTheme.fgTertiary)
                                 }
                                 Spacer()
-                                Button("还原") {
-                                    Task {
-                                        do {
-                                            try await appState.api.restoreTrashItem(id: item.id)
-                                        appState.showToast("已还原「\(item.displayName)」")
-                                        await reloadCurrentView()
-                                        } catch { appState.showToast(error.localizedDescription, isError: true) }
+                                HStack(spacing: 8) {
+                                    Button("还原") {
+                                        Task {
+                                            do {
+                                                try await appState.api.restoreTrashItem(id: item.id)
+                                                appState.showToast("已还原「\(item.displayName)」")
+                                                await reloadCurrentView()
+                                            } catch { appState.showToast(error.localizedDescription, isError: true) }
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 34)
+                                    .background(HDTheme.accent.opacity(0.13))
+                                    .foregroundStyle(HDTheme.accent)
+                                    .clipShape(Capsule())
+
+                                    Button(role: .destructive) {
+                                        pendingPurgeTrash = item
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundStyle(HDTheme.danger)
+                                            .frame(width: 34, height: 34)
+                                            .background(HDTheme.danger.opacity(0.1))
+                                            .clipShape(Circle())
                                     }
                                 }
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .frame(height: 34)
-                                .background(HDTheme.accent.opacity(0.13))
-                                .foregroundStyle(HDTheme.accent)
-                                .clipShape(Capsule())
                             }
                         }
                     }
@@ -801,7 +870,9 @@ struct FilesView: View {
         } label: {
             Label("创建外链分享", systemImage: "link")
         }
-        if activeMount?.isWritable == true {
+        let itemMount = mountForItem(item)
+        let isRemoteMount = itemMount?.kind == "smb" || itemMount?.kind == "115"
+        if itemMount?.isWritable == true {
             Divider()
             Button {
                 actionTarget = item
@@ -811,9 +882,13 @@ struct FilesView: View {
                 Label("重命名", systemImage: "pencil")
             }
             Button(role: .destructive) {
-                Task { await deleteItem(item) }
+                if isRemoteMount {
+                    pendingPermanentDelete = item
+                } else {
+                    Task { await deleteItem(item) }
+                }
             } label: {
-                Label("移至回收站", systemImage: "trash")
+                Label(isRemoteMount ? "永久删除" : "移至回收站", systemImage: "trash")
             }
         }
     }
@@ -943,11 +1018,12 @@ struct FilesView: View {
     }
 
     private func deleteItem(_ item: FileItem) async {
-        guard let mid = item.mountId ?? activeMount?.id else { return }
-        let permanent = activeMount?.kind == "smb" || activeMount?.kind == "115"
+        let targetMount = mountForItem(item)
+        guard let mid = item.mountId ?? targetMount?.id else { return }
+        let permanent = targetMount?.kind == "smb" || targetMount?.kind == "115"
         do {
             try await appState.api.deleteFile(mountId: mid, path: item.relPath, permanent: permanent)
-            appState.showToast(permanent ? "已删除「\(item.name)」" : "已将「\(item.name)」移至回收站")
+            appState.showToast(permanent ? "已永久删除「\(item.name)」" : "已将「\(item.name)」移至回收站")
             await reloadCurrentView()
         } catch {
             appState.showToast(error.localizedDescription, isError: true)

@@ -30,12 +30,6 @@ struct AuthLoginResponse: Codable {
     let token: String?
 }
 
-struct SystemInfoResponse: Codable {
-    let name: String?
-    let needsSetup: Bool?
-    let ffmpegAvailable: Bool?
-}
-
 struct SystemStatus: Codable {
     let app: String?
     let version: String?
@@ -314,24 +308,19 @@ struct SharesResponse: Codable {
 }
 
 struct CreateShareResponse: Codable {
-    struct CreatedShare: Codable {
-        let token: String?
-        let url: String?
-    }
-    let share: CreatedShare
+    let share: ShareItem
 }
 
 struct TrashItem: Codable, Identifiable {
     let id: String
     let name: String?
-    let origPath: String?
     let originalPath: String?
     let mountName: String?
     let size: Int64?
     let deletedAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, origPath, originalPath, mountName, size, deletedAt
+        case id, name, originalPath, mountName, size, deletedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -342,14 +331,13 @@ struct TrashItem: Codable, Identifiable {
             id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
         }
         name = try? c.decode(String.self, forKey: .name)
-        origPath = try? c.decode(String.self, forKey: .origPath)
         originalPath = try? c.decode(String.self, forKey: .originalPath)
         mountName = try? c.decode(String.self, forKey: .mountName)
         size = try? c.decode(Int64.self, forKey: .size)
         deletedAt = try? c.decode(String.self, forKey: .deletedAt)
     }
 
-    var displayName: String { name ?? origPath ?? originalPath ?? "已删除项" }
+    var displayName: String { name ?? originalPath ?? "已删除项" }
 }
 
 struct TrashResponse: Codable {
@@ -367,6 +355,16 @@ struct UploadInitResponse: Codable {
 
 // MARK: - Docker & Compose Stacks
 
+private func decodeLossyInt64<K: CodingKey>(from container: KeyedDecodingContainer<K>, forKey key: K) -> Int64? {
+    if let exact = try? container.decodeIfPresent(Int64.self, forKey: key) {
+        return exact
+    }
+    if let dbl = try? container.decodeIfPresent(Double.self, forKey: key), dbl.isFinite {
+        return Int64(dbl.rounded())
+    }
+    return nil
+}
+
 struct DockerWorkspaceInfo: Codable {
     let name: String?
     let version: String?
@@ -379,6 +377,25 @@ struct DockerWorkspaceInfo: Codable {
     let connected: Bool?
     let error: String?
     let uptime: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, version, os, arch, cpus, totalMemory, usedMemory, cpu, connected, error, uptime
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try? c.decodeIfPresent(String.self, forKey: .name)
+        version = try? c.decodeIfPresent(String.self, forKey: .version)
+        os = try? c.decodeIfPresent(String.self, forKey: .os)
+        arch = try? c.decodeIfPresent(String.self, forKey: .arch)
+        cpus = try? c.decodeIfPresent(Int.self, forKey: .cpus)
+        totalMemory = decodeLossyInt64(from: c, forKey: .totalMemory)
+        usedMemory = decodeLossyInt64(from: c, forKey: .usedMemory)
+        cpu = try? c.decodeIfPresent(Double.self, forKey: .cpu)
+        connected = try? c.decodeIfPresent(Bool.self, forKey: .connected)
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+        uptime = try? c.decodeIfPresent(String.self, forKey: .uptime)
+    }
 }
 
 struct ContainerPortMapping: Codable, Hashable {
@@ -437,6 +454,19 @@ struct DockerImageItem: Codable, Identifiable {
     let tag: String?
     let size: Int64?
     let inUse: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, repository, tag, size, inUse
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        repository = try? c.decodeIfPresent(String.self, forKey: .repository)
+        tag = try? c.decodeIfPresent(String.self, forKey: .tag)
+        size = decodeLossyInt64(from: c, forKey: .size)
+        inUse = try? c.decodeIfPresent(Bool.self, forKey: .inUse)
+    }
 }
 
 struct DockerVolumeItem: Codable, Identifiable {
