@@ -121,6 +121,9 @@ type usbCopyBrowseEntry struct {
 }
 
 type usbCopyManager struct {
+	afterSuccess  func(USBCopyTaskStored) func()
+	guard         func() bool
+	preflight     syncPreflight
 	mu            sync.Mutex
 	wg            sync.WaitGroup
 	dataDir       string
@@ -700,11 +703,17 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 		m.mu.Unlock()
 	}()
 
+	var finish func()
+	if !dryRun && m.afterSuccess != nil {
+		finish = m.afterSuccess(task)
+	}
 	started := m.nowFn().UTC()
 	var output, summary string
 	var runErr error
 
-	if err := m.validateTaskPathsAtRuntime(ctx, task); err != nil {
+	if !dryRun && task.SyncMode == "sync" && m.guard != nil && m.guard() {
+		runErr = errors.New("异常活动保护中，USB 镜像同步已暂停")
+	} else if err := m.validateTaskPathsAtRuntime(ctx, task); err != nil {
 		runErr = err
 	} else if _, err := m.lookPath("rclone"); err != nil {
 		runErr = errors.New("宿主机未安装 rclone（请确认 homestead.dataBackup.enable = true）")
@@ -723,7 +732,14 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 			}
 			args := buildUSBCopyRcloneArgs(task, dryRun, fatWindow)
 			runCtx, cancel := context.WithTimeout(ctx, usbCopyRunTimeout)
-			out, err := m.runCmd(runCtx, "rclone", args, nil)
+			var out string
+			var err error
+			if !dryRun && task.SyncMode == "sync" && m.preflight != nil {
+				err = m.preflight(runCtx, args, nil)
+			}
+			if err == nil {
+				out, err = m.runCmd(runCtx, "rclone", args, nil)
+			}
 			cancel()
 			output = trimTailUTF8(out, maxUSBCopyOutputBytes)
 			if err != nil {
@@ -814,6 +830,9 @@ func (m *usbCopyManager) runTaskWithReservation(ctx context.Context, id string, 
 	}
 
 	m.appendHistory(rec)
+	if finish != nil && rec.Status == "ok" {
+		finish()
+	}
 
 	if m.notifyFn != nil && !dryRun && rec.Status != "canceled" {
 		if runErr != nil {

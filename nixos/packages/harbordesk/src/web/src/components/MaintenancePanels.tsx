@@ -1,3 +1,4 @@
+import { BundleTarget } from './OpsPanel';
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../api';
 import { formatBytes, formatTime } from '../lib/format';
@@ -67,6 +68,7 @@ export function BackupsPanel({
           <option value="all">所有类型</option>
           <option value="config">应用栈配置</option>
           <option value="volume">数据卷</option>
+          <option value="application">应用迁移包</option>
         </select>
       </div>
       <div className="rounded-xl border border-[var(--border)] overflow-auto bg-[var(--surface)]">
@@ -121,7 +123,7 @@ export function BackupsPanel({
                 <td className="p-3">
                   <strong>{b.name}</strong>
                   <p className="text-[var(--fg-2)] mt-1">
-                    {b.kind === 'config'
+                    {b.kind === 'application' ? '应用迁移包' : b.kind === 'config'
                       ? `${b.stacks ?? 0} 个应用栈配置`
                       : `数据卷：${b.volume}`}
                   </p>
@@ -150,8 +152,9 @@ export function BackupsPanel({
                       className={buttonClass}
                       onClick={() => setDialog({ kind: 'restore', backup: b })}
                     >
-                      恢复
+                      {b.kind==='application'?'恢复演练':'恢复'}
                     </button>
+                    {b.kind==='application'&&<BundleTarget id={b.id}/>}
                   </div>
                 </td>
               </tr>
@@ -180,7 +183,7 @@ export function BackupsPanel({
               ? '只保存 Compose 与 .env，不包含业务数据。'
               : dialog.kind === 'delete'
                 ? '将永久删除所选备份文件。'
-                : dialog.backup?.kind === 'volume'
+                : dialog.backup?.kind==='application' ? '校验并解包至临时目录，完成后清理。请预留足够磁盘空间。' : dialog.backup?.kind === 'volume'
                   ? '请先停止关联容器并确认目标卷不存在；恢复会校验备份，目标卷已存在时会拒绝覆盖。'
                   : '恢复前会备份现有配置；仅恢复 Compose 与 .env，不会自动部署应用栈。'
           }
@@ -531,7 +534,7 @@ export function UpdatesPanel({
       {manual && (
         <ActionDialog
           title={'更新 ' + manual.name}
-          message="拉取镜像后重新部署整个应用栈；升级前不会自动备份配置。"
+          message="拉取镜像后重新部署整个应用栈；升级前自动备份托管栈配置。"
           onClose={() => setManual(null)}
           onSubmit={() => onAction('stack.update', { name: manual.name })}
         />

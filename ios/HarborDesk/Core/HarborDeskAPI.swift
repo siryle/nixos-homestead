@@ -218,6 +218,10 @@ final class HarborDeskAPI: @unchecked Sendable {
 
     // MARK: - Auth & Core
 
+    func push(_ token: String, enabled: Bool) async throws {
+        try await requestVoid(path: "/api/host/nas/personal", body: ["Action": enabled ? "registerPush" : "unregisterPush", "Value": token])
+    }
+
     func fetchStatus() async throws -> SystemStatus {
         try await requestJSON(SystemStatus.self, path: "/api/harbordesk/status")
     }

@@ -7,29 +7,54 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AE12DB41380F4DFE02330001 /* task.json in Resources */ = {isa = PBXBuildFile; fileRef = AE12DB41380F4DFE02330002 /* task.json */; };
 		01195263B3C9E141D856A1A7 /* HarborDeskAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DEE762F3DCEF604BFB20A89 /* HarborDeskAPI.swift */; };
+		0EA08A1408F615CCA3BD3881 /* Transfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7081DC83890972E29553D6AB /* Transfer.swift */; };
+		1676320F0757938E6EAAC177 /* MobilePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE18056236A255EEC807FA09 /* MobilePanel.swift */; };
 		1AE1909D311DE10D21F8DDDB /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C04711127680398EA28C2D91 /* AppState.swift */; };
 		1BDFB0AAE1FFDB9C2AA213A5 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53AE7BBC43322E27BC6BBEA1 /* Models.swift */; };
 		23126AF0D89478A46D1180B2 /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE7A59780D2BB27C7DC11D24 /* FilesView.swift */; };
+		31F424C772313DCD0B19C676 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7E93A9D24F2B586E76743DBF /* Foundation.framework */; };
 		344BC7A7669459C89A567C2A /* SystemDetailViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08574AAA60C26DD7481D8DFE /* SystemDetailViews.swift */; };
+		3A9F301545482B73C7EB7E3C /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7E93A9D24F2B586E76743DBF /* Foundation.framework */; };
+		493C49B1FDBBBE86C7D2466C /* MobileTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A969789A01BEBA7654DEE8B5 /* MobileTools.swift */; };
 		5EC0B5C9F928E37772C2D298 /* FilePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A3F7EAC5B3A284FB1AFCF9 /* FilePreviewController.swift */; };
+		60E5B3A89BF436454912A9CF /* HarborShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 79FF4F336B6165C7BE3C965F /* HarborShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		70084CFE5B7A2B3BDFE71E58 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3FC0A197FC7268EBA549D8D1 /* Assets.xcassets */; };
 		7419BA84384311B9D0B5E7BA /* HarborDeskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 883DC1411D4C82FBC5DF9D68 /* HarborDeskTests.swift */; };
 		87B2BE57B13F1E965DB201F5 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8AC953838D511FF85E57AA6 /* MainTabView.swift */; };
+		88CB06D34F8F978CECBB6BAC /* HarborWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 5246FAED20D29B78740D5C31 /* HarborWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		894D5E9E20F80780DD9B4914 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052D8D5D735B9116EF8E7D93 /* ShareViewController.swift */; };
 		8C25DC642B3B4B19209C293A /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E582530070AD3C054E2854 /* Theme.swift */; };
+		9017EDF4047096DBE54A3BDD /* Widget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EE7B3E174280A599A7F6975 /* Widget.swift */; };
 		941032525E5F986BFCAA5886 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1853F0448D98CAB6E0675CB /* KeychainStore.swift */; };
 		9BCB16F144228F1BC2FC5D75 /* HarborDeskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E43B324D1A167E1CB8631360 /* HarborDeskApp.swift */; };
 		A1916A795F3B735BB48001BD /* ServerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36063A0500744C8A49B8B2C6 /* ServerProfile.swift */; };
 		AACE91884DE9E5BB173086C0 /* DockerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA8DEBB7339E2E6C0F1B6B92 /* DockerView.swift */; };
 		AD5EDC533A7979DA7824A832 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77671F50885C59F0DD93B009 /* HomeView.swift */; };
+		AE12DB41380F4DFE02330001 /* task.json in Resources */ = {isa = PBXBuildFile; fileRef = AE12DB41380F4DFE02330002 /* task.json */; };
+		BA737EA08D926AEB821D5E04 /* Transfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7081DC83890972E29553D6AB /* Transfer.swift */; };
 		CA00D0AC25E6974AE463A593 /* MonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29D9FA512128A6F41A16A7B5 /* MonitorView.swift */; };
+		D0A11FFEA8F66590F2366BD7 /* Transfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7081DC83890972E29553D6AB /* Transfer.swift */; };
 		EBA882141F310A447037BEAE /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B948950BF2E521D40A22D57C /* LoginView.swift */; };
 		EF1A26FB52F90755D689EF2A /* Formatters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52560CDDB91044C4E10449B9 /* Formatters.swift */; };
 		EFF260EA13FF845361BE5377 /* SystemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 496BD4B1CCF2F0EA3627CAA1 /* SystemView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		406E725D354F998F7E581100 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F2F039EEA1E830C45CB114CC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B95FB5FB2BF65D33E2E6AA1C;
+			remoteInfo = HarborShare;
+		};
+		480A72039320F1653529F9DB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F2F039EEA1E830C45CB114CC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 20001B174059C63AF09B6987;
+			remoteInfo = HarborWidget;
+		};
 		CC13B014BD98AF306150615A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = F2F039EEA1E830C45CB114CC /* Project object */;
@@ -39,31 +64,78 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		BE99E544350FB0B1FDECCF7A /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				88CB06D34F8F978CECBB6BAC /* HarborWidget.appex in Embed App Extensions */,
+				60E5B3A89BF436454912A9CF /* HarborShare.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
-		AE12DB41380F4DFE02330002 /* task.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../nixos/packages/harbordesk/src/internal/server/testdata/task.json"; sourceTree = SOURCE_ROOT; };
+		052D8D5D735B9116EF8E7D93 /* ShareViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		08574AAA60C26DD7481D8DFE /* SystemDetailViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemDetailViews.swift; sourceTree = "<group>"; };
+		0E6CA637294BD2CA8840129B /* HarborDesk.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = HarborDesk.entitlements; sourceTree = "<group>"; };
 		29D9FA512128A6F41A16A7B5 /* MonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorView.swift; sourceTree = "<group>"; };
 		36063A0500744C8A49B8B2C6 /* ServerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerProfile.swift; sourceTree = "<group>"; };
 		3FC0A197FC7268EBA549D8D1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		4435ED740FC73473D14823F5 /* HarborShare.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = HarborShare.entitlements; sourceTree = "<group>"; };
 		496BD4B1CCF2F0EA3627CAA1 /* SystemView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemView.swift; sourceTree = "<group>"; };
+		5246FAED20D29B78740D5C31 /* HarborWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HarborWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		52560CDDB91044C4E10449B9 /* Formatters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatters.swift; sourceTree = "<group>"; };
 		53AE7BBC43322E27BC6BBEA1 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		5A9A42FC8BDB670ACE96400E /* HarborDeskTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HarborDeskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6EE7B3E174280A599A7F6975 /* Widget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Widget.swift; sourceTree = "<group>"; };
+		7081DC83890972E29553D6AB /* Transfer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Transfer.swift; sourceTree = "<group>"; };
 		77671F50885C59F0DD93B009 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		79FF4F336B6165C7BE3C965F /* HarborShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HarborShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7E93A9D24F2B586E76743DBF /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		883DC1411D4C82FBC5DF9D68 /* HarborDeskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDeskTests.swift; sourceTree = "<group>"; };
 		8DEE762F3DCEF604BFB20A89 /* HarborDeskAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDeskAPI.swift; sourceTree = "<group>"; };
+		9AD7EAA9E36D45FCC9B3E7C8 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A94BB85D7C0E571F6703C040 /* HarborDesk.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HarborDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A969789A01BEBA7654DEE8B5 /* MobileTools.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MobileTools.swift; sourceTree = "<group>"; };
+		AE12DB41380F4DFE02330002 /* task.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../nixos/packages/harbordesk/src/internal/server/testdata/task.json; sourceTree = SOURCE_ROOT; };
 		B4E582530070AD3C054E2854 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		B8AC953838D511FF85E57AA6 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
 		B948950BF2E521D40A22D57C /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		BAB458CC6F46450C193DE51A /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C04711127680398EA28C2D91 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		D1853F0448D98CAB6E0675CB /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		E43B324D1A167E1CB8631360 /* HarborDeskApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDeskApp.swift; sourceTree = "<group>"; };
 		EA46E188A810DDB3308AE2EC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		EA8DEBB7339E2E6C0F1B6B92 /* DockerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockerView.swift; sourceTree = "<group>"; };
+		EAF90FDB9A422AD98A7F9FB8 /* HarborWidget.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = HarborWidget.entitlements; sourceTree = "<group>"; };
 		F4A3F7EAC5B3A284FB1AFCF9 /* FilePreviewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePreviewController.swift; sourceTree = "<group>"; };
+		FE18056236A255EEC807FA09 /* MobilePanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MobilePanel.swift; sourceTree = "<group>"; };
 		FE7A59780D2BB27C7DC11D24 /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7DE35F5C3A7F80572F6D9984 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3A9F301545482B73C7EB7E3C /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AF41C6DB55CD92B1CB6A71E1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				31F424C772313DCD0B19C676 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		0CE3BFE230B01044588EF8D0 /* App */ = {
@@ -80,6 +152,10 @@
 				C91D5ED85D0511373E512993 /* HarborDesk */,
 				D29B1B41FE91A28E7936AE24 /* HarborDeskTests */,
 				A931B638A51007B53C63EDE9 /* Products */,
+				ED49B58B484665CF0A654673 /* Shared */,
+				6A60AAB3E9CA030737EFB5BB /* Frameworks */,
+				AA9A5E4A5A35097EC8BF8089 /* HarborWidget */,
+				DC16E76BFB719238B5445EB1 /* HarborShare */,
 			);
 			sourceTree = "<group>";
 		};
@@ -102,6 +178,7 @@
 				53AE7BBC43322E27BC6BBEA1 /* Models.swift */,
 				36063A0500744C8A49B8B2C6 /* ServerProfile.swift */,
 				B4E582530070AD3C054E2854 /* Theme.swift */,
+				A969789A01BEBA7654DEE8B5 /* MobileTools.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -123,11 +200,21 @@
 			path = Monitor;
 			sourceTree = "<group>";
 		};
+		6A60AAB3E9CA030737EFB5BB /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				C902443B7215061E76EFA958 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 		A931B638A51007B53C63EDE9 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A94BB85D7C0E571F6703C040 /* HarborDesk.app */,
 				5A9A42FC8BDB670ACE96400E /* HarborDeskTests.xctest */,
+				5246FAED20D29B78740D5C31 /* HarborWidget.appex */,
+				79FF4F336B6165C7BE3C965F /* HarborShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -140,6 +227,17 @@
 			path = Home;
 			sourceTree = "<group>";
 		};
+		AA9A5E4A5A35097EC8BF8089 /* HarborWidget */ = {
+			isa = PBXGroup;
+			children = (
+				9AD7EAA9E36D45FCC9B3E7C8 /* Info.plist */,
+				EAF90FDB9A422AD98A7F9FB8 /* HarborWidget.entitlements */,
+				6EE7B3E174280A599A7F6975 /* Widget.swift */,
+			);
+			name = HarborWidget;
+			path = HarborWidget;
+			sourceTree = "<group>";
+		};
 		AD300724B3F8DEAC91A2362D /* System */ = {
 			isa = PBXGroup;
 			children = (
@@ -149,6 +247,14 @@
 			path = System;
 			sourceTree = "<group>";
 		};
+		C902443B7215061E76EFA958 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				7E93A9D24F2B586E76743DBF /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
 		C91D5ED85D0511373E512993 /* HarborDesk */ = {
 			isa = PBXGroup;
 			children = (
@@ -156,6 +262,7 @@
 				5CC7FAD172BBBBCF6F580596 /* Core */,
 				6117494A652A2C3D7DCAFA8E /* Resources */,
 				E698BCD403E35E84DD055A91 /* Views */,
+				0E6CA637294BD2CA8840129B /* HarborDesk.entitlements */,
 			);
 			path = HarborDesk;
 			sourceTree = "<group>";
@@ -169,6 +276,17 @@
 			path = HarborDeskTests;
 			sourceTree = "<group>";
 		};
+		DC16E76BFB719238B5445EB1 /* HarborShare */ = {
+			isa = PBXGroup;
+			children = (
+				BAB458CC6F46450C193DE51A /* Info.plist */,
+				4435ED740FC73473D14823F5 /* HarborShare.entitlements */,
+				052D8D5D735B9116EF8E7D93 /* ShareViewController.swift */,
+			);
+			name = HarborShare;
+			path = HarborShare;
+			sourceTree = "<group>";
+		};
 		E698BCD403E35E84DD055A91 /* Views */ = {
 			isa = PBXGroup;
 			children = (
@@ -179,8 +297,18 @@
 				A9C3D1D36BF9092F993A7D0D /* Home */,
 				69ADBE3A4BC24752797858BF /* Monitor */,
 				AD300724B3F8DEAC91A2362D /* System */,
+				FE18056236A255EEC807FA09 /* MobilePanel.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		ED49B58B484665CF0A654673 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				7081DC83890972E29553D6AB /* Transfer.swift */,
+			);
+			name = Shared;
+			path = Shared;
 			sourceTree = "<group>";
 		};
 		F1A3F58357E0F5C7576144B8 /* Docker */ = {
@@ -200,17 +328,35 @@
 			buildPhases = (
 				CA7D9FB79853682264C12347 /* Sources */,
 				08B811A0AB3F2F6CE1B10932 /* Resources */,
+				BE99E544350FB0B1FDECCF7A /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2DF1DDD07D5885DBCF26AF0A /* PBXTargetDependency */,
+				A8CCEBDC9D9110392590E90C /* PBXTargetDependency */,
+			);
+			name = HarborDesk;
+			productName = HarborDesk;
+			productReference = A94BB85D7C0E571F6703C040 /* HarborDesk.app */;
+			productType = "com.apple.product-type.application";
+		};
+		20001B174059C63AF09B6987 /* HarborWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0BA30A89602F835F0FE43AF5 /* Build configuration list for PBXNativeTarget "HarborWidget" */;
+			buildPhases = (
+				4F5AAB1A810E2170169A7612 /* Sources */,
+				7DE35F5C3A7F80572F6D9984 /* Frameworks */,
+				4C4238DE2BD5880145562CD0 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
-			name = HarborDesk;
-			packageProductDependencies = (
-			);
-			productName = HarborDesk;
-			productReference = A94BB85D7C0E571F6703C040 /* HarborDesk.app */;
-			productType = "com.apple.product-type.application";
+			name = HarborWidget;
+			productName = HarborWidget;
+			productReference = 5246FAED20D29B78740D5C31 /* HarborWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		240711161E87A73AF13A912B /* HarborDeskTests */ = {
 			isa = PBXNativeTarget;
@@ -225,11 +371,26 @@
 				1116AEB5306CDBB99FEB4A1B /* PBXTargetDependency */,
 			);
 			name = HarborDeskTests;
-			packageProductDependencies = (
-			);
 			productName = HarborDeskTests;
 			productReference = 5A9A42FC8BDB670ACE96400E /* HarborDeskTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		B95FB5FB2BF65D33E2E6AA1C /* HarborShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC1D88B321359CF9ABC42582 /* Build configuration list for PBXNativeTarget "HarborShare" */;
+			buildPhases = (
+				14611256EB27110DE3940C75 /* Sources */,
+				AF41C6DB55CD92B1CB6A71E1 /* Frameworks */,
+				FEC0103953ED9BB3AAC30D13 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HarborShare;
+			productName = HarborShare;
+			productReference = 79FF4F336B6165C7BE3C965F /* HarborShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -265,17 +426,13 @@
 			targets = (
 				065436317CEB97524EF11BAE /* HarborDesk */,
 				240711161E87A73AF13A912B /* HarborDeskTests */,
+				20001B174059C63AF09B6987 /* HarborWidget */,
+				B95FB5FB2BF65D33E2E6AA1C /* HarborShare */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		AE12DB41380F4DFE02330003 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (AE12DB41380F4DFE02330001 /* task.json in Resources */,);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		08B811A0AB3F2F6CE1B10932 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -284,9 +441,49 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4C4238DE2BD5880145562CD0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AE12DB41380F4DFE02330003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AE12DB41380F4DFE02330001 /* task.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FEC0103953ED9BB3AAC30D13 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		14611256EB27110DE3940C75 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BA737EA08D926AEB821D5E04 /* Transfer.swift in Sources */,
+				894D5E9E20F80780DD9B4914 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4F5AAB1A810E2170169A7612 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D0A11FFEA8F66590F2366BD7 /* Transfer.swift in Sources */,
+				9017EDF4047096DBE54A3BDD /* Widget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CA7D9FB79853682264C12347 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -308,6 +505,9 @@
 				344BC7A7669459C89A567C2A /* SystemDetailViews.swift in Sources */,
 				EFF260EA13FF845361BE5377 /* SystemView.swift in Sources */,
 				8C25DC642B3B4B19209C293A /* Theme.swift in Sources */,
+				493C49B1FDBBBE86C7D2466C /* MobileTools.swift in Sources */,
+				1676320F0757938E6EAAC177 /* MobilePanel.swift in Sources */,
+				0EA08A1408F615CCA3BD3881 /* Transfer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -326,6 +526,18 @@
 			isa = PBXTargetDependency;
 			target = 065436317CEB97524EF11BAE /* HarborDesk */;
 			targetProxy = CC13B014BD98AF306150615A /* PBXContainerItemProxy */;
+		};
+		2DF1DDD07D5885DBCF26AF0A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HarborWidget;
+			target = 20001B174059C63AF09B6987 /* HarborWidget */;
+			targetProxy = 480A72039320F1653529F9DB /* PBXContainerItemProxy */;
+		};
+		A8CCEBDC9D9110392590E90C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HarborShare;
+			target = B95FB5FB2BF65D33E2E6AA1C /* HarborShare */;
+			targetProxy = 406E725D354F998F7E581100 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -354,6 +566,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = HarborDesk/HarborDesk.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -363,20 +576,95 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.4;
+				MARKETING_VERSION = 1.6.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk;
 				PRODUCT_NAME = HarborDesk;
+				PUSH_ENVIRONMENT = production;
 				SDKROOT = iphoneos;
 				SWIFT_STRICT_CONCURRENCY = minimal;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
+		818E21900C71B647A8F53465 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HarborShare/HarborShare.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HarborShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk.HarborShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		852E7381D1D0F22920CDD76F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HarborWidget/HarborWidget.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HarborWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk.HarborWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		887DFD2B27F9912B0E52E84C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HarborWidget/HarborWidget.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HarborWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk.HarborWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		8F2B280BA09118168CD36C07 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = HarborDesk/HarborDesk.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -386,9 +674,10 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.4;
+				MARKETING_VERSION = 1.6.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk;
 				PRODUCT_NAME = HarborDesk;
+				PUSH_ENVIRONMENT = development;
 				SDKROOT = iphoneos;
 				SWIFT_STRICT_CONCURRENCY = minimal;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -543,9 +832,52 @@
 			};
 			name = Release;
 		};
+		F77296DB849DFEC9374DC8B1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = HarborShare/HarborShare.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HarborShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.homestead.harbordesk.HarborShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		0BA30A89602F835F0FE43AF5 /* Build configuration list for PBXNativeTarget "HarborWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				852E7381D1D0F22920CDD76F /* Release */,
+				887DFD2B27F9912B0E52E84C /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC1D88B321359CF9ABC42582 /* Build configuration list for PBXNativeTarget "HarborShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F77296DB849DFEC9374DC8B1 /* Release */,
+				818E21900C71B647A8F53465 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		C2D8AA1329388E33DD3B5E92 /* Build configuration list for PBXProject "HarborDesk" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

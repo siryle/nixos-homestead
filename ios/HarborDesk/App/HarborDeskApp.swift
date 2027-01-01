@@ -2,12 +2,14 @@ import SwiftUI
 
 @main
 struct HarborDeskApp: App {
+    @UIApplicationDelegateAdaptor(MobileDelegate.self) private var delegate
     @State private var appState = AppState()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(appState)
+                .onAppear { delegate.app = appState }
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .tint(HDTheme.accent)
         }
@@ -16,6 +18,9 @@ struct HarborDeskApp: App {
 
 private struct RootView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("hd.lock") private var lock = false
+    @State private var unlocked = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -36,6 +41,10 @@ private struct RootView: View {
                             ProgressView()
                                 .tint(HDTheme.accent)
                         }
+                    }
+                } else if appState.isAuthenticated && lock && !unlocked {
+                    Button("验证身份并解锁") {
+                        Task { unlocked = await BiometricAuth.authenticate(reason: "访问 NAS 文件与敏感目录") }
                     }
                 } else if appState.isAuthenticated {
                     MainTabView()
@@ -62,6 +71,12 @@ private struct RootView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, appState.isAuthenticated ? 64 : 24)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .onChange(of: phase) { _, state in if state == .background { unlocked = false } }
+        .task(id: "\(appState.isAuthenticated)-\(appState.activeProfile.id)-\(phase)-\(lock)-\(unlocked)") {
+            if phase == .active && appState.isAuthenticated && (!lock || unlocked) && !appState.isDemo {
+                await MobileTools.sync(appState)
             }
         }
         .animation(.spring(duration: 0.28), value: appState.toastMessage)

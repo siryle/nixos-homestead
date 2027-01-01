@@ -1,3 +1,4 @@
+import { SystemPlan } from './OpsPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -656,6 +657,7 @@ export function SystemUpdateView({ onToast, onOpenApp }: SystemUpdateViewProps) 
         </div>
       </section>
 
+      <SystemPlan/>
       {/* Card 2: Generations, nvd Diff, Rollback & GC */}
       <section className="rounded-[14px] hd-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

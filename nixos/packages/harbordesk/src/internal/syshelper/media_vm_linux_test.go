@@ -29,7 +29,7 @@ func TestVirtualUSB(t *testing.T) {
 	var disk lsblkNode
 	for _, d := range nodes {
 		sys, _ := filepath.EvalSymlinks("/sys/class/block/" + d.Name)
-		if d.Serial == "484454455354" && d.Size == 128<<20 && d.Transport == "usb" && strings.HasPrefix(sys, "/sys/devices/platform/dummy_hcd.") {
+		if d.Serial == "484454455354" && d.Size == 512<<20 && d.Transport == "usb" && strings.HasPrefix(sys, "/sys/devices/platform/dummy_hcd.") {
 			if disk.Path != "" {
 				t.Fatal("multiple test drives")
 			}
@@ -121,7 +121,12 @@ func TestVirtualUSB(t *testing.T) {
 		os.Remove(v.MountPoint)
 	}()
 	req := MediaRequest{ID: v.ID, Instance: v.Instance, Name: "测试", Action: "mount", Writable: true, Auto: true}
-	if v.Auto {
+	// New USB volumes are auto-eligible too. Only the second attachment
+	// of the same fixture should already contain the file written below.
+	if os.Getenv("HD_USB_RECONNECT") == "1" {
+		if !v.Auto || v.Name != "测试" {
+			t.Fatal("reconnect lost saved policy")
+		}
 		v = call(MediaRequest{Action: "scan"})
 		if b, e := os.ReadFile(v.MountPoint + "/中文.txt"); e != nil || string(b) != "ok" {
 			t.Fatal("reconnect", e)

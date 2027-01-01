@@ -273,6 +273,9 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       config.virtualisation.docker.package
       pkgs.coreutils
       pkgs.qrencode
+      pkgs._7zz
+      pkgs.poppler-utils
+      (pkgs.tesseract.override { enableLanguages = [ "eng" "chi_sim" ]; })
     ] ++ lib.optional cfg.enableFFmpeg pkgs.ffmpeg
       ++ lib.optionals homestead.dataBackup.enable [ pkgs.restic pkgs.rclone ]
       ++ lib.optional (homestead.ups.installClient || homestead.ups.enable) pkgs.nut
@@ -332,7 +335,7 @@ lib.mkIf (homestead.storage.enable && cfg.enable) {
       User = adminName;
       Group = adminName;
       SupplementaryGroups = [ "docker" "harbordesk-alert" ] ++ lib.optionals cfg.enableVAAPI [ "video" "render" ];
-      EnvironmentFile = [ "-/etc/homelab/harbordesk-bootstrap.env" ];
+      EnvironmentFile = [ "-/etc/homelab/harbordesk-bootstrap.env" "-/etc/homelab/harbordesk-personal.env" ];
       ExecStartPre = [ "+${prepareDirs}" ];
       ExecStart = "${startHarborDesk}";
       ExecStartPost = [ "+${cleanupBootstrap}" ];

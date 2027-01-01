@@ -26,18 +26,19 @@ probe() {
     if lsblk -dn -o SERIAL | grep -q 484454455354; then break; fi
     sleep 0.2
   done
-  HD_USB_PHASE="$1" "$HD_TEST_BIN/syshelper" -test.run '^TestVirtualUSB$' -test.v
+  HD_USB_PHASE="$1" HD_USB_RECONNECT="${2:-0}" "$HD_TEST_BIN/syshelper" -test.run '^TestVirtualUSB$' -test.v
   modprobe -r g_mass_storage
   udevadm settle
 }
 for phase in preview replace vfat exfat ntfs; do
   truncate -s 0 disk.img
-  truncate -s 128M disk.img
+  # Keep room for the 256 MiB upload safety reserve.
+  truncate -s 512M disk.img
   case "$phase" in
     vfat) mkfs.vfat -F 32 disk.img ;;
     exfat) mkfs.exfat disk.img; cp disk.img clone.img ;;
     ntfs) mkfs.ntfs -F -Q disk.img ;;
   esac
   probe "$phase"
-  if test "$phase" = exfat; then probe exfat; fi
+  if test "$phase" = exfat; then probe exfat 1; fi
 done

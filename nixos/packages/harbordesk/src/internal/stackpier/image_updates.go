@@ -144,12 +144,25 @@ func (a *App) composeImageUpdate(ctx context.Context, out func(string), stack St
 		enabled = append(enabled, name)
 	}
 	sort.Strings(enabled)
+	var checks []serviceProbe
+	prepare := func() error {
+		checks = liveEndpoints(ctx, stack.Name, current.Containers)
+		if !stack.Managed {
+			return nil
+		}
+		pins, _ := stackPins(stack.Name, current.Containers)
+		_, e := a.backupConfigForUpgrade("升级前 · "+stack.Name, out, []string{stack.Name}, &pins)
+		return e
+	}
 	if !filtered && updatedImages == nil {
+		if err := prepare(); err != nil {
+			return err
+		}
 		if _, err := a.engine.Compose(ctx, stack.Name, append([]string{"pull"}, enabled...), opts, &base); err != nil {
 			return err
 		}
 		_, err := a.engine.Compose(ctx, stack.Name, append([]string{"up", "-d"}, enabled...), opts, &base)
-		return err
+		return a.checkUpgrade(ctx, stack, base, current.Containers, out, checks, err)
 	}
 	protected := map[string]bool{}
 	targetService := ""
@@ -242,6 +255,9 @@ func (a *App) composeImageUpdate(ctx context.Context, out func(string), stack St
 			}
 		}
 	}
+	if err := prepare(); err != nil {
+		return err
+	}
 	if len(services) > 0 {
 		sort.Strings(services)
 		out("拉取服务镜像：" + strings.Join(services, "、") + "\n")
@@ -275,7 +291,7 @@ func (a *App) composeImageUpdate(ctx context.Context, out func(string), stack St
 			_, err = a.engine.Compose(ctx, stack.Name, append([]string{"up", "-d", "--pull", "never", "--no-build"}, enabled...), opts, &deployment)
 		}
 		if err == nil {
-			return nil
+			return a.checkUpgrade(ctx, stack, base, current.Containers, out, checks, nil)
 		}
 		var rollback error
 		if readErr == nil {
@@ -289,9 +305,9 @@ func (a *App) composeImageUpdate(ctx context.Context, out func(string), stack St
 		if rollback != nil {
 			return fmt.Errorf("%w；恢复镜像锁定文件失败：%v，请核实运行状态", err, rollback)
 		}
-		return fmt.Errorf("%w；已恢复原镜像锁定配置，Docker 可能已部分部署，请核实运行状态", err)
+		return a.checkUpgrade(ctx, stack, base, current.Containers, out, checks, err)
 	}
 	out("重新部署应用栈，应用已更新的镜像。\n")
 	_, err = a.engine.Compose(ctx, stack.Name, append([]string{"up", "-d", "--pull", "never", "--no-build"}, enabled...), opts, &base)
-	return err
+	return a.checkUpgrade(ctx, stack, base, current.Containers, out, checks, err)
 }

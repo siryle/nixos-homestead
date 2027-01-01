@@ -28,7 +28,7 @@ import (
 	"harbordesk/internal/httpx"
 )
 
-const Version = "1.6.4"
+const Version = "1.6.5"
 
 type ctxKey string
 
@@ -47,6 +47,8 @@ type Server struct {
 	WebDAV       *webdav.Server
 	WebFS        fs.FS
 	ShareBaseURL func() (string, error)
+	DropBaseURL  func() (string, error)
+	ShareAlert   func(int64)
 	setupMu      sync.Mutex
 	authLimiter  *auth.AttemptLimiter
 	shareLeaseMu sync.Mutex
@@ -162,6 +164,7 @@ func (s *Server) Router() http.Handler {
 			ps.Post("/collect", s.collectUpload)
 			ps.Get("/list", s.handlePublicShareList)
 			ps.Get("/raw", s.handlePublicShareRaw)
+			ps.Get("/zip", s.publicBatch)
 			ps.Head("/raw", s.handlePublicShareRaw)
 			ps.Get("/thumb", s.handlePublicShareThumb)
 		})
@@ -235,6 +238,7 @@ func (s *Server) Router() http.Handler {
 			pr.Get("/shares", s.handleListShares)
 			pr.Post("/shares", s.handleCreateShare)
 			pr.Get("/shares/{id}/events", s.shareControls)
+			pr.Get("/shares/{id}/policy", s.shareControls)
 			pr.Post("/shares/{id}/pause", s.shareControls)
 			pr.Delete("/shares/{id}", s.handleDeleteShare)
 

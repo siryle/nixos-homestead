@@ -200,7 +200,24 @@ final class AppState {
             await refreshDashboard()
             startTaskStream()
         } catch {
-            // Stay on LoginView quietly so user can sign in or adjust server URL
+            // Only an explicitly paired profile may be used, with its own cookie and isolated session.
+            if let failure = error as? URLError, [.timedOut, .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .networkConnectionLost].contains(failure.code),
+               let id = UserDefaults.standard.string(forKey: "fallback." + activeProfile.id),
+               let profile = profiles.first(where: { $0.id == id && $0.id != activeProfile.id }),
+               let url = profile.normalizedURL, let token = KeychainStore.get(account: KeychainStore.sessionCookieKey(for: profile.id)) {
+                let candidate = HarborDeskAPI(baseURL: url)
+                candidate.restoreSessionCookie(token)
+                if let user = try? await candidate.fetchAuthMe(), user.username == profile.username {
+                    api.invalidateSessions()
+                    api = candidate
+                    activeProfile = profile
+                    currentUser = user
+                    await refreshDashboard()
+                    startTaskStream()
+                    return
+                }
+                candidate.invalidateSessions()
+            }
             currentUser = nil
         }
     }
@@ -297,6 +314,12 @@ final class AppState {
         selectedMountId = nil
         isReachable = true
         lastRefreshError = nil
+        MobileTools.widget("已退出登录")
+        if UserDefaults.standard.string(forKey: "push.profile") == activeProfile.id, let token = KeychainStore.get(account: "push.token") {
+            try? await previous.push(token, enabled: false)
+            KeychainStore.delete(account: "push.token")
+            UserDefaults.standard.removeObject(forKey: "push.profile")
+        }
         try? await previous.logout()
         previous.clearCookies()
         previous.invalidateSessions()
@@ -339,6 +362,7 @@ final class AppState {
                 return
             }
             isReachable = false
+            MobileTools.widget("上次连接失败")
             lastRefreshError = err.localizedDescription
             return
         }
@@ -374,6 +398,7 @@ final class AppState {
         if let dk { dockerState = dk }
         if let sys { systemOverview = sys }
         if let ts { tasks = ts }
+        MobileTools.widget("在线 · \(activeTasks.count) 项任务\n\(Date().formatted(date: .omitted, time: .shortened)) 更新")
     }
 
     func navigateToSystem(_ dest: SystemDestination) {

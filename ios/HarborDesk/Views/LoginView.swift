@@ -3,6 +3,7 @@ import SwiftUI
 struct LoginView: View {
     @Environment(AppState.self) private var appState
 
+    @StateObject private var discovery = Discovery()
     @State private var serverURL: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
@@ -57,6 +58,16 @@ struct LoginView: View {
                                     .font(.callout.monospaced())
                             }
 
+                            HStack {
+                                Button("查找局域网 NAS") { discovery.scan() }
+                                if !discovery.urls.isEmpty {
+                                    Menu("发现的设备") {
+                                        ForEach(discovery.urls, id: \.self) { url in
+                                            Button(url) { serverURL = url; discovery.stop() }
+                                        }
+                                    }
+                                }
+                            }.font(.footnote)
                             // Username
                             fieldBlock(title: "账号", icon: "person.fill") {
                                 TextField("admin", text: $username)
@@ -225,6 +236,7 @@ struct LoginView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .disabled(isLoading)
+        .onDisappear { discovery.stop() }
         .onChange(of: serverURL) { _, _ in resetCredentials() }
         .onChange(of: username) { _, _ in resetCredentials() }
         .onAppear {

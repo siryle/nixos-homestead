@@ -6,11 +6,15 @@ import { Modal } from './Modal';
 
 interface SharingSettings {
   baseUrl: string;
+  domains?: string[];
+  dropUrl?:string;
 }
 
 function ShareAddressDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const formId = useId();
   const [baseUrl, setBaseUrl] = useState('');
+  const [drop,setDrop]=useState('');
+  const [domains,setDomains] = useState('');
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -26,7 +30,8 @@ function ShareAddressDialog({ onClose, onSaved }: { onClose: () => void; onSaved
       .then(settings => {
         if (controller.signal.aborted) return;
         if (typeof settings.baseUrl !== 'string') throw new Error('读取分享地址配置失败');
-        setBaseUrl(settings.baseUrl);
+        setBaseUrl(settings.baseUrl);setDrop(settings.dropUrl||'');
+        setDomains((settings.domains||[]).join('\n'));
         setLoaded(true);
       })
       .catch(e => { if (!controller.signal.aborted) setError((e as Error).message); })
@@ -40,7 +45,7 @@ function ShareAddressDialog({ onClose, onSaved }: { onClose: () => void; onSaved
     setError('');
     try {
       await request<SharingSettings>('/api/harbordesk/settings/sharing', {
-        method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim() }),
+        method: 'PUT', body: JSON.stringify({ baseUrl: baseUrl.trim(),dropUrl:drop.trim()||undefined,domains:domains.trim()?domains.split('\n').map(s=>s.trim()).filter(Boolean):undefined }),
       });
       window.dispatchEvent(new Event('harbordesk:snapshot-refresh'));
       onSaved();
@@ -65,6 +70,8 @@ function ShareAddressDialog({ onClose, onSaved }: { onClose: () => void; onSaved
           className={`${fieldClass} h-9 font-mono-num`} />
         <span className="text-[var(--fg-3)]">填写协议、域名及端口，不含路径；留空使用当前访问地址。</span>
       </label>
+      <label className="grid gap-2">独立投递地址<input className={fieldClass} type="url" placeholder="留空沿用分享地址" value={drop} onChange={e=>setDrop(e.target.value)}/></label>
+      <label className="grid gap-2">备用分享地址（每行一个）<textarea className={fieldClass} value={domains} onChange={e=>setDomains(e.target.value)}/></label>
       {loading ? <p role="status" className="m-0 text-[var(--fg-3)]">正在加载分享地址…</p> : loaded && <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 flex flex-col gap-2">
         <span className="text-[var(--fg-3)]">链接预览</span>
         <span className="font-mono-num break-all">{baseUrl.trim().replace(/\/+$/, '') || window.location.origin}/s/…</span>

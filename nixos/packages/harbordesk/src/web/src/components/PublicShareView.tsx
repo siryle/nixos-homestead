@@ -23,7 +23,7 @@ const VideoPlayer = lazy(() =>
 );
 
 type ShareInfo = {
-  share: { collect?: boolean; maxDownloads?: number; name: string; isDir: boolean; allowDownload: boolean };
+  share: { note?:string;zip?:boolean;collect?: boolean; maxDownloads?: number; name: string; isDir: boolean; allowDownload: boolean };
   unlocked: boolean;
   kind: string;
   ext?: string;
@@ -41,6 +41,8 @@ export function PublicShareView({ token }: { token: string }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [sub, setSub] = useState('');
+  const [batch,pick]=useState<string[]>([])
+  useEffect(()=>pick([]),[base,sub])
   const [items, setItems] = useState<SharedFile[]>([]);
   const [preview, setPreview] = useState<SharedFile | null>(null);
   const [text, setText] = useState('');
@@ -243,6 +245,7 @@ export function PublicShareView({ token }: { token: string }) {
             </button>
           </form>
         )}
+        {info?.unlocked&&info.share.note&&<p className="whitespace-pre-wrap break-words">{info.share.note}</p>}
         {info?.unlocked&&info.share.collect&&<label className="grid gap-4 rounded-xl border border-[var(--border)] p-5">上传文件 · 单个最多 512 MiB，链接累计 5 GiB
           <input type="file" disabled={loading} onChange={async e=>{
             const file=e.target.files?.[0]; if(!file)return;
@@ -287,14 +290,16 @@ export function PublicShareView({ token }: { token: string }) {
                     })}
                 </nav>
                 <div className="border border-[var(--border)] rounded-xl bg-[var(--surface)]">
+                  {batch.length>0&&<div className="p-3"><a className="text-[var(--accent)]" href={base+'/zip?'+new URLSearchParams(batch.map(n=>['file',n]))}>打包下载 · {batch.length} 项</a></div>}
                   {items.map((file) => (
                     <div
                       key={file.relPath}
-                      className="p-3 flex justify-between border-b last:border-b-0 border-[var(--border)] text-sm"
+                      className="p-3 flex items-center gap-2 border-b last:border-b-0 border-[var(--border)] text-sm"
                     >
+                      {info.share.zip&&info.share.allowDownload&&!file.isDir&&<input type="checkbox" aria-label={'选择 '+file.name} checked={batch.includes(file.relPath)} disabled={batch.length>=50&&!batch.includes(file.relPath)} onChange={e=>pick(e.target.checked?[...batch,file.relPath]:batch.filter(x=>x!==file.relPath))}/>}
                       <button
                         type="button"
-                        className="inline-flex items-center gap-1.5 text-left cursor-pointer hover:text-[var(--accent)] transition-colors"
+                        className="inline-flex flex-1 min-w-0 break-all items-center gap-1.5 text-left cursor-pointer hover:text-[var(--accent)] transition-colors"
                         onClick={() => {
                           setError('');
                           if (file.isDir) {

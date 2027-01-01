@@ -10,6 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.6.5"
+    CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
     SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
@@ -23,12 +25,20 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: HarborDesk
+      - path: Shared
+    dependencies:
+      - target: HarborShare
+      - target: HarborWidget
     settings:
+      configs:
+        Debug:
+          PUSH_ENVIRONMENT: development
+        Release:
+          PUSH_ENVIRONMENT: production
       base:
+        CODE_SIGN_ENTITLEMENTS: HarborDesk/HarborDesk.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.homestead.harbordesk
         PRODUCT_NAME: HarborDesk
-        MARKETING_VERSION: "1.6.4"
-        CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: HarborDesk/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -37,6 +47,34 @@ targets:
     scheme:
       testTargets:
         - HarborDeskTests
+
+  HarborShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HarborShare
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.homestead.harbordesk.HarborShare
+        INFOPLIST_FILE: HarborShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: HarborShare/HarborShare.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  HarborWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HarborWidget
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.homestead.harbordesk.HarborWidget
+        INFOPLIST_FILE: HarborWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: HarborWidget/HarborWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
 
   HarborDeskTests:
     type: bundle.unit-test

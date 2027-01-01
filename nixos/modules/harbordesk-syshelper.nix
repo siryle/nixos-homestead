@@ -272,6 +272,29 @@ let
         local target_path="$1"
         CURRENT_STAGE="diff"
         write_state "running" "$CURRENT_STAGE" "" "" ""
+        echo "=== 预构建变更预览（仅列出单元文件差异，实际重启取决于激活策略） ==="
+        local unit key old new
+        for key in kernel kernel-modules initrd; do
+          old="$(readlink -f "/run/current-system/$key" || true)"
+          new="$(readlink -f "$target_path/$key" || true)"
+          if [ "$old" != "$new" ]; then
+            echo "[$key] $old -> $new"
+          fi
+        done
+        for unit in /run/current-system/etc/systemd/system/*.service "$target_path"/etc/systemd/system/*.service; do
+          key="$(basename "$unit")"
+          old="/run/current-system/etc/systemd/system/$key"
+          new="$target_path/etc/systemd/system/$key"
+          if [ "$unit" = "$old" ]; then
+            if [ ! -e "$new" ]; then
+              echo "[移除] $key"
+            elif [ "$(readlink -f "$old" || true)" != "$(readlink -f "$new" || true)" ]; then
+              echo "[变更] $key"
+            fi
+          elif [ ! -e "$old" ] && [ -e "$new" ]; then
+            echo "[新增] $key"
+          fi
+        done
         echo "=== nvd diff /run/current-system $target_path ==="
         local diff_file="$STATE_DIR/nixos-last-diff.txt"
         if nvd diff /run/current-system "$target_path" > "$diff_file" 2>&1; then
@@ -544,7 +567,7 @@ let
         CURRENT_STAGE="switch"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== nixos-rebuild switch for channel $target_channel ==="
-        if ! nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
+        if ! switch_checked; then
           restore_flake_files
           fail 1 "切换至通道 $target_channel 失败（已恢复原 flake.nix 和 flake.lock）"
         fi
@@ -557,11 +580,29 @@ let
         echo "[NOTE] 已切换至通道 $target_channel。nixos/flake.nix 和 nixos/flake.lock 存在未提交改动，请确认后在 Git 中提交以免后续 git pull 冲突。"
       }
 
+      switch_checked() {
+        local previous current profile
+        profile=/nix/var/nix/profiles/system
+        previous="$(readlink -f /run/current-system)" || return 1
+        if nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
+          return 0
+        fi
+        current="$(readlink -f "$profile" || true)"
+        # Never undo an unrelated change made outside this job.
+        if [ "$current" != "$previous" ] && [ "$current" = "$RESULT_PATH" ] && [ -x "$previous/bin/switch-to-configuration" ]; then
+          echo "[WARN] 激活失败，尝试恢复 $previous"
+          if ! nix-env -p "$profile" --set "$previous" || ! "$previous/bin/switch-to-configuration" switch; then
+            echo "[ERROR] 自动恢复未完成，请从引导菜单选择原世代"
+          fi
+        fi
+        return 1
+      }
+
       run_switch() {
         CURRENT_STAGE="switch"
         write_state "running" "$CURRENT_STAGE" "" "" ""
         echo "=== nixos-rebuild switch (path:$FLAKE_ROOT/nixos#$FLAKE_ATTR) ==="
-        if ! nixos-rebuild switch --no-write-lock-file --flake "path:$FLAKE_ROOT/nixos#$FLAKE_ATTR"; then
+        if ! switch_checked; then
           fail 1 "nixos-rebuild switch 失败"
         fi
         RESULT_PATH="$(readlink -f /run/current-system)"

@@ -36,6 +36,9 @@ func validateConfigEntry(s configEntry) error {
 }
 
 func (a *App) backupConfig(label string, out func(string), required []string) (Backup, error) {
+	return a.backupConfigForUpgrade(label, out, required, nil)
+}
+func (a *App) backupConfigForUpgrade(label string, out func(string), required []string, pins *imagePins) (Backup, error) {
 	entries := []configEntry{}
 	var skipped []string
 	a.configMu.RLock()
@@ -93,7 +96,10 @@ func (a *App) backupConfig(label string, out func(string), required []string) (B
 	if len(entries) == 0 && len(skipped) > 0 {
 		return Backup{}, fmt.Errorf("没有可备份的项目：%s", strings.Join(skipped, "；"))
 	}
-	content, err := json.MarshalIndent(configBackup{"stackpier/v1", now(), entries}, "", "  ")
+	content, err := json.MarshalIndent(struct {
+		configBackup
+		Images *imagePins `json:"images,omitempty"`
+	}{configBackup{"stackpier/v1", now(), entries}, pins}, "", "  ")
 	if err != nil {
 		return Backup{}, err
 	}
@@ -147,6 +153,9 @@ func (a *App) backupRoutes() {
 			return nil, bad("备份不是普通文件")
 		}
 		ext := "json"
+		if b.Kind == "application" {
+			ext = "zip"
+		}
 		if b.Kind == "volume" {
 			ext = "tgz"
 		}
@@ -205,6 +214,9 @@ func (a *App) getBackupLocked(id string) (Backup, string, error) {
 			return Backup{}, "", bad("备份标识不合法")
 		}
 		ext := ".json"
+		if b.Kind == "application" {
+			ext = ".zip"
+		}
 		if b.Kind == "volume" {
 			ext = ".tgz"
 		}
@@ -483,6 +495,9 @@ func (a *App) restoreBackup(_ http.ResponseWriter, r *http.Request) (any, error)
 		if digest != backup.SHA256 {
 			return errors.New("备份校验和不匹配，已停止恢复")
 		}
+		if backup.Kind == "application" {
+			return drillBundle(ctx, file, out)
+		}
 		if backup.Kind == "volume" {
 			if a.opts.Demo {
 				out("演示数据卷恢复完成。\n")
@@ -727,6 +742,12 @@ func (a *App) deleteBackups(ctx context.Context, ids []string) (backupDeleteResu
 		return result, fail("请等待当前任务完成", 409)
 	}
 	defer a.releaseKey("backup")
+	return a.removeBackupFiles(ids)
+}
+
+// Caller holds the backup task key. Failed removals remain in the catalog for retry.
+func (a *App) removeBackupFiles(ids []string) (backupDeleteResult, error) {
+	result := backupDeleteResult{Deleted: []string{}, Failed: []backupDeleteFailure{}}
 	if len(ids) == 0 {
 		return result, bad("请选择要删除的备份")
 	}

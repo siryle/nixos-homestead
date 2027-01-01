@@ -954,6 +954,7 @@ export function DiskHealth({
   );
 }
 type Container = {
+  Stack:string;Depends:string;Restarts:number;
   ID: string;
   Name: string;
   Running: boolean;
@@ -964,6 +965,7 @@ type Container = {
 export function DockerNetwork() {
   const r = useReading<{
     items: Container[];
+    macvlan:Record<string,{parent:string;shimName:string;routeCidr?:string;dynamicCidrs?:string[];hostAccess:boolean}>;
     rules: Record<string, string>;
     firewall: Record<string, string>;
   }>('docker-network');
@@ -1093,6 +1095,8 @@ export function DockerNetwork() {
           ))}
         </details>
       </section>
+      {!!Object.keys(r.data?.macvlan||{}).length&&<section className={card}><b>macvlan 回访路由</b>{Object.entries(r.data?.macvlan||{}).map(([name,m])=><p key={name}>{m.parent} → {name} → {m.hostAccess?m.shimName+' · '+(m.dynamicCidrs?.join('、')||m.routeCidr||'暂无路由'):'未开启互通'}</p>)}</section>}
+      <section className={card}><details><summary>应用依赖与重启次数</summary>{items.map(i=><p className="mt-2 break-all" key={i.ID}>{i.Stack||'独立容器'} / {i.Name} · 重启 {i.Restarts||0} 次 {i.Depends&&' · 依赖 '+i.Depends}</p>)}</details></section>
       <Grid
         heads={['容器', '网络', 'IP 地址', '网关']}
         rowKeys={netEntries.map((entry) => entry.key)}

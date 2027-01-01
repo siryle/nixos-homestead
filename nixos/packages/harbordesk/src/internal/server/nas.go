@@ -20,6 +20,9 @@ func (s *Server) handleNAS(w http.ResponseWriter, r *http.Request) {
 	var out any
 	var err error
 	switch r.Method + " " + action {
+	case "POST personal":
+		s.personal(w, r)
+		return
 	case "GET recycle", "POST recycle":
 		out, err = s.recycle(w, r)
 	case "GET insights", "POST verify":

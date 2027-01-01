@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+func TestMediaPropagation(t *testing.T) {
+	base := "10 1 8:4 / /mnt/hd-test rw shared:42 - ext4 /dev/sda4 rw"
+	group := mediaPeerGroup(base, "8:4", "/mnt/hd-test")
+	if group != "42" {
+		t.Fatal(group)
+	}
+	slave := strings.Replace(base, "shared:42", "shared:81 master:42", 1)
+	if mediaReference(slave+"\n"+strings.Replace(slave, "shared:81", "shared:82", 1), "8:4", "/mnt/hd-test", group, false) {
+		t.Fatal("systemd propagation blocked eject")
+	}
+	for _, other := range []string{
+		strings.Replace(base, "shared:42 ", "", 1),
+		strings.Replace(slave, "master:42", "master:420", 1),
+		strings.Replace(slave, " / ", " /docs ", 1),
+		strings.Replace(slave, "/mnt/hd-test", "/data", 1),
+		slave + "\n" + strings.Replace(base, "shared:42 ", "", 1),
+	} {
+		if !mediaReference(other, "8:4", "/mnt/hd-test", group, false) {
+			t.Fatal(other)
+		}
+	}
+}
 func TestExistingVolumeOptions(t *testing.T) {
 	for _, fs := range []string{"ntfs", "vfat", "exfat", "xfs", "ext2", "ext3", "ext4", "btrfs", "hfsplus", "udf", "iso9660"} {
 		v := MediaVolume{FS: fs}

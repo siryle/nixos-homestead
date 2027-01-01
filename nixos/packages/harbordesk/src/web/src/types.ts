@@ -102,6 +102,7 @@ export interface DemoFile {
 }
 
 export interface DemoShare {
+  label?: string;
   paused?: boolean; views?: number; downloads?: number; maxDownloads?: number; expiresAt?: string;
   id: string;
   name: string;

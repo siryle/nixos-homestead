@@ -52,32 +52,32 @@ var (
 
 type DataBackupJobStored struct {
 	BackupHealth
-	OverdueAlert      string         `json:"overdueAlert,omitempty"`
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Kind              string         `json:"kind"` // restic | rclone
-	Enabled           bool           `json:"enabled"`
+	OverdueAlert      string              `json:"overdueAlert,omitempty"`
+	ID                string              `json:"id"`
+	Name              string              `json:"name"`
+	Kind              string              `json:"kind"` // restic | rclone
+	Enabled           bool                `json:"enabled"`
 	SourcePaths       []string            `json:"sourcePaths"`
 	Target            string              `json:"target"`
 	TargetConfig      *BackupTargetConfig `json:"targetConfig,omitempty"`
 	Schedule          string              `json:"schedule"` // off | daily | weekly | 5-field cron
-	Excludes          []string       `json:"excludes,omitempty"`
-	ResticPassword    string         `json:"resticPassword,omitempty"`
-	ResticKeepDaily   int            `json:"resticKeepDaily,omitempty"`
-	ResticKeepWeekly  int            `json:"resticKeepWeekly,omitempty"`
-	ResticKeepMonthly int            `json:"resticKeepMonthly,omitempty"`
-	RcloneMode        string         `json:"rcloneMode,omitempty"` // copy | sync
-	RcloneConfig      string         `json:"rcloneConfig,omitempty"`
-	NotifyOnSuccess   bool           `json:"notifyOnSuccess,omitempty"`
-	NotifyOnFailure   bool           `json:"notifyOnFailure"`
-	CreatedAt         string         `json:"createdAt"`
-	UpdatedAt         string         `json:"updatedAt"`
-	LastRunAt         string         `json:"lastRunAt,omitempty"`
-	LastStatus        string         `json:"lastStatus,omitempty"` // ok | error | running
-	LastSummary       string         `json:"lastSummary,omitempty"`
-	LastError         string         `json:"lastError,omitempty"`
-	LastDurationMs    int64          `json:"lastDurationMs,omitempty"`
-	Volumes           []backupVolume `json:"volumes,omitempty"`
+	Excludes          []string            `json:"excludes,omitempty"`
+	ResticPassword    string              `json:"resticPassword,omitempty"`
+	ResticKeepDaily   int                 `json:"resticKeepDaily,omitempty"`
+	ResticKeepWeekly  int                 `json:"resticKeepWeekly,omitempty"`
+	ResticKeepMonthly int                 `json:"resticKeepMonthly,omitempty"`
+	RcloneMode        string              `json:"rcloneMode,omitempty"` // copy | sync
+	RcloneConfig      string              `json:"rcloneConfig,omitempty"`
+	NotifyOnSuccess   bool                `json:"notifyOnSuccess,omitempty"`
+	NotifyOnFailure   bool                `json:"notifyOnFailure"`
+	CreatedAt         string              `json:"createdAt"`
+	UpdatedAt         string              `json:"updatedAt"`
+	LastRunAt         string              `json:"lastRunAt,omitempty"`
+	LastStatus        string              `json:"lastStatus,omitempty"` // ok | error | running
+	LastSummary       string              `json:"lastSummary,omitempty"`
+	LastError         string              `json:"lastError,omitempty"`
+	LastDurationMs    int64               `json:"lastDurationMs,omitempty"`
+	Volumes           []backupVolume      `json:"volumes,omitempty"`
 	resticCredErr     string
 	rcloneCredErr     string
 	targetCredErr     string
@@ -99,57 +99,57 @@ func (j DataBackupJobStored) credentialError() string {
 
 type DataBackupJobView struct {
 	BackupHealth
-	Overdue           bool     `json:"overdue"`
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Kind              string   `json:"kind"`
-	Enabled           bool     `json:"enabled"`
+	Overdue           bool                    `json:"overdue"`
+	ID                string                  `json:"id"`
+	Name              string                  `json:"name"`
+	Kind              string                  `json:"kind"`
+	Enabled           bool                    `json:"enabled"`
 	SourcePaths       []string                `json:"sourcePaths"`
 	Target            string                  `json:"target"`
 	TargetConfig      *BackupTargetConfigView `json:"targetConfig,omitempty"`
 	Schedule          string                  `json:"schedule"`
 	NextRunAt         string                  `json:"nextRunAt,omitempty"`
-	Excludes          []string `json:"excludes"`
-	HasPassword       bool     `json:"hasPassword"`
-	ResticKeepDaily   int      `json:"resticKeepDaily"`
-	ResticKeepWeekly  int      `json:"resticKeepWeekly"`
-	ResticKeepMonthly int      `json:"resticKeepMonthly"`
-	RcloneMode        string   `json:"rcloneMode"`
-	HasRcloneConfig   bool     `json:"hasRcloneConfig"`
-	NotifyOnSuccess   bool     `json:"notifyOnSuccess"`
-	NotifyOnFailure   bool     `json:"notifyOnFailure"`
-	Running           bool     `json:"running"`
-	CredentialError   string   `json:"credentialError,omitempty"`
-	CreatedAt         string   `json:"createdAt"`
-	UpdatedAt         string   `json:"updatedAt"`
-	LastRunAt         string   `json:"lastRunAt,omitempty"`
-	LastStatus        string   `json:"lastStatus,omitempty"`
-	LastSummary       string   `json:"lastSummary,omitempty"`
-	LastError         string   `json:"lastError,omitempty"`
-	LastDurationMs    int64    `json:"lastDurationMs,omitempty"`
+	Excludes          []string                `json:"excludes"`
+	HasPassword       bool                    `json:"hasPassword"`
+	ResticKeepDaily   int                     `json:"resticKeepDaily"`
+	ResticKeepWeekly  int                     `json:"resticKeepWeekly"`
+	ResticKeepMonthly int                     `json:"resticKeepMonthly"`
+	RcloneMode        string                  `json:"rcloneMode"`
+	HasRcloneConfig   bool                    `json:"hasRcloneConfig"`
+	NotifyOnSuccess   bool                    `json:"notifyOnSuccess"`
+	NotifyOnFailure   bool                    `json:"notifyOnFailure"`
+	Running           bool                    `json:"running"`
+	CredentialError   string                  `json:"credentialError,omitempty"`
+	CreatedAt         string                  `json:"createdAt"`
+	UpdatedAt         string                  `json:"updatedAt"`
+	LastRunAt         string                  `json:"lastRunAt,omitempty"`
+	LastStatus        string                  `json:"lastStatus,omitempty"`
+	LastSummary       string                  `json:"lastSummary,omitempty"`
+	LastError         string                  `json:"lastError,omitempty"`
+	LastDurationMs    int64                   `json:"lastDurationMs,omitempty"`
 }
 
 type DataBackupJobInput struct {
-	WeeklyVerify      *bool    `json:"weeklyVerify,omitempty"`
-	Name              string   `json:"name"`
-	Kind              string   `json:"kind"`
-	Enabled           *bool    `json:"enabled,omitempty"`
+	WeeklyVerify      *bool               `json:"weeklyVerify,omitempty"`
+	Name              string              `json:"name"`
+	Kind              string              `json:"kind"`
+	Enabled           *bool               `json:"enabled,omitempty"`
 	SourcePaths       []string            `json:"sourcePaths"`
 	Target            string              `json:"target"`
 	TargetConfig      *BackupTargetConfig `json:"targetConfig,omitempty"`
 	ClearTargetSecret bool                `json:"clearTargetSecret,omitempty"`
 	Schedule          string              `json:"schedule"`
 	Excludes          []string            `json:"excludes,omitempty"`
-	ResticPassword    string   `json:"resticPassword,omitempty"`
-	ClearPassword     bool     `json:"clearPassword,omitempty"`
-	ResticKeepDaily   int      `json:"resticKeepDaily,omitempty"`
-	ResticKeepWeekly  int      `json:"resticKeepWeekly,omitempty"`
-	ResticKeepMonthly int      `json:"resticKeepMonthly,omitempty"`
-	RcloneMode        string   `json:"rcloneMode,omitempty"`
-	RcloneConfig      string   `json:"rcloneConfig,omitempty"`
-	ClearRcloneConfig bool     `json:"clearRcloneConfig,omitempty"`
-	NotifyOnSuccess   *bool    `json:"notifyOnSuccess,omitempty"`
-	NotifyOnFailure   *bool    `json:"notifyOnFailure,omitempty"`
+	ResticPassword    string              `json:"resticPassword,omitempty"`
+	ClearPassword     bool                `json:"clearPassword,omitempty"`
+	ResticKeepDaily   int                 `json:"resticKeepDaily,omitempty"`
+	ResticKeepWeekly  int                 `json:"resticKeepWeekly,omitempty"`
+	ResticKeepMonthly int                 `json:"resticKeepMonthly,omitempty"`
+	RcloneMode        string              `json:"rcloneMode,omitempty"`
+	RcloneConfig      string              `json:"rcloneConfig,omitempty"`
+	ClearRcloneConfig bool                `json:"clearRcloneConfig,omitempty"`
+	NotifyOnSuccess   *bool               `json:"notifyOnSuccess,omitempty"`
+	NotifyOnFailure   *bool               `json:"notifyOnFailure,omitempty"`
 }
 
 type DataBackupRunRecord struct {
@@ -203,6 +203,10 @@ type dataBackupCmdFunc func(ctx context.Context, name string, args []string, ext
 type dataBackupSplitCmdFunc func(ctx context.Context, name string, args []string, extraEnv []string) (stdout string, stderr string, err error)
 
 type dataBackupManager struct {
+	guard          func() bool
+	protected      func(string) bool
+	throttle       func() int
+	preflight      syncPreflight
 	mu             sync.Mutex
 	wg             sync.WaitGroup
 	dataDir        string
@@ -1484,6 +1488,11 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 	}
 
 	args := []string{"backup", "--tag", "harbordesk", "--tag", job.ID}
+	if m.throttle != nil {
+		if n := m.throttle(); n > 0 {
+			args = append(args, "--limit-upload", fmt.Sprint(n*1024))
+		}
+	}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
@@ -1502,7 +1511,7 @@ func (m *dataBackupManager) execResticBackup(ctx context.Context, job DataBackup
 	}
 
 	// Optional retention policy forget --prune.
-	if !dryRun && (job.ResticKeepDaily > 0 || job.ResticKeepWeekly > 0 || job.ResticKeepMonthly > 0) {
+	if !dryRun && (m.protected == nil || !m.protected(job.ID)) && (m.guard == nil || !m.guard()) && (job.ResticKeepDaily > 0 || job.ResticKeepWeekly > 0 || job.ResticKeepMonthly > 0) {
 		forgetArgs := []string{"forget", "--tag", job.ID, "--prune"}
 		if job.ResticKeepDaily > 0 {
 			forgetArgs = append(forgetArgs, "--keep-daily", fmt.Sprintf("%d", job.ResticKeepDaily))
@@ -1561,6 +1570,9 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 	var logs []string
 	multi := len(job.SourcePaths) > 1
 	for _, src := range job.SourcePaths {
+		if !dryRun && mode == "sync" && m.guard != nil && m.guard() {
+			return "", "", errors.New("异常活动保护中，镜像同步已暂停")
+		}
 		dst := job.Target
 		if multi {
 			sub := path.Base(src)
@@ -1576,11 +1588,21 @@ func (m *dataBackupManager) execRcloneBackup(ctx context.Context, job DataBackup
 			}
 		}
 		args := []string{mode, src, dst, "--stats-one-line", "--stats=0"}
+		if m.throttle != nil {
+			if n := m.throttle(); n > 0 {
+				args = append(args, "--bwlimit", fmt.Sprintf("%dM", n))
+			}
+		}
 		if dryRun {
 			args = append(args, "--dry-run")
 		}
 		for _, ex := range job.Excludes {
 			args = append(args, "--exclude", ex)
+		}
+		if !dryRun && mode == "sync" && m.preflight != nil {
+			if err := m.preflight(ctx, args, env); err != nil {
+				return strings.Join(logs, "\n"), "", err
+			}
 		}
 		out, err := m.runCmd(ctx, "rclone", args, env)
 		if out != "" {
@@ -1700,6 +1722,9 @@ func (m *dataBackupManager) listResticSnapshots(ctx context.Context, id string) 
 }
 
 func (m *dataBackupManager) unlockResticRepo(ctx context.Context, id string) (string, error) {
+	if m.protected != nil && m.protected(id) {
+		return "", errors.New("仅追加任务请在独立维护端解锁")
+	}
 	m.wg.Add(1)
 	defer m.wg.Done()
 	m.mu.Lock()

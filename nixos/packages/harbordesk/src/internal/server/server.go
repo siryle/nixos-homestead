@@ -29,7 +29,7 @@ import (
 	"harbordesk/internal/workspace"
 )
 
-const Version = "1.6.4"
+const Version = "1.6.5"
 
 type Config struct {
 	Host             string
@@ -147,6 +147,10 @@ type Server struct {
 	dataBackups            *dataBackupManager
 	usbCopy                *usbCopyManager
 	ups                    *upsManager
+	indexBusy              sync.Mutex
+	unmountQueue           chan syshelper.MediaVolume
+	patrolBusy             sync.Mutex
+	fileChange             sync.Mutex
 	managementMu           sync.Mutex
 	terminalsMu            sync.Mutex
 	terminals              map[*websocket.Conn]struct{}
@@ -244,6 +248,10 @@ func New(cfg Config, embeddedFS fs.FS) (*Server, error) {
 	if err := s.initMetricsHistory(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("初始化监控历史：%w", err)
+	}
+	if err := s.initPersonal(); err != nil {
+		s.Close()
+		return nil, err
 	}
 	if err := s.initStackPier(absData, absStacks); err != nil {
 		s.Close()
@@ -371,6 +379,15 @@ func (s *Server) initStackPier(absData, absStacks string) error {
 		tasksDir = filepath.Join(tasksDir, "demo")
 	}
 	app, err := stackpier.NewApp(stackpier.Options{
+		PreUpgradeBundle: func(name string) (bool, bool, bool, stackpier.BundleRetention) {
+			p := s.plan()
+			for _, n := range p.Archives {
+				if n == name {
+					return p.BeforeUpdate, p.ArchiveSQL, p.ArchiveImages, p.retention()
+				}
+			}
+			return false, false, false, stackpier.BundleRetention{}
+		},
 		Demo:                   s.cfg.Demo,
 		DataDir:                absData,
 		BackupDir:              backupDir,
@@ -445,7 +462,12 @@ func (s *Server) startBackgroundLoops(ctx context.Context) {
 		}()
 	}
 	if !s.cfg.Demo {
-		s.backgroundWG.Add(8)
+		s.backgroundWG.Add(13)
+		go func() { defer s.backgroundWG.Done(); s.linkLoop(ctx) }()
+		go func() { defer s.backgroundWG.Done(); s.monitorLoop(ctx) }()
+		go func() { defer s.backgroundWG.Done(); s.operationsLoop(ctx) }()
+		go func() { defer s.backgroundWG.Done(); s.personalMonitor(ctx) }()
+		go func() { defer s.backgroundWG.Done(); s.watchActivity(ctx) }()
 		go func() { defer s.backgroundWG.Done(); s.watchMedia(ctx) }()
 		go func() {
 			defer s.backgroundWG.Done()

@@ -70,6 +70,8 @@ import { ShareAddressButton } from './ShareAddressButton';
 import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
 import { StorageMountsPanel } from './StorageMountsPanel';
 
+import {call as personalCall} from './PersonalCenter';
+import {FileWorkbench,mark,folderCover,type Meta} from './FileWorkbench';
 type FilesSection = PageId | 'storage' | 'mounts';
 
 interface FilesViewProps {
@@ -194,6 +196,28 @@ export function FilesView({
     name: string;
   } | null>(null);
   const [trashConfirm, setTrashConfirm] = useState<string | null>(null);
+  const [work,setWork]=useState<{items:DemoFile[];mode:string}>()
+  type FileTab={mount:string;folder:string;pinned?:boolean}
+  const [tabs,showTabs]=useState<FileTab[]>([]), [meta,setMeta]=useState<Meta>({})
+  const saveMeta=async(Name:string,Value:string)=>{
+    await personalCall('metadata',{Name,Value})
+    setMeta(old=>({...old,[Name]:Value}))
+  }
+  useEffect(()=>{
+    if(!live||page!=='files')return
+    let active=true
+    void personalCall<Meta>('metadata').then(m=>{
+      if(!active)return
+      setMeta(m)
+      const a=JSON.parse(m['hd:tabs']||'[]')
+      if(Array.isArray(a))showTabs(a)
+    }).catch(e=>{if(active)onToast(e.message)})
+    return ()=>{active=false}
+  },[live,page])
+  const setTabs=(t:FileTab[])=>{
+    const next=t.filter((x,i)=>t.findIndex(y=>y.mount===x.mount&&y.folder===x.folder)===i).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)).slice(0,64)
+    void saveMeta('hd:tabs',JSON.stringify(next)).then(()=>showTabs(next)).catch(e=>onToast(e.message))
+  }
   const [multiMode, setMultiMode] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [zipDownloading, setZipDownloading] = useState(false);
@@ -1186,6 +1210,7 @@ export function FilesView({
           >
             多选
           </button>
+          {live&&page==='files'&&activeMountObj?.type==='local'&&<button className="text-xs shrink-0 px-2 h-8 rounded-lg border border-[var(--border)]" onClick={()=>setWork({mode:multiMode?'批量改名':'文件',items:files.filter(f=>multiMode?checked.includes(f.id):f.id===selectedId)})}>文件工具</button>}
         </div>
       </header>
 
@@ -1320,6 +1345,8 @@ export function FilesView({
         </div>
       )}
 
+      {work&&activeMountObj&&<FileWorkbench meta={meta} save={saveMeta} leftFiles={files} mount={mounts.find(m=>m.id===work.items[0]?.mount)||activeMountObj} folder={work.items[0]?.folder??subFolder} items={work.items} mode={work.mode} mounts={mounts} refresh={()=>setRevision(n=>n+1)} go={navigateLocation} onClose={()=>setWork(undefined)}/>}
+      {page==='files'&&tabs.length>0&&<div className="flex gap-2 px-5 py-1 overflow-x-auto text-xs">{tabs.map((t,i)=><span className="inline-flex items-center gap-2 shrink-0 rounded-lg border border-[var(--border)] p-2" key={i} draggable onDragStart={e=>e.dataTransfer.setData('application/x-hd-tab',String(i))} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const from=e.dataTransfer.getData('application/x-hd-tab');if(!from||!tabs[+from])return;const a=[...tabs];a.splice(i,0,...a.splice(+from,1));setTabs(a)}}><button aria-label={t.pinned?'取消固定':'固定标签'} onClick={()=>setTabs(tabs.map((v,j)=>j===i?{...v,pinned:!t.pinned}:v))}>{t.pinned?'★':'☆'}</button><button onClick={()=>navigateLocation(t.mount,t.folder)}>{mounts.find(m=>m.id===t.mount)?.name} / {t.folder}</button><button aria-label="关闭标签" disabled={t.pinned} onClick={()=>setTabs(tabs.filter((_,k)=>k!==i))}>×</button></span>)}</div>}
       {/* Workspace + Optional Right Inspector */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div
@@ -1374,15 +1401,15 @@ export function FilesView({
                       {!multiMode && f.starred && (
                         <Star className="absolute top-0 right-0 z-10 w-3.5 h-3.5 fill-amber-400 text-amber-400 drop-shadow-xs" />
                       )}
-                      <FileGlyph
+                      {folderCover(f,meta)?<img className="h-16 w-20 object-cover rounded-lg" alt="" src={folderCover(f,meta)} />:<FileGlyph
                         kind={f.kind}
                         name={f.name}
                         thumbUrl={f.thumbUrl}
-                      />
+                      />}
                     </div>
                     <div className="w-full text-center px-0.5 leading-tight">
                       <div className="text-[12.5px] font-medium text-[var(--fg)] truncate">
-                        {f.name}
+                        {mark(f,meta)}{f.name}
                       </div>
                       <div className="text-[10.5px] font-mono-num text-[var(--fg-3)] mt-0.5 truncate">
                         {f.kind === 'dir'
@@ -1568,7 +1595,7 @@ export function FilesView({
                               className="truncate text-[var(--fg)]"
                               title={f.name}
                             >
-                              {f.name}
+                              {mark(f,meta)}{f.name}
                             </span>
                             {!multiMode && f.starred && (
                               <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
@@ -1824,6 +1851,8 @@ export function FilesView({
             }}
             className="fixed z-50 w-44 max-h-[92dvh] overflow-y-auto rounded-xl hd-sidebar p-1.5 text-xs shadow-[var(--shadow-md)]"
           >
+            {live&&isLocal&&<button className={menuBtn} role="menuitem" onClick={()=>{setContextMenu(null);setWork({mode:item.kind==='dir'?'文件':'版本',items:[item]})}}>{item.kind==='dir'?'文件工具':'历史版本与工具'}</button>}
+            {item.kind==='dir'&&<button className={menuBtn} role="menuitem" onClick={()=>{setContextMenu(null);const folder=item.relPath||[item.folder,item.name].filter(Boolean).join('/');setTabs([...tabs,{mount:item.mount,folder}]);navigateLocation(item.mount,folder)}}>在新标签中打开</button>}
             <button
               type="button"
               role="menuitem"

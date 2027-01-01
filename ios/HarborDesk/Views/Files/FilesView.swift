@@ -1,6 +1,7 @@
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UserNotifications
 import UniformTypeIdentifiers
 
 private struct PickedMedia: Transferable, Sendable {
@@ -36,6 +37,7 @@ private enum FilesSectionMode: String, CaseIterable {
 struct FilesView: View {
     @Environment(AppState.self) private var appState
 
+    @State private var mobileSettings = false
     @State private var sectionMode: FilesSectionMode = .browse
     @State private var currentFolder: String = ""
     @State private var files: [FileItem] = []
@@ -230,6 +232,12 @@ struct FilesView: View {
             .fullScreenCover(item: $mediaStreamItem) { item in
                 NativeMediaPlayerSheet(item: item)
             }
+            .sheet(isPresented: $mobileSettings) {
+                MobilePanel(canUpload: canWriteCurrentFolder && sectionMode == .browse && uploadTask == nil, destination: (activeMount?.name ?? "") + "/" + currentFolder) { urls in
+                    mobileSettings = false
+                    startUpload(urls.map(UploadSource.file), mount: activeMount?.id, folder: currentFolder)
+                }
+            }
             .sheet(item: $textPreviewItem) { item in
                 TextPreviewSheet(item: item)
             }
@@ -351,6 +359,9 @@ struct FilesView: View {
                         .lineLimit(1)
                 }
                 Spacer()
+                Button { mobileSettings = true } label: {
+                    Image(systemName: "iphone.and.arrow.forward")
+                }.accessibilityLabel("移动端与离线收藏")
                 if sectionMode == .browse || sectionMode == .starred {
                     Button {
                         isGridView.toggle()
@@ -913,6 +924,15 @@ struct FilesView: View {
     private func fileActionMenuItems(for item: FileItem) -> some View {
         if !item.isDir {
             Button {
+                guard let mount = mountForItem(item)?.id else { return }
+                Task {
+                    do {
+                        try await MobileTools.keep(item, mount: mount, app: appState)
+                        appState.showToast("已保存到系统文件，可在离线收藏中管理")
+                    } catch { appState.showToast(error.localizedDescription, isError: true) }
+                }
+            } label: { Label("离线收藏到系统文件", systemImage: "icloud.and.arrow.down") }
+            Button {
                 startPreview(item)
             } label: {
                 Label("预览 / 打开", systemImage: "eye")
@@ -1126,7 +1146,8 @@ struct FilesView: View {
         uploadProgress = 0
         uploadStatusText = "正在准备上传…"
         uploadTask = Task { @MainActor in
-            defer { uploadStatusText = nil; uploadTask = nil }
+            let live = UploadLive(count: items.count)
+            defer { live.finish(); uploadStatusText = nil; uploadTask = nil }
             var succeeded = 0
             var failures: [UploadSource] = []
             for (idx, item) in items.enumerated() {
@@ -1159,6 +1180,10 @@ struct FilesView: View {
                     let count = items.count
                     try await api.uploadFile(mountId: mount, folder: folder, fileName: filename, fileURL: url, profileID: profile) { progress in
                         uploadProgress = (Double(idx) + progress) / Double(count)
+                        live.progress(uploadProgress)
+                    }
+                    if let inbox = SharedNAS.inbox, url.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path == inbox.standardizedFileURL.path {
+                        try? FileManager.default.removeItem(at: url)
                     }
                     succeeded += 1
                 } catch {

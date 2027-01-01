@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { DemoTrashItem, DemoShare } from '../types';
 import { request } from '../api';
-import { ActionDialog, buttonClass } from './ManagementUI';
+import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 import { copyText } from '../lib/clipboard';
 
@@ -207,6 +207,10 @@ export function ShareTools({
     qr?: string;
     events?: { at: string; ip: string; action: string }[];
   }>();
+  type Limits={Label:string;Note:string;Rate:number;Budget:number;Used:number;Review:boolean}
+  const [filter,search]=useState(''),[limits,change]=useState<Limits>({Label:'',Note:'',Rate:0,Budget:0,Used:0,Review:false}),[inbox,receive]=useState<string[]>([])
+  const [edit,setEdit]=useState<DemoShare>(),[starts,setStarts]=useState(''),[preview,setPreview]=useState('all'),[once,setOnce]=useState(false),[domains,setDomains]=useState<string[]>([]),[domain,pick]=useState('')
+  useEffect(()=>{void request<{domains?:string[]}>('/api/harbordesk/settings/sharing').then(v=>setDomains(v.domains||[])).catch(()=>{})},[])
   const warn = (e: Error) => onToast(e.message);
   return (
     <>
@@ -214,8 +218,24 @@ export function ShareTools({
         <button disabled={!chosen.length} className={buttonClass} onClick={() => remove(chosen)}>
           取消选中分享
         </button>
+        <button className={buttonClass} disabled={!chosen.length} onClick={async()=>{try{for(const s of shares.filter(s=>chosen.includes(s.id)&&s.expiresAt))await onAction('share.policy',{id:s.id,policy:{extend:7}});select([])}catch(e){warn(e as Error)}}}>延长 7 天</button>
+        <button className={buttonClass} onClick={()=>remove(shares.filter(s=>s.expiresAt&&Date.parse(s.expiresAt)<Date.now()).map(s=>s.id))}>清理已过期</button>
+        <input className={fieldClass} value={filter} placeholder="筛选分组或名称" onChange={e=>search(e.target.value)}/>
+        {domains.length>0&&<select className={fieldClass} value={domain} onChange={e=>pick(e.target.value)}><option value="">默认域名</option>{domains.map(d=><option key={d}>{d}</option>)}</select>}
       </div>
-      {shares.map((s) => {
+      {edit&&<ActionDialog title="分享策略" onClose={()=>setEdit(undefined)} onSubmit={async()=>{await onAction('share.policy',{id:edit.id,policy:{once,limits,starts:starts?Math.floor(Date.parse(starts)/1000):0,preview}});setEdit(undefined)}}>
+        <label className="grid gap-2">分组<input className={fieldClass} value={limits.Label} onChange={e=>change({...limits,Label:e.target.value})}/></label>
+        <label className="grid gap-2">分享页说明<textarea className={fieldClass} value={limits.Note} onChange={e=>change({...limits,Note:e.target.value})}/></label>
+        {edit.mode==='仅收集'?<label><input type="checkbox" checked={limits.Review} onChange={e=>change({...limits,Review:e.target.checked})}/> 先隔离投递，审核后接收</label>:<div className="grid grid-cols-2 gap-3">
+        <label className="grid gap-2">单请求 MiB/s · 0 不限<input type="number" className={fieldClass} min={0} step="any" value={limits.Rate/1048576} onChange={e=>change({...limits,Rate:Math.round(+e.target.value*1048576)})}/></label>
+        <label className="grid gap-2">额度 MiB · 已用 {(limits.Used/1048576).toFixed(2)}<input className={fieldClass} type="number" min={0} step="any" value={limits.Budget/1048576} onChange={e=>change({...limits,Budget:Math.round(+e.target.value*1048576)})}/></label></div>}
+        {inbox.map(file=><div key={file} className="flex items-center gap-2"><span className="flex-1 break-all">{file}</span>{['accept','reject'].map(decision=><button type="button" key={decision} className={buttonClass} onClick={()=>{if(confirm((decision==='accept'?'接收至目标目录':'永久删除隔离文件')+' '+file+'？'))void onAction('share.policy',{id:edit.id,policy:{file,decision}}).then(()=>receive(old=>old.filter(x=>x!==file))).catch(warn)}}>{decision==='accept'?'接收':'拒绝'}</button>)}</div>)}
+        <label className="grid gap-2">开始开放（留空立即开放）<input type="datetime-local" className={fieldClass} value={starts} onChange={e=>setStarts(e.target.value)}/></label>
+        {edit.mode!=='仅收集'&&<><label className="grid gap-2">允许预览<select className={fieldClass} value={preview} onChange={e=>setPreview(e.target.value)}><option value="all">全部</option><option value="image">图片</option><option value="media">图片和影音</option><option value="none">仅下载</option></select></label>
+        <label><input type="checkbox" checked={once} onChange={e=>setOnce(e.target.checked)}/> 限一次请求（预览也计次，设置后不可撤回）</label></>}
+      </ActionDialog>}
+      {shares.filter(s=>(s.name+' '+(s.label||'')).toLowerCase().includes(filter.toLowerCase())).map((s) => {
+        const url=domain&&s.mode!=='仅收集'?domain+new URL(s.url,location.href).pathname:s.url;
         const left = s.expiresAt
           ? Math.ceil((Date.parse(s.expiresAt) - Date.now()) / 86400000)
           : Infinity;
@@ -230,11 +250,11 @@ export function ShareTools({
               }
             />
             <div className="flex-1 min-w-48 break-all">
-              <b>{s.name}</b> · {s.paused ? '已暂停' : s.mode}{' '}
+              <b>{s.label&&s.label+' / '}{s.name}</b> · {s.paused ? '已暂停' : s.mode}{' '}
               {left <= 3 && (
                 <span className="text-[var(--danger)]">{left <= 0 ? '已过期' : '即将到期'}</span>
               )}
-              <div className={sub}>{s.url}</div>
+              <div className={sub}>{url}</div>
               <div className={sub}>
                 {s.code} · {s.expiry} · 访问 {s.views} · 下载 {s.downloads}
                 {s.maxDownloads ? ' / ' + s.maxDownloads : ''}
@@ -244,7 +264,7 @@ export function ShareTools({
               <button
                 className={buttonClass}
                 onClick={() =>
-                  void copyText(s.url)
+                  void copyText(url)
                     .then(() => onToast('已复制分享链接'))
                     .catch(warn)
                 }
@@ -256,7 +276,7 @@ export function ShareTools({
                 onClick={() =>
                   void request<string>(
                     '/api/host/nas/qr',
-                    post({ url: new URL(s.url, location.href).href }),
+                    post({ url: new URL(url, location.href).href }),
                   )
                     .then((qr) => show({ title: s.name, qr }))
                     .catch(warn)
@@ -284,6 +304,7 @@ export function ShareTools({
               >
                 {s.paused ? '恢复' : '暂停'}
               </button>
+              <button className={buttonClass} onClick={()=>void request<{starts:number;preview:string;limits:Limits;inbox:string[]}>('/api/shares/'+s.id+'/policy').then(p=>{const d=new Date(p.starts*1000);setStarts(p.starts?new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16):'');change(p.limits);receive(p.inbox||[]);setPreview(p.preview);setOnce(false);setEdit(s)}).catch(warn)}>策略</button>
               <button className={buttonClass} onClick={() => remove([s.id])}>
                 取消分享
               </button>

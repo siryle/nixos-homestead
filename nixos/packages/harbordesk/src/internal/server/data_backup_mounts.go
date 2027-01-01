@@ -47,7 +47,8 @@ func probeBackupVolume(ctx context.Context, target string) (backupVolume, error)
 	var result struct {
 		Filesystems []struct{ Target, UUID, Source, FSType string }
 	}
-	if err := json.Unmarshal(raw, &result); err != nil || len(result.Filesystems) != 1 {
+	// Multiple namespace views are safe only if every mount field agrees.
+	if err := json.Unmarshal(raw, &result); err != nil || len(slices.Compact(result.Filesystems)) != 1 {
 		return backupVolume{}, fmt.Errorf("挂载信息无效：%s", target)
 	}
 	volume := result.Filesystems[0]

@@ -360,6 +360,10 @@ func number(s string) float64 {
 	}
 	return n
 }
+
+// DockerSizeBytes converts the human-readable sizes returned by docker system df.
+func DockerSizeBytes(s string) int64 { return int64(bytes(s)) }
+
 func bytes(s string) float64 {
 	m := sizePattern.FindStringSubmatch(s)
 	if m == nil {

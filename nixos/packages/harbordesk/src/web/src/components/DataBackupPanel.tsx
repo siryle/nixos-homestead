@@ -1,3 +1,4 @@
+import { OpsPanel } from './OpsPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
@@ -17,6 +18,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { request } from '../api';
+import { PersonalCenter } from './PersonalCenter';
 import { formatDuration, formatTime } from '../lib/format';
 import { useVisibilityPoll } from '../lib/useVisibilityPoll';
 import {
@@ -228,7 +230,7 @@ function splitList(text: string, allowComma = false): string[] {
     .filter(Boolean);
 }
 
-type BackupTab = 'jobs' | 'usb' | 'history';
+type BackupTab = 'ops' | 'protect' | 'wellness' | 'rules' | 'jobs' | 'usb' | 'history';
 
 export function DataBackupPanel({
   onToast,
@@ -747,6 +749,7 @@ export function DataBackupPanel({
   const showHistory = !isWindow || tab === 'history';
 
   const windowTitle: Record<BackupTab, string> = {
+    ops:'巡检与调度', protect:'保护概览', wellness:'健康与容量', rules:'事件自动化',
     jobs: '用户数据备份',
     usb: 'USB 一键备份',
     history: '备份与验证记录',
@@ -2296,6 +2299,10 @@ export function DataBackupPanel({
       onSelect={setTab}
       footer={sidebarFooter}
       items={[
+        { id:'protect', label:'保护概览', icon:CheckCircle2 },
+        { id:'wellness', label:'健康与容量', icon:Cloud },
+        { id:'ops', label:'巡检与调度', icon:CheckCircle2 },
+        { id:'rules', label:'事件自动化', icon:Clock },
         { id: 'jobs', label: '备份任务', icon: Archive, count: jobs.length },
         { id: 'usb', label: 'USB 一键备份', icon: Usb, count: usbVolumes.length },
         { id: 'history', label: '执行与验证记录', icon: History, count: history.length },
@@ -2355,7 +2362,7 @@ export function DataBackupPanel({
       </header>
 
       <div className="flex-1 min-h-0 overflow-auto [scrollbar-gutter:stable] p-5">
-        {mainContent}
+        {tab==='ops'? <OpsPanel/>:['protect','wellness','rules'].includes(tab)? <PersonalCenter view={tab} onToast={onToast}/>: mainContent}
       </div>
       {modals}
     </WindowSidebarLayout>

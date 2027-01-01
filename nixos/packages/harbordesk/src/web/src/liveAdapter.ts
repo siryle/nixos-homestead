@@ -206,6 +206,7 @@ export async function loadLiveSnapshot(
         code: s.hasPassword ? '需提取码' : '公开',
         expiry: s.expiresAt ? formatTime(s.expiresAt) : '永久有效',
         paused: Boolean(s.paused), views: Number(s.views), downloads: Number(s.downloads), maxDownloads: Number(s.maxDownloads), expiresAt: String(s.expiresAt ?? ''),
+        label: String(s.label || ''),
         mode: s.collect ? '仅收集' : s.allowDownload === false ? '仅预览' : '可下载',
         url: resolveShareURL({ token, url: typeof s.url === 'string' ? s.url : undefined }),
       };
@@ -546,6 +547,9 @@ export async function runLiveAction(
       }
       return permanentIds.length ? `已删除 ${ids.length} 项（远程文件永久删除，本地文件移入回收站）` : `已将 ${ids.length} 项移入回收站`;
     }
+    case 'share.policy':
+      await apiReq('/api/shares/'+encodeURIComponent(String(payload.id))+'/pause',{method:'POST',body:JSON.stringify(payload.policy)});
+      return '分享策略已更新';
     case 'share.pause':
       await apiReq('/api/shares/' + encodeURIComponent(String(payload.id)) + '/pause', {method:'POST',body: JSON.stringify({paused:payload.paused})});
       return payload.paused ? '分享已暂停' : '分享已恢复';
@@ -618,6 +622,12 @@ export async function runLiveAction(
         },
       );
       return `已提交应用栈 ${name} 的 ${action} 任务`;
+    }
+    case 'stack.portable':
+    case 'stack.export': {
+      const name = String(payload.name ?? '');
+      await apiReq('/api/docker/stacks/'+encodeURIComponent(name)+(type==='stack.portable'?'/portable':'/export'),{method:'POST',body:JSON.stringify({confirm:name})});
+      return '已提交应用迁移包任务';
     }
     case 'stack.update': {
       const name = String(payload.name ?? '');

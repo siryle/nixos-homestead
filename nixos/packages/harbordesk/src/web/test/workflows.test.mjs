@@ -83,6 +83,73 @@ async function click(text) {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true })),
   );
 }
+test('维护窗口保存会保留另一个页面刚更新的连接计划', async () => {
+  let plan={Paused:false,Links:[],Checks:null,Archives:null}
+  const writes=[]
+  globalThis.fetch=async (_,init)=>{
+    const p=JSON.parse(init.body)
+    if(p.Action==='operations')return Response.json({plan,mounts:[],jobs:null,usb:[]})
+    assert.equal(p.Action,'plan')
+    writes.push(p.Plan);plan=p.Plan;return Response.json(true)
+  }
+  await render('OpsPanel',{view:'schedule'})
+  plan={...plan,Links:[{Name:'test',Host:'localhost',Port:80,Mode:'http'}]}
+  const pause=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('暂停自动维护'))
+  await act(async()=>pause.querySelector('input').click())
+  await click('保存计划')
+  assert.equal(writes.length,1)
+  assert.equal(writes[0].Paused,true)
+  assert.equal(writes[0].Links[0].Name,'test')
+})
+test('隔离还原修改目标后要求重新核对，提交携带预览摘要',async(t)=>{
+  const old=globalThis.confirm
+  globalThis.confirm=()=>true
+  t.after(()=>{globalThis.confirm=old})
+  let restore
+  globalThis.fetch=async (_,init)=>{
+    const p=JSON.parse(init.body)
+    if(p.Action==='operations')return Response.json({plan:{},mounts:[{id:1,name:'数据盘'}]})
+    if(p.Action==='restorePlan')return Response.json({Confirmation:'test-digest',Name:'demo',Bytes:123,Services:['service-A'],Warnings:['检查网络']})
+    if(p.Action==='appRestore'){restore=p;return Response.json(true)}
+    throw Error('unexpected action')
+  }
+  await render('OpsPanel',{view:'restore',id:'archive'})
+  const select=document.querySelector('select[aria-label="本地存储"]')
+  await act(async()=>{select.value='1';select.dispatchEvent(new Event('change',{bubbles:true}))})
+  const input=document.querySelector('input[placeholder="卷内相对目录"]')
+  const setPath=value=>act(async()=>{
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(input,value)
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+  })
+  const button=()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='校验并解包')
+  await setPath('stage')
+  assert.equal(button().disabled,true)
+  await click('检查恢复方案')
+  assert.match(document.body.textContent,/service-A/)
+  assert.equal(button().disabled,false)
+  await setPath('other')
+  assert.equal(button().disabled,true)
+  await click('检查恢复方案')
+  await click('校验并解包')
+  assert.equal(restore.Query,'test-digest')
+  assert.equal(restore.Path,'other')
+  assert.equal(restore.Format,'none')
+  assert.equal(restore.Job,'archive')
+  assert.equal(button().disabled,true)
+})
+test('巡检计划在未建立基准时拒绝加入目录',async()=>{
+  globalThis.fetch=async (_,init)=>{
+    const p=JSON.parse(init.body)
+    if(p.Action==='operations')return Response.json({plan:{},mounts:[{id:1,name:'文件'}],jobs:null,usb:[]})
+    assert.equal(p.Action,'manifest')
+    return Response.json({})
+  }
+  await render('OpsPanel',{})
+  const select=document.querySelector('select[aria-label="本地存储"]')
+  await act(async()=>{select.value='1';select.dispatchEvent(new Event('change',{bubbles:true}))})
+  await click('加入每日巡检')
+  assert.match(document.body.textContent,/请先建立基准/)
+})
 const noop = () => {};
 const managementConfig = {httpPort:8090,runningPort:8090,restartRequired:false,instanceId:'instance-before'};
 

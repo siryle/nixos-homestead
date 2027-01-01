@@ -1,3 +1,4 @@
+import { OpsPanel } from './OpsPanel';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
@@ -803,7 +804,7 @@ export function NetworkView({ onToast }: { onToast: (msg: string) => void }) {
           </div>
         )}
 
-        {tab === 'docker' && <DockerNetwork />}
+        {tab === 'docker' && <><DockerNetwork /><OpsPanel view="links"/></>}
       </div>
 
       {editIface && (

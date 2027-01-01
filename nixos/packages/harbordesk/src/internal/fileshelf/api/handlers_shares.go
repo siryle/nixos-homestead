@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,10 +24,16 @@ func shareUnlockCookie(token string) string {
 
 type shareResponse struct {
 	*store.Share
-	URL string `json:"url"`
+	URL   string `json:"url"`
+	Label string `json:"label,omitempty"`
 }
 
-func (s *Server) shareBaseURL() (string, error) {
+func (s *Server) shareBaseURL(drop bool) (string, error) {
+	if drop && s.DropBaseURL != nil {
+		if base, e := s.DropBaseURL(); base != "" || e != nil {
+			return base, e
+		}
+	}
 	if s.ShareBaseURL == nil {
 		return "", nil
 	}
@@ -40,14 +47,34 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	baseURL, err := s.shareBaseURL()
+	baseURL, err := s.shareBaseURL(false)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取分享地址失败: "+err.Error())
 		return
 	}
+	dropURL, err := s.shareBaseURL(true)
+	if err != nil {
+		writeError(w, 500, "读取投递地址失败")
+		return
+	}
 	shares := make([]shareResponse, len(list))
+	labels := map[int64]string{}
+	if rows, err := s.DB.Reader().QueryContext(r.Context(), "SELECT share_id,label FROM share_limits WHERE label<>''"); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var label string
+			if rows.Scan(&id, &label) == nil {
+				labels[id] = label
+			}
+		}
+	}
 	for i := range list {
-		shares[i] = shareResponse{Share: &list[i], URL: baseURL + "/s/" + list[i].Token}
+		addr := baseURL
+		if list[i].Collect {
+			addr = dropURL
+		}
+		shares[i] = shareResponse{Share: &list[i], Label: labels[list[i].ID], URL: addr + "/s/" + list[i].Token}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shares": shares})
 }
@@ -115,7 +142,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		allowDl = *req.AllowDownload
 	}
 
-	baseURL, err := s.shareBaseURL()
+	baseURL, err := s.shareBaseURL(req.Collect)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取分享地址失败: "+err.Error())
 		return
@@ -150,6 +177,12 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权删除此分享")
 		return
 	}
+	if sh.Collect && s.Cfg.ConfigDir != "" {
+		if entries, err := os.ReadDir(s.inbox(id)); err == nil && len(entries) > 0 {
+			writeError(w, 409, "请先处理待审核的投递文件")
+			return
+		}
+	}
 	if err := s.DB.DeleteShare(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -168,6 +201,10 @@ func (s *Server) loadActiveShare(token string) (*activeShare, *store.Mount, int,
 	sh, err := s.DB.GetShareByToken(token)
 	if err != nil || sh == nil {
 		return nil, nil, http.StatusNotFound, "分享链接不存在或已失效"
+	}
+	var starts int64
+	if err := s.DB.Reader().QueryRow("SELECT coalesce((SELECT starts FROM share_policy WHERE share_id=?),0)", sh.ID).Scan(&starts); err != nil || time.Now().Unix() < starts {
+		return nil, nil, 403, "分享尚未开放"
 	}
 	if sh.Paused {
 		return nil, nil, 410, "该分享已暂停"
@@ -282,6 +319,7 @@ func (s *Server) handlePublicShareInfo(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	lim, _ := s.limits(sh.ID)
 	var size int64
 	var kind, ext string
 	if stat, err := s.Storage.Stat(r.Context(), m, sh.RelPath); err == nil {
@@ -292,11 +330,12 @@ func (s *Server) handlePublicShareInfo(w http.ResponseWriter, r *http.Request) {
 	s.DB.IncrementShareViews(sh.ID)
 	s.shareEvent(r, sh.ID, "访问")
 	if sh.Collect {
-		writeJSON(w, 200, map[string]any{"unlocked": true, "share": map[string]any{"name": sh.Name, "collect": true, "isDir": true}})
+		writeJSON(w, 200, map[string]any{"unlocked": true, "share": map[string]any{"name": sh.Name, "note": lim.Note, "collect": true, "isDir": true}})
 		return
 	}
 	redirect302 := m.Kind == store.MountKind115 && m.Parse115Config().Redirect302
 	publicShare := map[string]any{
+		"note": lim.Note, "zip": m.Kind == store.MountKindLocal && lim.Budget == 0,
 		"token":         sh.Token,
 		"name":          sh.Name,
 		"isDir":         sh.IsDir,
@@ -344,6 +383,11 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 	}
 	if sh.HasPassword && !auth.CheckPassword(sh.PasswordHash, strings.TrimSpace(req.Password)) {
 		s.authLimiter.RecordAccountFailure("share", token)
+		s.shareEvent(r, sh.ID, "解锁失败")
+		var n int
+		if s.ShareAlert != nil && s.DB.Reader().QueryRow("SELECT count(*) FROM share_events WHERE share_id=? AND action LIKE '解锁失败%' AND at>datetime('now','-10 minutes')", sh.ID).Scan(&n) == nil && n == 3 {
+			s.ShareAlert(sh.ID)
+		}
 		writeError(w, http.StatusUnauthorized, "提取码错误")
 		return
 	}
@@ -452,9 +496,32 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !download && !s.previewAllowed(sh.ID, targetRel) {
+		writeError(w, 403, "此类型不允许预览")
+		return
+	}
+	limits, e := s.limits(sh.ID)
+	if e != nil {
+		writeError(w, 500, "读取限额失败")
+		return
+	}
+	if limits.Budget > 0 && limits.Used >= limits.Budget {
+		writeError(w, 429, "分享流量已用完")
+		return
+	}
+	if sh.MaxDownloads > 0 || limits.Rate > 0 || limits.Budget > 0 {
+		forceProxy = true
+	}
 	target, err := s.Storage.ResolveDownload(r.Context(), m, targetRel, r.UserAgent(), forceProxy)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if limits.Budget > 0 && r.Method == "GET" && r.Header.Get("Range") == "" && target.Size > limits.Budget-limits.Used {
+		if target.Stream != nil {
+			target.Stream.Close()
+		}
+		writeError(w, 429, "剩余流量不足")
 		return
 	}
 	// Count raw GETs too for capped links: omitting download=1 must not bypass a quota.
@@ -477,13 +544,16 @@ func (s *Server) handlePublicShareRaw(w http.ResponseWriter, r *http.Request) {
 			s.shareEvent(r, sh.ID, "下载")
 		}
 	}
+	if limits.Rate > 0 || limits.Budget > 0 {
+		w = &budgetWriter{w, s, sh.ID, limits, time.Now(), r.Context(), 0}
+	}
 	s.Storage.ServeDownload(w, r, target, download)
 }
 
 func (s *Server) handlePublicShareThumb(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	sh, m, code, _ := s.loadActiveShare(token)
-	if code != 0 || sh.Collect || !s.isShareUnlocked(r, sh) {
+	if code != 0 || sh.Collect || !s.isShareUnlocked(r, sh) || !s.previewAllowed(sh.ID, s.shareTargetRel(sh, r.URL.Query().Get("sub"))) {
 		http.NotFound(w, r)
 		return
 	}

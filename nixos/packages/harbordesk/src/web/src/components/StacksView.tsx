@@ -488,7 +488,7 @@ export function StacksView({
             setConfirmState({
               title: `升级 ${s.name}？`,
               message:
-                '拉取镜像并重新部署整个应用栈，不自动备份项目配置；请提前备份应用数据。',
+                '拉取镜像并重新部署整个应用栈。升级前自动备份托管栈配置，请另行保护应用数据。',
               confirmLabel: '确认升级',
               danger: false,
               onConfirm: () => onAction('stack.update', { name: s.name }),
@@ -927,7 +927,7 @@ export function StacksView({
                                   setConfirmState({
                                     title: `更新 ${s.name}_app 镜像？`,
                                     message:
-                                      '仅拉取此容器所属服务的新镜像，其他服务保留当前镜像版本，随后重新部署整个应用栈。升级前不会自动备份配置，服务可能短暂中断。',
+                                      '仅拉取此容器所属服务的新镜像，其他服务保留当前镜像版本，随后重新部署整个应用栈。升级前自动备份托管栈配置，服务可能短暂中断。',
                                     confirmLabel: '确认更新',
                                     danger: false,
                                     onConfirm: () =>
@@ -1111,7 +1111,7 @@ export function StacksView({
                       {s.blacklisted
                         ? '镜像版本已锁定'
                         : '允许定时自动更新'}{' '}
-                      · 升级前不自动备份配置
+                      · 升级前备份托管栈配置
                     </div>
                   </div>
                   <div className="flex gap-1.5">
@@ -1137,6 +1137,8 @@ export function StacksView({
                     >
                       手动升级
                     </button>
+                    <button className={buttonClass} onClick={()=>{if(confirm('将停止该栈容器，归档挂载数据、配置与凭据后重启。请确认剩余空间足够且没有外部写入。'))void onAction('stack.export',{name:s.name}).catch(()=>{})}}>导出迁移包</button>
+                    <button className={buttonClass} onClick={()=>{if(confirm('将导出支持的数据库、镜像和配置，停栈复制数据后重启。迁移包包含凭据，请预留空间并妥善保管。'))void onAction('stack.portable',{name:s.name}).catch(()=>{})}}>含数据库与镜像</button>
                   </div>
                 </div>
               ))}

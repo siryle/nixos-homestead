@@ -22,6 +22,7 @@ import (
 )
 
 type Options struct {
+	PreUpgradeBundle                            func(string) (enabled, sqlDump, images bool, keep BundleRetention)
 	Demo                                        bool
 	DataDir, StacksDir, HostIP, DockerConfigDir string
 	BackupDir, TasksDir, LockPath, PausedPath   string
@@ -432,6 +433,7 @@ func (a *App) handle(pattern string, handler func(http.ResponseWriter, *http.Req
 func sameOrigin(origin, host string) bool {
 	return httpx.SameOriginOK(origin, host)
 }
+
 type trustedAuthCtxKey int
 
 const ctxTrustedAuthKey trustedAuthCtxKey = 1

@@ -343,7 +343,7 @@ func (a *App) stackAction(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := assertName(name); err != nil {
 		return nil, err
 	}
-	titles := map[string]string{"start": "启动", "stop": "停止", "deactivate": "停止并置于非活动状态", "restart": "重启", "update": "升级", "delete": "移除", "validate": "校验"}
+	titles := map[string]string{"portable": "归档数据库与镜像", "export": "导出迁移包", "start": "启动", "stop": "停止", "deactivate": "停止并置于非活动状态", "restart": "重启", "update": "升级", "delete": "移除", "validate": "校验"}
 	title, valid := titles[action]
 	if !valid {
 		return nil, bad("不支持的项目操作")
@@ -354,7 +354,7 @@ func (a *App) stackAction(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err := decodeBody(r, &input); err != nil {
 		return nil, err
 	}
-	if slices.Contains([]string{"delete", "stop", "deactivate"}, action) && input.Confirm != name {
+	if slices.Contains([]string{"delete", "stop", "deactivate", "export", "portable"}, action) && input.Confirm != name {
 		return nil, bad("请确认应用栈名称")
 	}
 	state, err := a.snapshot(r.Context())
@@ -380,6 +380,12 @@ func (a *App) stackAction(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, bad(message)
 	}
 	t, err := a.submitKeyedTask("stack:"+name, title+"应用栈 · "+name, func(ctx context.Context, out func(string)) error {
+		if action == "portable" {
+			return a.exportWithOptions(ctx, name, out, true, true)
+		}
+		if action == "export" {
+			return a.appExport(ctx, name, out)
+		}
 		if action == "update" {
 			return a.upgradeStack(ctx, out, stack)
 		}
@@ -476,6 +482,13 @@ func (a *App) upgradeStackImages(ctx context.Context, out func(string), stack St
 			a.mu.Unlock()
 		}
 		return nil
+	}
+	if stack.Managed && a.opts.PreUpgradeBundle != nil {
+		if enabled, dumps, images, keep := a.opts.PreUpgradeBundle(name); enabled {
+			if err := a.autoBundle(ctx, name, out, dumps, images, keep); err != nil {
+				return fmt.Errorf("升级前归档失败，已取消升级：%w", err)
+			}
+		}
 	}
 	if err := a.composeImageUpdate(ctx, out, stack, resolved, onlyContainer, excluded, updatedImages, alreadyPulled); err != nil {
 		return err

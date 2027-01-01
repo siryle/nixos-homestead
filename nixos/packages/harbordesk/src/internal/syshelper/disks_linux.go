@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -858,14 +859,15 @@ func (s *Service) branchUUIDs(ctx context.Context, branches []string, recorded m
 		if info, e := os.Stat(br); e != nil || !info.IsDir() {
 			return nil, fmt.Errorf("分支目录 %s 不可用", br)
 		}
-		b, e := runTool(ctx, 5*time.Second, "findmnt", "-J", "-T", br, "-o", "TARGET,UUID")
+		b, e := runTool(ctx, 5*time.Second, "findmnt", "-J", "-T", br, "-o", "TARGET,UUID,SOURCE,FSTYPE")
 		if e != nil {
 			return nil, fmt.Errorf("无法确认分支 %s 挂载状态: %w", br, e)
 		}
 		var result struct {
-			Filesystems []struct{ Target, UUID string }
+			Filesystems []struct{ Target, UUID, Source, FSType string }
 		}
-		if json.Unmarshal(b, &result) != nil || len(result.Filesystems) != 1 {
+		// ProtectSystem may propagate identical rows. Never accept distinct sources.
+		if json.Unmarshal(b, &result) != nil || len(slices.Compact(result.Filesystems)) != 1 {
 			return nil, fmt.Errorf("分支 %s 挂载状态不明确", br)
 		}
 		fs := result.Filesystems[0]

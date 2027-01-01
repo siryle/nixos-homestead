@@ -1,6 +1,8 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
 	"harbordesk/internal/fileshelf/auth"
 	"harbordesk/internal/fileshelf/store"
@@ -58,6 +60,22 @@ func TestSharePolicyAndUploadIsolation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	policy := fmt.Sprintf("/api/shares/%d/pause", sh.ID)
+	if w := call("POST", policy, fmt.Sprintf(`{"starts":%d,"preview":"image"}`, time.Now().Unix()+3600), nil, true); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := call("GET", "/api/public/shares/quota/raw", "", nil, false); w.Code != 403 {
+		t.Fatal("premature access", w.Code)
+	}
+	if w := call("POST", policy, `{"starts":0,"preview":"image"}`, nil, true); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if w := call("GET", "/api/public/shares/quota/raw", "", nil, false); w.Code != 403 {
+		t.Fatal("preview restriction", w.Code)
+	}
+	if w := call("POST", policy, `{"starts":0,"preview":"all"}`, nil, true); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
 	var wg sync.WaitGroup
 	var count atomic.Int32
 	for range 12 {
@@ -110,6 +128,54 @@ func TestSharePolicyAndUploadIsolation(t *testing.T) {
 		t.Fatal("upload collision")
 	}
 	route := fmt.Sprintf("/api/shares/%d", d.ID)
+	s.Cfg.ConfigDir = t.TempDir()
+	check := func(method, route, body string, c *http.Cookie, admin bool, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := call(method, route, body, c, admin)
+		if w.Code != status {
+			t.Fatalf("%s %s: %d %q", method, route, w.Code, w.Body.String())
+		}
+		return w
+	}
+	check("POST", route+"/pause", `{"starts":0,"preview":"all","limits":{"Review":true}}`, nil, true, 200)
+	check("POST", base+"/collect?name=pending.txt", "review", c, false, 201)
+	pending := func() string {
+		t.Helper()
+		files, err := os.ReadDir(s.inbox(d.ID))
+		if err != nil || len(files) != 1 {
+			t.Fatal(err, files)
+		}
+		return files[0].Name()
+	}
+	name := pending()
+	if _, e := os.Stat(root + "/" + name); !os.IsNotExist(e) {
+		t.Fatal("not isolated")
+	}
+	check("DELETE", route, "", nil, true, 409)
+	check("POST", route+"/pause", fmt.Sprintf(`{"file":%q,"decision":"accept"}`, name), nil, true, 200)
+	if content, e := os.ReadFile(root + "/" + name); e != nil || string(content) != "review" {
+		t.Fatal(e, string(content))
+	}
+	check("POST", base+"/collect?name=reject.txt", "discard", c, false, 201)
+	check("POST", route+"/pause", fmt.Sprintf(`{"file":%q,"decision":"reject"}`, pending()), nil, true, 200)
+	if files, e := os.ReadDir(s.inbox(d.ID)); e != nil || len(files) > 0 {
+		t.Fatal(e, files)
+	}
+	shared, e := s.DB.CreateShare(&store.Share{UserID: u.ID, MountID: m.ID, Name: "group", Token: "batch", IsDir: true, AllowDownload: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	url := "/api/public/shares/batch/"
+	w := check("GET", url+"zip?file=original&file="+name, "", nil, false, 200)
+	z, e := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if e != nil || len(z.File) != 2 {
+		t.Fatal(e)
+	}
+	check("GET", url+"zip?file=../secret", "", nil, false, 404)
+	check("POST", fmt.Sprintf("/api/shares/%d/pause", shared.ID), `{"starts":0,"preview":"all","limits":{"Budget":8,"Label":"test"}}`, nil, true, 200)
+	check("GET", url+"zip?file=original", "", nil, false, 403)
+	check("GET", url+"raw?sub=original&download=1", "", nil, false, 200)
+	check("GET", url+"raw?sub=original&download=1", "", nil, false, 429)
 	if w := call("GET", route+"/events", "", nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "收集") {
 		t.Fatalf("missing audit: %s", w.Body.String())
 	}

@@ -123,9 +123,10 @@ func (s *Server) dockerOverview(w http.ResponseWriter, r *http.Request, action s
 		return nil, e
 	}
 	type item struct {
-		ID, Name, Mode string
-		Running        bool
-		Networks       map[string]struct {
+		ID, Name, Mode, Stack, Depends string
+		Restarts                       int
+		Running                        bool
+		Networks                       map[string]struct {
 			IPAddress, Gateway string
 			IPPrefixLen        int
 		}
@@ -133,7 +134,7 @@ func (s *Server) dockerOverview(w http.ResponseWriter, r *http.Request, action s
 	}
 	out := []item{}
 	if ids != "" {
-		args := []string{"inspect", "--type", "container", "--format", `{"ID":{{json .Id}},"Name":{{json .Name}},"Running":{{.State.Running}},"Mode":{{json .HostConfig.NetworkMode}},"Networks":{{json .NetworkSettings.Networks}},"Ports":{{json .HostConfig.PortBindings}}}`}
+		args := []string{"inspect", "--type", "container", "--format", `{"Stack":{{json (index .Config.Labels "com.docker.compose.project")}},"Depends":{{json (index .Config.Labels "com.docker.compose.depends_on")}},"Restarts":{{.RestartCount}},"ID":{{json .Id}},"Name":{{json .Name}},"Running":{{.State.Running}},"Mode":{{json .HostConfig.NetworkMode}},"Networks":{{json .NetworkSettings.Networks}},"Ports":{{json .HostConfig.PortBindings}}}`}
 		for _, id := range strings.Fields(ids) {
 			if !dockerID.MatchString(id) {
 				return nil, errors.New("Docker ID 无效")
@@ -165,5 +166,6 @@ func (s *Server) dockerOverview(w http.ResponseWriter, r *http.Request, action s
 	if e := s.hostMgr().helper.Call(ctx, "docker.rules", s.hostActor(r), nil, &rules); e != nil {
 		rules["防火墙"] = "无法读取规则"
 	}
-	return map[string]any{"items": out, "firewall": fw, "rules": rules}, nil
+	mac, _ := s.macvlanStatusMap(ctx)
+	return map[string]any{"items": out, "firewall": fw, "rules": rules, "macvlan": mac}, nil
 }

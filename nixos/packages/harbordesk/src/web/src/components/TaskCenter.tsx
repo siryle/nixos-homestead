@@ -1,3 +1,4 @@
+import { OpsPanel } from './OpsPanel';
 import { useEffect, useRef, useState } from 'react';
 import { FolderInput, Trash2, XCircle } from 'lucide-react';
 import { request } from '../api';
@@ -217,6 +218,7 @@ export function TasksView({
           <Trash2 className="w-3.5 h-3.5" /> 清除已完成
         </button>
       </header>
+      {admin && <details className="px-6 py-2 text-xs max-h-64 overflow-auto shrink-0"><summary className="cursor-pointer">维护窗口与告警</summary><OpsPanel view="schedule"/></details>}
       {limits && (
         <form
           className="flex flex-wrap items-center gap-4 px-6 py-2 text-xs"

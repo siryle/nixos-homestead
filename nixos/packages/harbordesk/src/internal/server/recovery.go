@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,22 @@ func (s *Server) recoveryManifest(ctx context.Context) json.RawMessage {
 	}
 	profile["inventoryComplete"] = err == nil
 	profile["containers"] = inventory
+	profile["revision"] = currentRevision()
+	var release map[string]string
+	if json.Unmarshal([]byte(s.pref("ops-release")), &release) == nil {
+		profile["release"] = release
+	}
+	if layout, e := exec.CommandContext(ctx, "lsblk", "--json", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS").Output(); e == nil && json.Valid(layout) {
+		profile["diskLayout"] = json.RawMessage(layout)
+	}
+	jobs, _ := s.jobs()
+	var tasks []map[string]any
+	for _, job := range jobs {
+		tasks = append(tasks, map[string]any{"name": job.Name, "kind": job.Kind, "sources": job.SourcePaths, "schedule": job.Schedule})
+	}
+	profile["backupTasks"] = tasks
+	profile["steps"] = []string{"断开原数据盘，核对离线 ISO 摘要与磁盘标识", "在新系统盘安装，核对管理端口与网络后挂载副本", "恢复工作台及独立保存的密钥，按依赖恢复数据库、业务卷和应用", "验证应用与文件校验清单后再开放外链及自动任务"}
+	profile["checks"] = s.plan().Links
 	b, _ := json.Marshal(profile)
 	if len(b) > 900*1024 {
 		delete(profile, "containers")

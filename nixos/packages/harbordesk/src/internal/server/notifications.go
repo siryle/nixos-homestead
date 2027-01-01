@@ -278,6 +278,8 @@ type wecomTokenCache struct {
 }
 
 type notificationManager struct {
+	apple        func(context.Context) error
+	appleReady   func() bool
 	mu           sync.Mutex
 	settingsDoc  *workspace.Document
 	historyDoc   *workspace.Document
@@ -550,8 +552,11 @@ func (s *Server) initNotifications() error {
 	if err != nil {
 		return err
 	}
-	nm.startWorker()
 	s.notifications = nm
+	if e := s.initPush(); e != nil {
+		log.Printf("[notifications] %v", e)
+	}
+	nm.startWorker()
 	return nil
 }
 
@@ -1294,6 +1299,9 @@ func (nm *notificationManager) dispatchAlertDetailed(ctx context.Context, event,
 		return false, false, true
 	}
 	targets := enabledChannels(st)
+	if nm.appleReady != nil && nm.appleReady() {
+		targets = append(targets, "apns")
+	}
 	if len(targets) == 0 {
 		nm.mu.Unlock()
 		return false, false, true
@@ -1406,6 +1414,9 @@ func (nm *notificationManager) resolveAlertDetailed(ctx context.Context, event, 
 		return true, false, true
 	}
 	targets := enabledChannels(st)
+	if nm.appleReady != nil && nm.appleReady() {
+		targets = append(targets, "apns")
+	}
 	if len(targets) == 0 {
 		nm.mu.Unlock()
 		return true, false, true
@@ -1541,6 +1552,9 @@ func newNotificationID() string {
 }
 
 func (nm *notificationManager) sendToChannel(ctx context.Context, st notificationSettingsStored, channel string, p alertPayload) error {
+	if channel == "apns" && nm.apple != nil {
+		return nm.apple(ctx)
+	}
 	timeout := notificationTimeout
 	if channel == "wecom" {
 		// WeCom may perform gettoken + send (and one token-refresh retry).

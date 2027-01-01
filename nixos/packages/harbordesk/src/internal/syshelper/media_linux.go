@@ -407,6 +407,59 @@ func verifyMountedMedia(ctx context.Context, v MediaVolume) error {
 	return nil
 }
 
+// systemd-mount propagates the host mount to sandboxed systemd services.
+// A direct slave follows the host unmount. A private bind, even on the
+// same path in a container, can outlive it and must still block ejection.
+func mediaPeerGroup(info, dev, mp string) string {
+	for line := range strings.SplitSeq(info, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 7 || f[2] != dev || f[4] != mp {
+			continue
+		}
+		for _, field := range f[6:] {
+			if field == "-" {
+				break
+			}
+			if id, ok := strings.CutPrefix(field, "shared:"); ok {
+				return id
+			}
+		}
+	}
+	return ""
+}
+func mediaReference(info, dev, mp, group string, sameNS bool) bool {
+	seen := false
+	for line := range strings.SplitSeq(info, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 7 || f[2] != dev {
+			continue
+		}
+		if f[4] != mp || (sameNS && seen) {
+			return true
+		}
+		seen = true
+		if sameNS {
+			continue
+		}
+		if group == "" || f[3] != "/" {
+			return true
+		}
+		propagated := false
+		for _, field := range f[6:] {
+			if field == "-" {
+				break
+			}
+			if field == "master:"+group || field == "shared:"+group {
+				propagated = true
+			}
+		}
+		if !propagated {
+			return true
+		}
+	}
+	return false
+}
+
 func mediaBusy(ctx context.Context, v MediaVolume) error {
 	if err := verifyMountedMedia(ctx, v); err != nil {
 		return err
@@ -421,20 +474,30 @@ func mediaBusy(ctx context.Context, v MediaVolume) error {
 	// A container bind mount may keep a disk busy even without open files,
 	// including same-path bind mounts inside a different mount namespace.
 	dev := sysValue("/sys/class/block/" + filepath.Base(v.Device) + "/dev")
-	selfMntNS, _ := os.Readlink("/proc/self/ns/mnt")
+	// PID 1 owns systemd-mount units. The helper itself runs under
+	// ProtectSystem=strict and may only see the propagated copy.
+	hostNS, _ := os.Readlink("/proc/1/ns/mnt")
+	host, err := os.ReadFile("/proc/1/mountinfo")
+	if err != nil || dev == "" || hostNS == "" {
+		return errors.New("无法核对挂载引用")
+	}
+	group := mediaPeerGroup(string(host), dev, v.MountPoint)
+	checked := map[string]bool{}
 	files, _ := filepath.Glob("/proc/[0-9]*/mountinfo")
 	for _, p := range files {
 		procMntNS, _ := os.Readlink(filepath.Join(filepath.Dir(p), "ns", "mnt"))
-		sameNS := selfMntNS != "" && procMntNS == selfMntNS
+		if checked[procMntNS] {
+			continue
+		}
 		b, e := os.ReadFile(p)
 		if e != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(b), "\n") {
-			f := strings.Fields(line)
-			if len(f) > 4 && f[2] == dev && (f[4] != v.MountPoint || !sameNS) {
-				return fmt.Errorf("%s 仍有容器或其他挂载引用", v.Name)
-			}
+		if procMntNS != "" {
+			checked[procMntNS] = true
+		}
+		if mediaReference(string(b), dev, v.MountPoint, group, procMntNS == hostNS) {
+			return fmt.Errorf("%s 仍有容器或其他挂载引用", v.Name)
 		}
 	}
 	return nil

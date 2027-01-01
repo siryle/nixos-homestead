@@ -15,7 +15,9 @@ import (
 )
 
 type sharingSettings struct {
-	BaseURL string `json:"baseUrl"`
+	DropURL string   `json:"dropUrl,omitempty"`
+	Domains []string `json:"domains,omitempty"`
+	BaseURL string   `json:"baseUrl"`
 }
 
 func normalizeShareBaseURL(value string) (string, error) {
@@ -55,6 +57,9 @@ func loadSharingSettings(doc *workspace.Document) (sharingSettings, error) {
 		return settings, err
 	}
 	settings.BaseURL, err = normalizeShareBaseURL(settings.BaseURL)
+	if err == nil {
+		settings.DropURL, err = normalizeShareBaseURL(settings.DropURL)
+	}
 	return settings, err
 }
 
@@ -64,6 +69,14 @@ func (s *Server) initSharing() error {
 		return err
 	}
 	s.sharingDoc = doc
+	s.fsServer.ShareAlert = func(id int64) {
+		s.event("分享", "10 分钟内多次解锁失败")
+		s.handleEngineAlert("shareExpiry", "warning", fmt.Sprintf("share-unlock:%d", id), "外链分享异常", "10 分钟内有 3 次提取码错误，请检查分享访问记录")
+	}
+	s.fsServer.DropBaseURL = func() (string, error) {
+		settings, err := loadSharingSettings(doc)
+		return settings.DropURL, err
+	}
 	s.fsServer.ShareBaseURL = func() (string, error) {
 		settings, err := loadSharingSettings(doc)
 		return settings.BaseURL, err
@@ -94,6 +107,23 @@ func (s *Server) sharingSettings(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		settings.DropURL, err = normalizeShareBaseURL(settings.DropURL)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "投递地址格式无效"})
+			return
+		}
+		if len(settings.Domains) > 8 {
+			http.Error(w, "最多 8 个备用地址", 400)
+			return
+		}
+		for i, v := range settings.Domains {
+			base, e := normalizeShareBaseURL(v)
+			if e != nil || base == "" {
+				http.Error(w, "备用地址无效", 400)
+				return
+			}
+			settings.Domains[i] = base
 		}
 		data, _ := json.Marshal(settings)
 		if err := s.sharingDoc.Save(data); err != nil {

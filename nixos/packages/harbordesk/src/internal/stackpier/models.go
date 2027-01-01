@@ -208,15 +208,16 @@ type TaskSummary struct {
 }
 
 type Backup struct {
-	Skipped   []string `json:"skipped,omitempty"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	Size      int64    `json:"size"`
-	CreatedAt string   `json:"createdAt"`
-	Stacks    int      `json:"stacks,omitempty"`
-	Volume    string   `json:"volume,omitempty"`
-	SHA256    string   `json:"sha256"`
+	AutomaticStack string   `json:"automaticStack,omitempty"`
+	Skipped        []string `json:"skipped,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Kind           string   `json:"kind"`
+	Size           int64    `json:"size"`
+	CreatedAt      string   `json:"createdAt"`
+	Stacks         int      `json:"stacks,omitempty"`
+	Volume         string   `json:"volume,omitempty"`
+	SHA256         string   `json:"sha256"`
 }
 
 type Activity struct {
