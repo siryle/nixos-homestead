@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS ops_meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);`); e !=
 		return json.Unmarshal([]byte(raw), &p) != nil || slices.Contains(p.Append, id)
 	}
 	s.dataBackups.throttle = func() int { return s.plan().Rate }
+	origRun := s.dataBackups.runCmd
+	s.dataBackups.runCmd = func(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
+		p := s.plan()
+		wName, wArgs := wrapThrottledCommand(ThrottlePolicy{BgNice: p.BgNice, BgCPUQuota: p.BgCPUQuota, BgMemMiB: p.BgMemMiB}, name, args)
+		return origRun(ctx, wName, wArgs, extraEnv)
+	}
 	guard := func() bool { return s.pref("hold") == "1" }
 	s.dataBackups.guard = guard
 	s.unmountQueue = make(chan syshelper.MediaVolume, 32)

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { request } from '../api';
+import { HotBundleExportModal } from './EvolutionPanels';
 import { LiveContainersPanel } from './LiveContainersPanel';
 import { buttonClass, fieldClass } from './ManagementUI';
 import { ScheduleField } from './ScheduleField';
@@ -303,6 +304,7 @@ export function StacksView({
     return () => controller.abort();
   }, [initialEditorStack, initialCompose, live]);
 
+  const [hotExportStack, setHotExportStack] = useState<string | null>(null);
   const [containerModal, setContainerModal] = useState<{
     stack: DemoStack;
     view: 'logs' | 'inspect' | 'exec';
@@ -1139,6 +1141,7 @@ export function StacksView({
                     </button>
                     <button className={buttonClass} onClick={()=>{if(confirm('将停止该栈容器，归档挂载数据、配置与凭据后重启。请确认剩余空间足够且没有外部写入。'))void onAction('stack.export',{name:s.name}).catch(()=>{})}}>导出迁移包</button>
                     <button className={buttonClass} onClick={()=>{if(confirm('将导出支持的数据库、镜像和配置，停栈复制数据后重启。迁移包包含凭据，请预留空间并妥善保管。'))void onAction('stack.portable',{name:s.name}).catch(()=>{})}}>含数据库与镜像</button>
+                    <button className={buttonClass} onClick={() => setHotExportStack(s.name)}>分层 / 加密导出</button>
                   </div>
                 </div>
               ))}
@@ -1705,6 +1708,15 @@ export function StacksView({
             </p>
           </div>
         </Modal>
+      )}
+      {hotExportStack && (
+        <HotBundleExportModal
+          stackName={hotExportStack}
+          onClose={() => setHotExportStack(null)}
+          onSubmit={async (opts) => {
+            await onAction('stack.export', { name: hotExportStack, ...opts });
+          }}
+        />
       )}
       {/* Blacklist Container Picker Modal */}
       {pickerOpen && (

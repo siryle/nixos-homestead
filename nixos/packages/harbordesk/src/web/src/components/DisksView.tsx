@@ -32,9 +32,10 @@ import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { ActionDialog, buttonClass, fieldBaseClass, fieldClass } from './ManagementUI';
 import { Modal } from './Modal';
 
+import { DiskEvolutionPanel } from './EvolutionPanels';
 import {DiskHealth} from './NasPanels';
 import { MediaVolumes } from './MediaVolumes';
-type DiskTab = 'external' | 'health' | 'disks' | 'mounts' | 'init';
+type DiskTab = 'external' | 'health' | 'disks' | 'mounts' | 'init' | 'migrate';
 
 export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
   const [tab, setTab] = useState<DiskTab>('disks');
@@ -309,6 +310,7 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
     { id: 'disks' as const, label: '物理磁盘', icon: HardDrive },
     { id: 'mounts' as const, label: '分区与挂载', icon: ShieldAlert },
     { id: 'external' as const, label: '外接设备', icon: Usb },
+    { id: 'migrate' as const, label: '跨盘迁移与校验保护', icon: Layers },
     { id: 'init' as const, label: '初始化新盘向导', icon: Plus },
     { id: 'health' as const, label: '健康与休眠', icon: Activity },
   ];
@@ -374,6 +376,8 @@ export function DisksView({ onToast }: { onToast: (msg: string) => void }) {
             <div className="text-sm font-semibold font-mono-num mt-0.5">{mergerfsPools.length} 个</div>
           </div>
         </div>}
+
+        {tab === 'migrate' && <DiskEvolutionPanel onToast={onToast} />}
 
         {tab === 'disks' && (
           <section className="rounded-[14px] hd-card overflow-hidden">

@@ -31,12 +31,18 @@ type restoreBinding struct {
 }
 type RecoveryPlan struct {
 	Name, Digest, Architecture, Network string
+	Hot, Encrypted                      bool
 	Services, Mounts, Extras, Warnings  []string
+	ExcludedMounts                      []string `json:",omitempty"`
 	Ports                               []restoreBinding
 	Bytes                               uint64
 }
 
 func (a *App) PlanRecovery(ctx context.Context, id, target, network string, ports []string) (*RecoveryPlan, error) {
+	return a.PlanRecoveryWithPassphrase(ctx, id, "", target, network, ports)
+}
+
+func (a *App) PlanRecoveryWithPassphrase(ctx context.Context, id, passphrase, target, network string, ports []string) (*RecoveryPlan, error) {
 	item, file, err := a.getBackup(id)
 	if err != nil {
 		return nil, err
@@ -44,7 +50,12 @@ func (a *App) PlanRecovery(ctx context.Context, id, target, network string, port
 	if item.Kind != "application" || a.opts.Demo {
 		return nil, errors.New("请选择应用迁移包")
 	}
-	reader, err := zip.OpenReader(file)
+	zipPath, cleanupZip, err := openBundleArchive(file, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupZip()
+	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return nil, errors.New("无法打开迁移包")
 	}
@@ -84,6 +95,9 @@ func (a *App) PlanRecovery(ctx context.Context, id, target, network string, port
 	}
 	plan.Digest = item.SHA256
 	plan.Bytes = size
+	plan.Hot = b.Hot
+	plan.Encrypted = item.Encrypted
+	plan.ExcludedMounts = b.ExcludedMounts
 	return plan, nil
 }
 func planBundle(b appBundle, s Snapshot, network string, ports []string) (*RecoveryPlan, error) {

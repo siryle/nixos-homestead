@@ -109,10 +109,14 @@ func extractBody(ctx context.Context, f *os.File, rel string, size int64) (strin
 			}
 		}
 	case ".pdf", ".png", ".jpg", ".jpeg", ".webp":
-		cmd := exec.CommandContext(ctx, "pdftotext", "-l", "100", "-", "-")
+		binName := "pdftotext"
+		binArgs := []string{"-l", "100", "-", "-"}
 		if ext != ".pdf" {
-			cmd = exec.CommandContext(ctx, "tesseract", "stdin", "stdout", "-l", "chi_sim+eng")
+			binName = "tesseract"
+			binArgs = []string{"stdin", "stdout", "-l", "chi_sim+eng"}
 		}
+		wName, wArgs := wrapThrottledCommand(ThrottlePolicy{BgNice: true}, binName, binArgs)
+		cmd := exec.CommandContext(ctx, wName, wArgs...)
 		var out limitedBuf
 		cmd.Stdin = f
 		cmd.Stdout = &out
@@ -127,7 +131,8 @@ func extractBody(ctx context.Context, f *os.File, rel string, size int64) (strin
 					return "", e
 				}
 				n := strconv.Itoa(page)
-				render := exec.CommandContext(ctx, "pdftoppm", "-f", n, "-l", n, "-scale-to", "1500", "-gray", "-singlefile", "-")
+				rName, rArgs := wrapThrottledCommand(ThrottlePolicy{BgNice: true}, "pdftoppm", []string{"-f", n, "-l", n, "-scale-to", "1500", "-gray", "-singlefile", "-"})
+				render := exec.CommandContext(ctx, rName, rArgs...)
 				var pixels limitedBuf
 				render.Stdin = f
 				render.Stdout = &pixels
@@ -137,7 +142,8 @@ func extractBody(ctx context.Context, f *os.File, rel string, size int64) (strin
 					}
 					break
 				}
-				ocr := exec.CommandContext(ctx, "tesseract", "stdin", "stdout", "-l", "chi_sim+eng")
+				oName, oArgs := wrapThrottledCommand(ThrottlePolicy{BgNice: true}, "tesseract", []string{"stdin", "stdout", "-l", "chi_sim+eng"})
+				ocr := exec.CommandContext(ctx, oName, oArgs...)
 				ocr.Env = append(currentSanitizedEnv(), "OMP_THREAD_LIMIT=1")
 				ocr.Stdin = &pixels.buf
 				ocr.Stdout = &out

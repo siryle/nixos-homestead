@@ -126,7 +126,14 @@ export function BackupsPanel({
                     {b.kind === 'application' ? '应用迁移包' : b.kind === 'config'
                       ? `${b.stacks ?? 0} 个应用栈配置`
                       : `数据卷：${b.volume}`}
+                    {b.hot ? ' · 在线分层' : ''}
+                    {b.encrypted ? ' · AES-256 加密' : ''}
                   </p>
+                  {!!b.excludedMounts?.length && (
+                    <p className="text-[var(--fg-3)]">
+                      分层跳过：{b.excludedMounts.join('；')}
+                    </p>
+                  )}
                   {!!b.skipped?.length && (
                     <p className="text-[var(--warning)]">
                       未纳入：{b.skipped.join('、')}
@@ -189,8 +196,20 @@ export function BackupsPanel({
           }
           onSubmit={async () => {
             if (dialog.kind === 'create') await onAction('backup.create');
-            else if (dialog.kind === 'restore')
-              await onAction('backup.restore', { id: dialog.backup!.id });
+            else if (dialog.kind === 'restore') {
+              let passphrase = '';
+              if (dialog.backup?.encrypted) {
+                const entered = prompt('该迁移包已加密，请输入解密口令：');
+                if (!entered) return;
+                passphrase = entered;
+              }
+              await onAction(
+                'backup.restore',
+                passphrase
+                  ? { id: dialog.backup!.id, passphrase }
+                  : { id: dialog.backup!.id },
+              );
+            }
             else {
               await onAction('backup.delete', {
                 ids: selected.filter((id) => backups.some((b) => b.id === id)),

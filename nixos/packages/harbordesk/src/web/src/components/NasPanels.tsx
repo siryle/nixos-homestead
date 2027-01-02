@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { Activity, ArrowRight, Cpu, Network, HardDrive, Boxes } from 'lucide-react';
 import { WindowSidebarLayout } from './WindowSidebarLayout';
 import { useWindowVisible } from './desktop/WindowVisibilityContext';
+import { MemoryGovernanceCard } from './EvolutionPanels';
 import { ActionDialog, buttonClass, fieldClass } from './ManagementUI';
 import {
   DiskIOHistoryChart,
@@ -640,6 +641,7 @@ export function ResourceView() {
               rowKeys={sortedContainers.map((v) => v.Name)}
               rows={sortedContainers.map((v) => [v.Name, v.CPUPerc, v.MemUsage, v.NetIO, v.BlockIO])}
             />
+            <MemoryGovernanceCard />
           </>
         )}
 

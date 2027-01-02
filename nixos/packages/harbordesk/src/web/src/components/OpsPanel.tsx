@@ -23,6 +23,9 @@ type RestorePlan = {
   Confirmation: string;
   Architecture: string;
   Network: string;
+  Hot?: boolean;
+  Encrypted?: boolean;
+  ExcludedMounts?: string[] | null;
   Services: string[] | null;
   Mounts: string[] | null;
   Extras: string[] | null;
@@ -38,6 +41,44 @@ type RestorePlan = {
         Local: number;
       }[]
     | null;
+};
+type LiveDrillReport = {
+  backupId: string;
+  stack: string;
+  ok: boolean;
+  mode: string;
+  durationMs: number;
+  sqliteChecks: string[];
+  sqlChecks: string[];
+  services: { name: string; image: string; state: string; status: string; ok: boolean }[];
+  warnings: string[];
+  logTail?: string;
+};
+type HotMirrorRec = {
+  at: string;
+  target: string;
+  file: string;
+  size: number;
+  sha256: string;
+  sourceDisks?: string[];
+  targetDisks?: string[];
+  stacksCount: number;
+  bundlesCount: number;
+  verified: boolean;
+  error?: string;
+};
+type ResilienceCard = {
+  score: number;
+  localDataMounts: number;
+  crossDiskMirrorReady: boolean;
+  crossDiskMirrorDetail: string;
+  lastMirror?: HotMirrorRec;
+  offsiteOrUsbJobs: number;
+  appendOnlyJobs: number;
+  resticJobsTotal: number;
+  resticVerifiedRecent: number;
+  unverifiedJobs: string[];
+  gaps: string[];
 };
 type Scope = { Mount: number; Path: string };
 type Link = { Name: string; Host: string; Mode: string; Port: number };
@@ -56,6 +97,10 @@ type Plan = {
   Archives: string[];
   ArchiveImages: boolean;
   ArchiveSQL: boolean;
+  ArchiveHot?: boolean;
+  ArchiveEncrypt?: boolean;
+  ArchiveMaxMountMiB?: number;
+  ArchiveExcludes?: string[];
   Links: Link[];
   Unmount: boolean;
   Weekly: boolean;
@@ -63,6 +108,13 @@ type Plan = {
   KeepDays: number;
   KeepGiB: number;
   BeforeUpdate: boolean;
+  MirrorEnabled?: boolean;
+  MirrorTarget?: string;
+  MirrorKeep?: number;
+  MirrorMaxMiB?: number;
+  BgNice?: boolean;
+  BgCPUQuota?: number;
+  BgMemMiB?: number;
 };
 type Source = { id: string; name: string; lastSuccessAt?: string };
 type Ops = {
@@ -74,6 +126,8 @@ type Ops = {
   reason: string;
   links: string[];
   checkedAt?: string;
+  resilience?: ResilienceCard;
+  throttleCap?: { systemdUserScope: boolean; niceAvailable: boolean; ioniceAvailable: boolean };
   incidents: {
     Name: string;
     Detail: string;
@@ -139,6 +193,8 @@ export function OpsPanel({
     [scope, set] = useState<Scope>({ Mount: 0, Path: '' }),
     [report, show] = useState<Report>(),
     [plan, preview] = useState<RestorePlan>(),
+    [passphrase, setPassphrase] = useState(''),
+    [liveDrill, setLiveDrill] = useState<LiveDrillReport>(),
     [net, network] = useState('none'),
     [ports, assign] = useState<string[]>([]),
     [verified, verify] = useState(false),
@@ -165,7 +221,18 @@ export function OpsPanel({
   const p = { ...data.plan, ...edits },
     update = (delta: Partial<Plan>) => edit((old) => ({ ...old, ...delta }));
   const flags = (
-    k: 'Unmount' | 'Paused' | 'Idle' | 'ArchiveImages' | 'ArchiveSQL' | 'Weekly' | 'BeforeUpdate',
+    k:
+      | 'Unmount'
+      | 'Paused'
+      | 'Idle'
+      | 'ArchiveImages'
+      | 'ArchiveSQL'
+      | 'ArchiveHot'
+      | 'ArchiveEncrypt'
+      | 'Weekly'
+      | 'BeforeUpdate'
+      | 'MirrorEnabled'
+      | 'BgNice',
     label: string,
   ) => (
     <label className={line}>
@@ -174,7 +241,21 @@ export function OpsPanel({
     </label>
   );
   const number = (
-    k: 'Start' | 'End' | 'QuietStart' | 'QuietEnd' | 'OfflineDays' | 'Rate' | 'Keep' | 'KeepDays' | 'KeepGiB',
+    k:
+      | 'Start'
+      | 'End'
+      | 'QuietStart'
+      | 'QuietEnd'
+      | 'OfflineDays'
+      | 'Rate'
+      | 'Keep'
+      | 'KeepDays'
+      | 'KeepGiB'
+      | 'ArchiveMaxMountMiB'
+      | 'MirrorKeep'
+      | 'MirrorMaxMiB'
+      | 'BgCPUQuota'
+      | 'BgMemMiB',
     label: string,
     max = 23,
   ) => (
@@ -245,7 +326,74 @@ export function OpsPanel({
     <fieldset disabled={busy} className="grid gap-3 min-w-0 text-xs">
       {view === 'restore' && (
         <section className={card}>
-          <b>解包至专用空目录</b>
+          <b>解包至专用空目录 / 隔离真演练</b>
+          <label className={line}>
+            解密口令（仅加密 .hdb 包需要）
+            <input
+              type="password"
+              className={field + ' flex-1'}
+              placeholder="明文 .zip 包留空即可"
+              value={passphrase}
+              onChange={(e) => {
+                setPassphrase(e.target.value);
+                preview(undefined);
+                verify(false);
+              }}
+            />
+          </label>
+          <div className={line}>
+            <button
+              className={btn}
+              onClick={() =>
+                run(async () => {
+                  setLiveDrill(undefined);
+                  const res = await call<LiveDrillReport>('appLiveDrill', {
+                    Job: id,
+                    Password: passphrase,
+                  });
+                  setLiveDrill(res);
+                  return res.ok
+                    ? `隔离真演练通过（${res.mode} · ${res.durationMs}ms）`
+                    : '隔离真演练发现异常，请查看下方详情';
+                })
+              }
+            >
+              一键隔离真演练（解包 + 数据库校验 + 试启动）
+            </button>
+          </div>
+          {liveDrill && (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/70 p-2.5 grid gap-1.5 break-all">
+              <b className={liveDrill.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'}>
+                {liveDrill.ok ? '通过' : '未通过'} · {liveDrill.stack} · 模式 {liveDrill.mode} ·{' '}
+                {liveDrill.durationMs} ms
+              </b>
+              {liveDrill.sqliteChecks?.map((s, i) => (
+                <p className="m-0" key={'sq' + i}>
+                  {s}
+                </p>
+              ))}
+              {liveDrill.sqlChecks?.map((s, i) => (
+                <p className="m-0" key={'sql' + i}>
+                  SQL · {s}
+                </p>
+              ))}
+              {liveDrill.services?.map((sv, i) => (
+                <p className="m-0" key={'sv' + i}>
+                  容器 {sv.name} · {sv.state} · {sv.status} · {sv.ok ? 'OK' : '异常'}
+                </p>
+              ))}
+              {liveDrill.warnings?.map((w, i) => (
+                <p className="m-0 text-[var(--warning)]" key={'w' + i}>
+                  {w}
+                </p>
+              ))}
+              {liveDrill.logTail && (
+                <pre className="m-0 max-h-32 overflow-auto text-[11px] bg-[var(--code-bg)] text-[var(--code-fg)] p-2 rounded">
+                  {liveDrill.logTail}
+                </pre>
+              )}
+            </div>
+          )}
           <Location
             data={data}
             scope={scope}
@@ -280,6 +428,7 @@ export function OpsPanel({
                 const v = await call<RestorePlan>('restorePlan', {
                   ...scope,
                   Job: id,
+                  Password: passphrase,
                   Format: net,
                   Names: ports,
                 });
@@ -294,7 +443,14 @@ export function OpsPanel({
             <div className="grid gap-2 max-h-72 overflow-auto break-all">
               <b>
                 {plan.Name} · {plan.Architecture || '架构未知'} · 解包约 {formatBytes(plan.Bytes)}
+                {plan.Hot ? ' · 在线分层' : ''}
+                {plan.Encrypted ? ' · 已加密' : ''}
               </b>
+              {plan.ExcludedMounts?.length ? (
+                <p className="text-[var(--fg-2)]">
+                  分层跳过挂载（由 Restic 保护）：{plan.ExcludedMounts.join('；')}
+                </p>
+              ) : null}
               {plan.Warnings?.map((v, i) => (
                 <p className="text-[var(--warning)]" key={i}>
                   {v}
@@ -346,6 +502,7 @@ export function OpsPanel({
                 await call('appRestore', {
                   ...scope,
                   Job: id,
+                  Password: passphrase,
                   Value: 'RESTORE',
                   Query: plan?.Confirmation,
                   Format: net,
@@ -449,10 +606,118 @@ export function OpsPanel({
             {number('QuietStart', '告警静默开始时')}
             {number('QuietEnd', '结束时')}
           </div>
+          <div className="border-t border-[var(--border)] pt-2 grid gap-2">
+            <b>
+              后台重任务资源限流（Restic / Rclone / OCR）
+              {data.throttleCap && (
+                <span className="font-normal text-[var(--fg-3)]">
+                  {' '}
+                  · systemd-scope:{data.throttleCap.systemdUserScope ? '可用' : '回退'} · nice:
+                  {data.throttleCap.niceAvailable ? '可用' : '无'} · ionice:
+                  {data.throttleCap.ioniceAvailable ? '可用' : '无'}
+                </span>
+              )}
+            </b>
+            <div className={line}>
+              {flags('BgNice', '启用低优先级（nice 15 / ionice idle）')}
+              {number('BgCPUQuota', 'CPU 限额 % (0 或 10–100)', 100)}
+              {number('BgMemMiB', '内存软上限 MiB (0 或 256–8192)', 8192)}
+            </div>
+          </div>
         </section>
       )}
       {view === 'protection' && (
         <>
+          {data.resilience && (
+            <section className={card}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <b>3-2-1-1-0 防丢闭环评分 · {data.resilience.score} / 100</b>
+                <button
+                  className={btn}
+                  onClick={() =>
+                    run(async () => {
+                      const res = await call<{ checked: number; failed: number }>('verifyAllSamples');
+                      await reload();
+                      return `已完成 ${res.checked} 个 Restic 任务抽样真恢复验证，失败 ${res.failed} 个`;
+                    })
+                  }
+                >
+                  立即全量抽样恢复验证
+                </button>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                <div>本地数据卷：{data.resilience.localDataMounts}</div>
+                <div>跨盘加密热镜像：{data.resilience.crossDiskMirrorReady ? '就绪' : '待完善'}</div>
+                <div>
+                  异地 / USB / 仅追加：{data.resilience.offsiteOrUsbJobs} /{' '}
+                  {data.resilience.appendOnlyJobs}
+                </div>
+                <div>
+                  14 天内抽样验证：{data.resilience.resticVerifiedRecent} /{' '}
+                  {data.resilience.resticJobsTotal}
+                </div>
+              </div>
+              <p className="m-0 text-[var(--fg-2)]">{data.resilience.crossDiskMirrorDetail}</p>
+              {data.resilience.gaps?.length > 0 && (
+                <div className="text-[var(--warning)] space-y-0.5">
+                  {data.resilience.gaps.map((g, i) => (
+                    <div key={i}>• {g}</div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+          <section className={card}>
+            <b>核心资产跨物理盘加密热镜像（工作台 DB + 密钥 + 全部 Compose + 轻量应用包）</b>
+            <p className="m-0 text-[var(--fg-2)]">
+              强制校验目标位于不同物理磁盘（如主盘 /srv/storage 镜像至 /srv/data-ssd/harbordesk-mirror），使用 AES-256-GCM 认证加密并在写入后立即回读验证。
+            </p>
+            <div className={line}>
+              {flags('MirrorEnabled', '每日维护窗口自动热镜像')}
+              <input
+                className={field + ' flex-1 min-w-52'}
+                placeholder="独立物理盘目标目录，例如 /srv/data-ssd/harbordesk-mirror"
+                value={p.MirrorTarget || ''}
+                onChange={(e) => update({ MirrorTarget: e.target.value })}
+              />
+              {number('MirrorKeep', '保留份数', 60)}
+              {number('MirrorMaxMiB', '附带应用包上限 MiB', 16384)}
+            </div>
+            <div className={line}>
+              <button
+                className={btn}
+                disabled={!p.MirrorTarget}
+                onClick={() =>
+                  run(async () => {
+                    const r = await call<HotMirrorRec>('runHotMirror', { Target: p.MirrorTarget });
+                    await reload();
+                    return `热镜像已加密写入 ${r.file}（${formatBytes(r.size)}，${r.stacksCount} 栈，已回读校验）`;
+                  })
+                }
+              >
+                立即执行跨盘热镜像
+              </button>
+              <button
+                className={btn}
+                onClick={() =>
+                  run(async () => {
+                    const r = await call<{ file: string; sha256: string }>('verifyHotMirror');
+                    return `校验通过 · ${r.file} · sha256:${r.sha256.slice(0, 12)}`;
+                  })
+                }
+              >
+                验证最新镜像完整性
+              </button>
+            </div>
+            {data.resilience?.lastMirror && (
+              <p className="m-0 text-[var(--fg-2)] break-all">
+                最近热镜像：{data.resilience.lastMirror.at} ·{' '}
+                {data.resilience.lastMirror.error
+                  ? '失败：' + data.resilience.lastMirror.error
+                  : `${formatBytes(data.resilience.lastMirror.size)} · ${data.resilience.lastMirror.stacksCount} 栈 · ${data.resilience.lastMirror.bundlesCount} 应用包 · sha256:${data.resilience.lastMirror.sha256.slice(0, 12)}`}
+              </p>
+            )}
+          </section>
           <section className={card}>
             <b>目录完整性 · SHA-256</b>
             <Location
@@ -589,9 +854,26 @@ export function OpsPanel({
             <div className={line}>
               {flags('ArchiveSQL', '原生数据库导出')}
               {flags('ArchiveImages', '保存镜像')}
+              {flags('ArchiveHot', '在线不停机分层归档')}
+              {flags('ArchiveEncrypt', 'AES-256 加密自动包')}
               {flags('Weekly', '仅周日')}
               {flags('BeforeUpdate', '升级前归档')}
-              </div>
+            </div>
+            <div className={line}>
+              {number('ArchiveMaxMountMiB', '分层跳过大挂载阈值 MiB (0 不限)', 1048576)}
+              <input
+                className={field + ' flex-1 min-w-44'}
+                placeholder="分层排除路径关键字，如 /media,/photos"
+                value={(p.ArchiveExcludes || []).join(',')}
+                onChange={(e) =>
+                  update({
+                    ArchiveExcludes: e.target.value
+                      ? e.target.value.split(',').map((x) => x.trim()).filter(Boolean)
+                      : [],
+                  })
+                }
+              />
+            </div>
             <b>每栈自动归档保留策略</b>
             <div className={line}>
               {number('Keep', '份数', 365)}
@@ -667,6 +949,29 @@ export function OpsPanel({
     </fieldset>
   );
 }
+type AuditCheck = { name: string; status: 'ok' | 'warn' | 'fail'; detail: string };
+type DriftAudit = {
+  readinessScore: number;
+  personalEnvExists: boolean;
+  personalEnvMode?: string;
+  personalEnvKeys: string[];
+  personalEnvWarning?: string;
+  managedStacks: number;
+  externalStacks: number;
+  trackedRevStacks: number;
+  totalRevisions: number;
+  sqliteState: Record<string, number>;
+  lastDrRehearsal?: {
+    at: string;
+    result: number;
+    step: string;
+    seconds: number;
+    version?: string;
+    commit?: string;
+    isoOk?: boolean;
+  };
+  checks: AuditCheck[];
+};
 type System = {
   current: string;
   booted: string;
@@ -680,6 +985,7 @@ type System = {
   units: string[];
   packages: string[];
   store: string;
+  audit?: DriftAudit;
 };
 export function SystemPlan() {
   const [state, show] = useState<System>(),
@@ -766,6 +1072,24 @@ export function SystemPlan() {
                 }}
               />
             </label>
+            <label>
+              导入演练摘要 (.summary.json){' '}
+              <input
+                type="file"
+                accept=".json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    void file.text().then((txt) =>
+                      call('importDR', { Value: txt })
+                        .then(() => load())
+                        .catch((err) => msg((err as Error).message)),
+                    );
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </label>
             <button className={btn} onClick={() => download(state, '恢复环境')}>
               导出环境
             </button>
@@ -780,6 +1104,39 @@ export function SystemPlan() {
               导出磁盘布局与恢复手册
             </button>
           </div>
+          {state.audit && (
+            <div className="border-t border-[var(--border)] pt-2 grid gap-1.5">
+              <b>声明式漂移与整机重建就绪度 · {state.audit.readinessScore} / 100</b>
+              <p className="m-0 text-[var(--fg-2)]">
+                非 Git 状态：harbordesk-personal.env{' '}
+                {state.audit.personalEnvExists
+                  ? `已存在（${state.audit.personalEnvMode}，键：${state.audit.personalEnvKeys.join('、') || '无'}）`
+                  : '未配置'}{' '}
+                · 托管/外部栈 {state.audit.managedStacks}/{state.audit.externalStacks}（已版本化{' '}
+                {state.audit.trackedRevStacks} 栈 / {state.audit.totalRevisions} 版）· SQLite 挂载{' '}
+                {state.audit.sqliteState?.mounts ?? 0} / 备份任务{' '}
+                {state.audit.sqliteState?.backupJobs ?? 0} / 规则{' '}
+                {state.audit.sqliteState?.automationRules ?? 0} / 外链{' '}
+                {state.audit.sqliteState?.shares ?? 0}
+              </p>
+              {state.audit.checks?.map((c, idx) => (
+                <p className="m-0" key={idx}>
+                  <span
+                    className={
+                      c.status === 'ok'
+                        ? 'text-[var(--success)]'
+                        : c.status === 'fail'
+                          ? 'text-[var(--danger)]'
+                          : 'text-[var(--warning)]'
+                    }
+                  >
+                    [{c.status === 'ok' ? '正常' : c.status === 'fail' ? '失败' : '关注'}]
+                  </span>{' '}
+                  <b>{c.name}</b>：{c.detail}
+                </p>
+              ))}
+            </div>
+          )}
           清单仅记录版本与预期摘要，未读取 ISO 本体。
         </div>
       )}

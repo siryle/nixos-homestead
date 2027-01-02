@@ -13,6 +13,7 @@ import {
   Code2,
   FileCode2,
   FileText,
+  History,
   Layers3,
   Play,
   Save,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { parseDocument } from 'yaml';
 import type { DemoStack } from '../types';
+import { StackRevisionsPanel } from './EvolutionPanels';
 import { ActionDialog, fieldClass } from './ManagementUI';
 import { useDialogFocus } from './Modal';
 
@@ -82,7 +84,7 @@ export function StackEditorModal({
   onOpenConsole,
   onToast,
 }: StackEditorModalProps) {
-  const [tab, setTab] = useState<'overview' | 'compose' | 'env'>(
+  const [tab, setTab] = useState<'overview' | 'compose' | 'env' | 'revisions'>(
     initialTab ?? (stack ? 'overview' : 'compose'),
   );
   const [name, setName] = useState(stack?.name ?? '');
@@ -184,13 +186,14 @@ export function StackEditorModal({
           </button>
         </div>
 
-        {/* Tabs: 概览 / compose.yaml / .env */}
+        {/* Tabs: 概览 / compose.yaml / .env / 版本历史 */}
         <div className="flex items-center gap-1 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface-2)] shrink-0">
           {(
             [
               ...(stack ? [['overview', '概览', Layers3]] : []),
               ['compose', 'compose.yaml', FileCode2],
               ['env', '.env', FileCode2],
+              ...(stack ? [['revisions', '版本历史', History]] : []),
             ] as const
           ).map(([id, label, Icon]) => {
             const I = Icon as typeof Layers3;
@@ -200,7 +203,7 @@ export function StackEditorModal({
                 type="button"
                 role="tab"
                 aria-selected={tab === id}
-                onClick={() => setTab(id as 'overview' | 'compose' | 'env')}
+                onClick={() => setTab(id as 'overview' | 'compose' | 'env' | 'revisions')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                   tab === id
                     ? 'bg-[var(--surface)] text-[var(--accent)] shadow-xs font-semibold border border-[var(--border)]'
@@ -215,7 +218,19 @@ export function StackEditorModal({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-auto p-6 space-y-4">
-          {tab === 'overview' && stack ? (
+          {tab === 'revisions' && stack ? (
+            <StackRevisionsPanel
+              stackName={stack.name}
+              onRolledBack={(next) => {
+                setCompose(next.compose);
+                setEnv(next.env);
+                setDescription(next.description);
+                setDirty(false);
+                setTab('compose');
+              }}
+              onToast={onToast}
+            />
+          ) : tab === 'overview' && stack ? (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -487,7 +502,19 @@ export function StackEditorModal({
           </span>
 
           <div className="flex flex-wrap items-center gap-2">
-            {tab === 'overview' && stack ? (
+            {tab === 'revisions' && stack ? (
+            <StackRevisionsPanel
+              stackName={stack.name}
+              onRolledBack={(next) => {
+                setCompose(next.compose);
+                setEnv(next.env);
+                setDescription(next.description);
+                setDirty(false);
+                setTab('compose');
+              }}
+              onToast={onToast}
+            />
+          ) : tab === 'overview' && stack ? (
               <>
                 <button
                   type="button"

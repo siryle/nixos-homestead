@@ -210,6 +210,9 @@ type TaskSummary struct {
 type Backup struct {
 	AutomaticStack string   `json:"automaticStack,omitempty"`
 	Skipped        []string `json:"skipped,omitempty"`
+	Encrypted      bool     `json:"encrypted,omitempty"`
+	Hot            bool     `json:"hot,omitempty"`
+	ExcludedMounts []string `json:"excludedMounts,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Kind           string   `json:"kind"`

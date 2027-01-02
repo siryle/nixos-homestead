@@ -45,11 +45,16 @@ var errScheduleBusy = errors.New("等待容器操作完成")
 // A busy scheduler may be retried. Once the task starts, return its final outcome
 // so a failed dump never looks like a successful recovery point.
 func (a *App) ScheduleBundle(ctx context.Context, name string, sqlDump, images bool, keep BundleRetention) (started bool, err error) {
+	return a.ScheduleBundleOpts(ctx, name, BundleOptions{SQLDump: sqlDump, Images: images, Automatic: true}, keep)
+}
+
+func (a *App) ScheduleBundleOpts(ctx context.Context, name string, opts BundleOptions, keep BundleRetention) (started bool, err error) {
 	if err := assertName(name); err != nil {
 		return false, err
 	}
+	opts.Automatic = true
 	task, done, err := a.enqueueTaskDone("定时应用归档 · "+name, func(ctx context.Context, out func(string)) error {
-		return a.autoBundle(ctx, name, out, sqlDump, images, keep)
+		return a.autoBundleOpts(ctx, name, out, opts, keep)
 	}, taskLane{key: "stack:" + name, priority: taskBackground, invalidate: true, skipIfBusy: true, parentCtx: ctx, busyErr: errScheduleBusy})
 	if errors.Is(err, errScheduleBusy) {
 		return false, nil
@@ -71,7 +76,11 @@ func (a *App) ScheduleBundle(ctx context.Context, name string, sqlDump, images b
 	return true, errors.New("未找到归档任务结果，请核对备份清单")
 }
 func (a *App) autoBundle(ctx context.Context, name string, out func(string), dumps, images bool, keep BundleRetention) error {
-	if e := a.createBundle(ctx, name, out, dumps, images, true); e != nil {
+	return a.autoBundleOpts(ctx, name, out, BundleOptions{SQLDump: dumps, Images: images, Automatic: true}, keep)
+}
+func (a *App) autoBundleOpts(ctx context.Context, name string, out func(string), opts BundleOptions, keep BundleRetention) error {
+	opts.Automatic = true
+	if e := a.createBundleOpts(ctx, name, out, opts); e != nil {
 		return e
 	}
 	if keep == (BundleRetention{}) {
@@ -99,6 +108,9 @@ func (a *App) autoBundle(ctx context.Context, name string, out func(string), dum
 	return nil
 }
 func (a *App) RestoreBundle(id, target string, plan *RecoveryPlan, recheck func(context.Context) error) error {
+	return a.RestoreBundleWithPassphrase(id, "", target, plan, recheck)
+}
+func (a *App) RestoreBundleWithPassphrase(id, passphrase, target string, plan *RecoveryPlan, recheck func(context.Context) error) error {
 	b, file, e := a.getBackup(id)
 	if e != nil {
 		return e
@@ -121,7 +133,7 @@ func (a *App) RestoreBundle(id, target string, plan *RecoveryPlan, recheck func(
 		if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
 			return errors.New("目标目录已变化，请重新选择")
 		}
-		return unpackBundleWithPlan(ctx, file, out, target, plan)
+		return unpackBundleWithPassphrase(ctx, file, passphrase, out, target, plan)
 	}, false)
 	return e
 }
@@ -201,7 +213,7 @@ func extractExtras(ctx context.Context, z *zip.ReadCloser, root *os.Root, b appB
 		}
 	}
 	for _, name := range b.Extras {
-		if !fs.ValidPath(name) || strings.ContainsAny(name, "/\\") || name != "images.tar" && !(strings.HasPrefix(name, "database-") && strings.HasSuffix(name, ".sql")) {
+		if !isAllowedExtraName(name) {
 			return errors.New("归档附件名无效")
 		}
 		if ctx.Err() != nil {

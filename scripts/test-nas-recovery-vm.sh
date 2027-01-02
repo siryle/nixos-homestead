@@ -8,12 +8,21 @@ test -x "$bin"
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 src="$scripts/../nixos/packages/harbordesk/src"
 report=$(mktemp "${TMPDIR:-/var/tmp}/hd-drill-XXXXXX.log")
+summary_json="${report%.log}.summary.json"
 start=$SECONDS
 phase=准备
+iso_ok=false
+iso_ver=$(tr -d '\r\n' < "$src/VERSION" 2>/dev/null || echo "")
+git_rev=$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo "")
 finish() {
   local rc=$?
-  printf 'result=%s step=%s seconds=%s\n' "$rc" "$phase" "$((SECONDS-start))" | tee -a "$report"
-  printf '演练报告 %s\n' "$report"
+  local elapsed=$((SECONDS-start))
+  local ts
+  ts=$(date -u +%FT%TZ)
+  printf 'result=%s step=%s seconds=%s\n' "$rc" "$phase" "$elapsed" | tee -a "$report"
+  printf '{"at":"%s","result":%d,"step":"%s","seconds":%d,"version":"%s","commit":"%s","isoOk":%s}\n' \
+    "$ts" "$rc" "$phase" "$elapsed" "$iso_ver" "$git_rev" "$iso_ok" > "$summary_json"
+  printf '演练报告 %s\n演练摘要 %s\n' "$report" "$summary_json"
 }
 trap finish EXIT
 step() {
@@ -36,6 +45,7 @@ check_iso() {
   if git -C "$src" rev-parse --verify HEAD >/dev/null 2>&1; then
     [[ "$(git -C "$src" rev-parse HEAD)" == "$commit"* ]] || return 1
   fi
+  iso_ok=true
   printf 'verified version=%s commit=%s sha256=%s\n' "$version" "$commit" "$hash"
 }
 if [[ -n "${2:-}" ]]; then

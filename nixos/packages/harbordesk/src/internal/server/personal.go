@@ -47,7 +47,9 @@ func (s *Server) personal(w http.ResponseWriter, r *http.Request) {
 		if data.(json.RawMessage) == nil {
 			err = errors.New("未配置 NixOS 恢复资料")
 		}
-	case "operations", "plan", "checkLinks", "systemPlan", "incidents", "ack", "checkRelease", "restorePlan", "appRestore":
+	case "operations", "plan", "checkLinks", "systemPlan", "incidents", "ack", "checkRelease", "restorePlan", "appRestore",
+		"appLiveDrill", "resilience", "runHotMirror", "verifyHotMirror", "verifyAllSamples",
+		"governance", "driftAudit", "importDR", "snapraid", "migratePreflight", "migrateCopy":
 		data, err = s.operations(ctx, p)
 	case "baseline", "patrol", "results", "manifest", "browse", "metadata", "undoMove", "organize", "smart", "mirror":
 		data, err = s.fileTools(ctx, p)

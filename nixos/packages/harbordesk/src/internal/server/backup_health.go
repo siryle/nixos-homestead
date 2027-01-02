@@ -2,9 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,6 +18,7 @@ import (
 	"time"
 
 	"harbordesk/internal/cron"
+	_ "modernc.org/sqlite"
 )
 
 type BackupHealth struct {
@@ -198,7 +204,57 @@ func removeAllWritable(dir string) {
 	_ = os.RemoveAll(dir)
 }
 
-// Only restore a bounded regular file with a literal absolute path. Never restore into the source tree.
+func isPrioritySampleFile(p string) bool {
+	ext := strings.ToLower(path.Ext(p))
+	switch ext {
+	case ".db", ".sqlite", ".sqlite3", ".json", ".yaml", ".yml", ".env", ".md", ".txt", ".conf", ".nix":
+		return true
+	}
+	return false
+}
+
+func checkRestoredSQLite(ctx context.Context, p string) (bool, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return false, err
+	}
+	var hdr [16]byte
+	_, herr := io.ReadFull(f, hdr[:])
+	_ = f.Close()
+	if herr != nil || string(hdr[:]) != "SQLite format 3\x00" {
+		return false, nil
+	}
+	dbPath := filepath.ToSlash(p)
+	if filepath.VolumeName(p) != "" && !strings.HasPrefix(dbPath, "/") {
+		dbPath = "/" + dbPath
+	}
+	u := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=ro&_pragma=trusted_schema(OFF)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return true, err
+	}
+	defer db.Close()
+	var ok string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&ok); err != nil || ok != "ok" {
+		return true, errors.New("SQLite 完整性校验失败")
+	}
+	return true, nil
+}
+
+func hashRegularFile(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Only restore bounded regular files with literal absolute paths. Never restore into the source tree.
 func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJobStored, env, extraArgs []string) (string, error) {
 	id, err := m.resolveJobSnapshot(ctx, job, "latest")
 	if err != nil {
@@ -208,30 +264,72 @@ func (m *dataBackupManager) sampleRestore(ctx context.Context, job DataBackupJob
 	if err != nil {
 		return "", err
 	}
+	var priority, regular []ResticFileEntry
 	for _, f := range files {
 		if f.Type != "file" || f.Size <= 0 || f.Size > 32<<20 || !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || strings.ContainsAny(f.Path, "*?[]\\\r\n") {
 			continue
 		}
-		base := ""
-		if m.dataDir != "" {
-			base = filepath.Join(m.dataDir, "runtime", "tmp")
-			if err := os.MkdirAll(base, 0700); err != nil {
-				return "", err
-			}
+		if isPrioritySampleFile(f.Path) {
+			priority = append(priority, f)
+		} else {
+			regular = append(regular, f)
 		}
-		dir, err := os.MkdirTemp(base, "hd-verify-")
-		if err != nil {
+	}
+	var picked []ResticFileEntry
+	dayOffset := int(m.nowFn().UTC().Unix() / 86400)
+	if len(priority) > 0 {
+		for i := 0; i < min(2, len(priority)); i++ {
+			picked = append(picked, priority[(dayOffset+i)%len(priority)])
+		}
+	}
+	if len(regular) > 0 && len(picked) < 3 {
+		picked = append(picked, regular[dayOffset%len(regular)])
+	}
+	if len(picked) == 0 {
+		return fmt.Sprintf("仓库抽检 5%% 通过（快照 %.12s 前 5000 项无 32 MiB 以内普通文件，已跳过单文件抽样）", id), nil
+	}
+	base := ""
+	if m.dataDir != "" {
+		base = filepath.Join(m.dataDir, "runtime", "tmp")
+		if err := os.MkdirAll(base, 0700); err != nil {
 			return "", err
 		}
-		defer removeAllWritable(dir)
-		if _, err = m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, []string{"restore", id, "--target", dir, "--include", f.Path, "--verify"}), env); err != nil {
-			return "", fmt.Errorf("恢复演练失败：%w", err)
-		}
-		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f.Path)))
-		if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
-			return "", errors.New("恢复演练的文件类型或大小不匹配")
-		}
-		return fmt.Sprintf("仓库抽检 5%% 通过，快照 %.12s 已恢复并验证 %s（%d 字节）", id, f.Path, f.Size), nil
 	}
-	return fmt.Sprintf("仓库抽检 5%% 通过（快照 %.12s 前 5000 项无 32 MiB 以内普通文件，已跳过单文件抽样）", id), nil
+	dir, err := os.MkdirTemp(base, "hd-verify-")
+	if err != nil {
+		return "", err
+	}
+	defer removeAllWritable(dir)
+
+	args := []string{"restore", id, "--target", dir, "--verify"}
+	for _, f := range picked {
+		args = append(args, "--include", f.Path)
+	}
+	if _, err = m.runCmd(ctx, "restic", prependResticExtraArgs(extraArgs, args), env); err != nil {
+		return "", fmt.Errorf("恢复演练失败：%w", err)
+	}
+	var verifiedNames []string
+	sqlChecked := 0
+	for _, f := range picked {
+		restored := filepath.Join(dir, filepath.FromSlash(f.Path))
+		info, err := os.Lstat(restored)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
+			return "", fmt.Errorf("恢复演练的文件类型或大小不匹配：%s", f.Path)
+		}
+		digest, err := hashRegularFile(restored)
+		if err != nil {
+			return "", fmt.Errorf("恢复演练文件不可读：%s", f.Path)
+		}
+		if isSQLite, sqErr := checkRestoredSQLite(ctx, restored); sqErr != nil {
+			return "", fmt.Errorf("恢复演练 SQLite 损坏：%s（%v）", f.Path, sqErr)
+		} else if isSQLite {
+			sqlChecked++
+		}
+		verifiedNames = append(verifiedNames, fmt.Sprintf("%s(%dB,sha256:%.8s)", path.Base(f.Path), f.Size, digest))
+	}
+	suffix := ""
+	if sqlChecked > 0 {
+		suffix = fmt.Sprintf("，含 %d 份 SQLite 完整性通过", sqlChecked)
+	}
+	return fmt.Sprintf("仓库抽检 5%% 通过，快照 %.12s 已抽样恢复校验 %d 项：%s%s", id, len(verifiedNames), strings.Join(verifiedNames, "、"), suffix), nil
 }

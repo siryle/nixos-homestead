@@ -33,7 +33,15 @@ type operationsPlan struct {
 	Checks                                              []checkScope
 	Archives                                            []string
 	ArchiveImages, ArchiveSQL, Weekly, BeforeUpdate     bool
+	ArchiveHot, ArchiveEncrypt                          bool
+	ArchiveMaxMountMiB                                  int
+	ArchiveExcludes                                     []string
 	Keep, KeepDays, KeepGiB                             int
+	MirrorEnabled                                       bool
+	MirrorTarget                                        string
+	MirrorKeep, MirrorMaxMiB                            int
+	BgNice                                              bool
+	BgCPUQuota, BgMemMiB                                int
 }
 type checkScope struct {
 	Mount int64
@@ -54,7 +62,7 @@ func (s *Server) savePlan(p operationsPlan) error {
 			return errors.New("时段需为 0 至 23 点")
 		}
 	}
-	if p.KeepDays < 0 || p.KeepDays > 3650 || p.KeepGiB < 0 || p.KeepGiB > 1048576 || p.Keep < 0 || p.Keep > 365 || p.Rate < 0 || p.Rate > 10240 || p.OfflineDays < 0 || p.OfflineDays > 365 || len(p.Links) > 24 || len(p.Checks) > 20 || len(p.Archives) > 16 || len(p.Rotation) > 32 || len(p.Append) > 128 {
+	if p.KeepDays < 0 || p.KeepDays > 3650 || p.KeepGiB < 0 || p.KeepGiB > 1048576 || p.Keep < 0 || p.Keep > 365 || p.Rate < 0 || p.Rate > 10240 || p.OfflineDays < 0 || p.OfflineDays > 365 || len(p.Links) > 24 || len(p.Checks) > 20 || len(p.Archives) > 16 || len(p.Rotation) > 32 || len(p.Append) > 128 || p.ArchiveMaxMountMiB < 0 || p.ArchiveMaxMountMiB > 1048576 || len(p.ArchiveExcludes) > 32 || p.MirrorKeep < 0 || p.MirrorKeep > 60 || p.MirrorMaxMiB < 0 || p.MirrorMaxMiB > 16384 || (p.BgCPUQuota != 0 && (p.BgCPUQuota < 10 || p.BgCPUQuota > 100)) || (p.BgMemMiB != 0 && (p.BgMemMiB < 256 || p.BgMemMiB > 8192)) {
 		return errors.New("计划超出限制")
 	}
 	for _, v := range p.Links {
@@ -257,6 +265,36 @@ func restoreConfirmation(id string, vol backupVolume, plan *stackpier.RecoveryPl
 }
 func (s *Server) operations(ctx context.Context, p personalInput) (any, error) {
 	switch p.Action {
+	case "appLiveDrill":
+		if s.spApp == nil || p.Job == "" {
+			return nil, errors.New("请选择应用迁移包")
+		}
+		return s.spApp.LiveDrillBundle(ctx, p.Job, p.Password)
+	case "resilience":
+		return s.resilienceScorecard(ctx), nil
+	case "runHotMirror":
+		plan := s.plan()
+		target := strings.TrimSpace(p.Target)
+		if target == "" {
+			target = plan.MirrorTarget
+		}
+		return s.runHotMirror(ctx, target, p.Password, plan.MirrorKeep, plan.MirrorMaxMiB)
+	case "verifyHotMirror":
+		return s.verifyLatestMirror(p.Password)
+	case "verifyAllSamples":
+		return s.verifyAllResticSamples(ctx)
+	case "governance":
+		return s.memoryGovernance(ctx), nil
+	case "driftAudit":
+		return s.declarativeAudit(ctx, ""), nil
+	case "importDR":
+		return s.importDRRehearsal(p.Value)
+	case "snapraid":
+		return s.snapraidOverview(ctx), nil
+	case "migratePreflight":
+		return s.migratePreflight(ctx, p.Path, p.Target)
+	case "migrateCopy":
+		return s.migrateCopy(ctx, p.Path, p.Target, p.Query, p.Recursive)
 	case "appRestore", "restorePlan":
 		m, e := s.localRoot(p.Mount, true)
 		if e != nil {
@@ -279,7 +317,7 @@ func (s *Server) operations(ctx context.Context, p personalInput) (any, error) {
 		if e := s.privateRestoreDir(ctx, dir); e != nil {
 			return nil, e
 		}
-		plan, err := s.spApp.PlanRecovery(ctx, p.Job, dir, p.Format, p.Names)
+		plan, err := s.spApp.PlanRecoveryWithPassphrase(ctx, p.Job, p.Password, dir, p.Format, p.Names)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +331,7 @@ func (s *Server) operations(ctx context.Context, p personalInput) (any, error) {
 		if p.Value != "RESTORE" || p.Query != token {
 			return nil, errors.New("请先核对恢复清单")
 		}
-		return true, s.spApp.RestoreBundle(p.Job, dir, plan, func(run context.Context) error {
+		return true, s.spApp.RestoreBundleWithPassphrase(p.Job, p.Password, dir, plan, func(run context.Context) error {
 			current, err := s.localRoot(p.Mount, true)
 			if err != nil {
 				return err
@@ -336,7 +374,19 @@ func (s *Server) operations(ctx context.Context, p personalInput) (any, error) {
 		}
 		var links []string
 		_ = json.Unmarshal([]byte(s.pref("ops-links")), &links)
-		return map[string]any{"plan": plan, "links": links, "checkedAt": s.pref("ops-links-at"), "incidents": s.incidents(), "reason": s.waitReason(plan, time.Now()), "mounts": local, "usb": s.usbCopy.listTasks(), "jobs": s.versionSources(), "last": s.pref("ops-last")}, nil
+		return map[string]any{
+			"plan":           plan,
+			"links":          links,
+			"checkedAt":      s.pref("ops-links-at"),
+			"incidents":      s.incidents(),
+			"reason":         s.waitReason(plan, time.Now()),
+			"mounts":         local,
+			"usb":            s.usbCopy.listTasks(),
+			"jobs":           s.versionSources(),
+			"last":           s.pref("ops-last"),
+			"resilience":     s.resilienceScorecard(ctx),
+			"throttleCap":    probeThrottleCapabilities(),
+		}, nil
 	}
 	return nil, errors.New("不支持的操作")
 }
@@ -620,6 +670,15 @@ func (s *Server) operationsLoop(ctx context.Context) {
 			if (!p.Weekly || now.Weekday() == time.Sunday) && s.spApp != nil && s.waitReason(p, time.Now()) == "" {
 				s.scheduleArchive(ctx, p, today)
 			}
+			if p.MirrorEnabled && strings.TrimSpace(p.MirrorTarget) != "" && s.pref("mirror:day") != today && s.waitReason(p, time.Now()) == "" {
+				_ = s.setPref("mirror:day", today)
+				_, mErr := s.runHotMirror(ctx, p.MirrorTarget, "", p.MirrorKeep, p.MirrorMaxMiB)
+				if mErr != nil {
+					s.observe("跨盘热镜像失败", mErr.Error(), true)
+				} else {
+					s.observe("跨盘热镜像失败", "", false)
+				}
+			}
 		}
 	}
 }
@@ -637,7 +696,25 @@ func (s *Server) scheduleArchive(ctx context.Context, p operationsPlan, today st
 			s.observe("归档提交失败 · "+name, "无法保存计划执行状态", true)
 			return
 		}
-		started, err := s.spApp.ScheduleBundle(ctx, name, p.ArchiveSQL, p.ArchiveImages, p.retention())
+		var pass string
+		if p.ArchiveEncrypt {
+			var pErr error
+			pass, pErr = s.hotMirrorPassphrase("")
+			if pErr != nil {
+				s.observe("归档提交失败 · "+name, pErr.Error(), true)
+				continue
+			}
+		}
+		opts := stackpier.BundleOptions{
+			SQLDump:      p.ArchiveSQL,
+			Images:       p.ArchiveImages,
+			Hot:          p.ArchiveHot,
+			ExcludePaths: p.ArchiveExcludes,
+			MaxMountMiB:  p.ArchiveMaxMountMiB,
+			Passphrase:   pass,
+			Automatic:    true,
+		}
+		started, err := s.spApp.ScheduleBundleOpts(ctx, name, opts, p.retention())
 		if ctx.Err() != nil {
 			return
 		}
@@ -758,5 +835,6 @@ func (s *Server) systemPlan(ctx context.Context, p personalInput) (any, error) {
 		space = fmt.Sprintf("Nix Store 所在分区可用 %.1f GiB / %.1f GiB", float64(d.Free)/(1<<30), float64(d.Total)/(1<<30))
 	}
 	failed, _ := failedUnits(ctx)
-	return map[string]any{"units": units, "packages": commands, "store": space, "current": current, "booted": booted, "kernel": strings.TrimSpace(string(kernel)), "drift": drift, "failed": failed, "version": Version, "git": currentRevision(), "release": release, "iso": os.Getenv("HD_ISO_VERSION")}, nil
+	audit := s.declarativeAudit(ctx, "")
+	return map[string]any{"units": units, "packages": commands, "store": space, "current": current, "booted": booted, "kernel": strings.TrimSpace(string(kernel)), "drift": drift, "failed": failed, "version": Version, "git": currentRevision(), "release": release, "iso": os.Getenv("HD_ISO_VERSION"), "audit": audit}, nil
 }

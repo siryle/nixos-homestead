@@ -154,7 +154,11 @@ func (a *App) backupRoutes() {
 		}
 		ext := "json"
 		if b.Kind == "application" {
-			ext = "zip"
+			if b.Encrypted {
+				ext = "hdb"
+			} else {
+				ext = "zip"
+			}
 		}
 		if b.Kind == "volume" {
 			ext = "tgz"
@@ -215,7 +219,11 @@ func (a *App) getBackupLocked(id string) (Backup, string, error) {
 		}
 		ext := ".json"
 		if b.Kind == "application" {
-			ext = ".zip"
+			if b.Encrypted {
+				ext = ".hdb"
+			} else {
+				ext = ".zip"
+			}
 		}
 		if b.Kind == "volume" {
 			ext = ".tgz"
@@ -471,7 +479,8 @@ func (a *App) createBackup(_ http.ResponseWriter, r *http.Request) (any, error) 
 }
 func (a *App) restoreBackup(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var input struct {
-		Confirm string `json:"confirm"`
+		Confirm    string `json:"confirm"`
+		Passphrase string `json:"passphrase,omitempty"`
 	}
 	if err := decodeBody(r, &input); err != nil {
 		return nil, err
@@ -496,7 +505,7 @@ func (a *App) restoreBackup(_ http.ResponseWriter, r *http.Request) (any, error)
 			return errors.New("备份校验和不匹配，已停止恢复")
 		}
 		if backup.Kind == "application" {
-			return drillBundle(ctx, file, out)
+			return unpackBundleWithPassphrase(ctx, file, input.Passphrase, out, "", nil)
 		}
 		if backup.Kind == "volume" {
 			if a.opts.Demo {

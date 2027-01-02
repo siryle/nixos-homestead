@@ -439,7 +439,13 @@ export async function runLiveAction(
         '/api/docker/backups/' +
           encodeURIComponent(String(payload.id)) +
           '/restore',
-        { method: 'POST', body: JSON.stringify({ confirm: 'RESTORE' }) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            confirm: 'RESTORE',
+            ...(payload.passphrase ? { passphrase: String(payload.passphrase) } : {}),
+          }),
+        },
       );
       return '已提交恢复任务';
     case 'backup.delete': {
@@ -626,7 +632,19 @@ export async function runLiveAction(
     case 'stack.portable':
     case 'stack.export': {
       const name = String(payload.name ?? '');
-      await apiReq('/api/docker/stacks/'+encodeURIComponent(name)+(type==='stack.portable'?'/portable':'/export'),{method:'POST',body:JSON.stringify({confirm:name})});
+      const body: Record<string, unknown> = { confirm: name };
+      if (typeof payload.hot === 'boolean') body.hot = payload.hot;
+      if (typeof payload.sqlDump === 'boolean') body.sqlDump = payload.sqlDump;
+      if (typeof payload.images === 'boolean') body.images = payload.images;
+      if (Array.isArray(payload.excludePaths)) body.excludePaths = payload.excludePaths;
+      if (typeof payload.maxMountMiB === 'number') body.maxMountMiB = payload.maxMountMiB;
+      if (typeof payload.passphrase === 'string' && payload.passphrase) body.passphrase = payload.passphrase;
+      await apiReq(
+        '/api/docker/stacks/' +
+          encodeURIComponent(name) +
+          (type === 'stack.portable' ? '/portable' : '/export'),
+        { method: 'POST', body: JSON.stringify(body) },
+      );
       return '已提交应用迁移包任务';
     }
     case 'stack.update': {

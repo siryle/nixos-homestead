@@ -107,6 +107,9 @@ func (a *App) stackRoutes() {
 	})
 	a.handle("PUT /api/stacks/{name}", a.editStack)
 	a.handle("POST /api/stacks/{name}/{action}", a.stackAction)
+	a.handle("GET /api/stacks/{name}/revisions", a.listStackRevisions)
+	a.handle("GET /api/stacks/{name}/revisions/{id}/diff", a.diffStackRevision)
+	a.handle("POST /api/stacks/{name}/revisions/{id}/rollback", a.rollbackStackRevision)
 }
 func (a *App) createStack(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var input stackInput
@@ -146,6 +149,7 @@ func (a *App) createStack(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		a.db.Demo.Stacks = append(a.db.Demo.Stacks, Stack{ID: entry.Name, Name: entry.Name, Compose: entry.Compose, Env: entry.Env, Description: entry.Description, Icon: "layers", Color: "#4385df",
 			Services: len(config.Services), Status: "inactive", CPU: ptr(0.0), Memory: ptr(0.0), Ports: []string{}, Images: images, Managed: true, UpdatedAt: now(), ComposeFile: "/opt/stacks/" + entry.Name + "/compose.yaml"})
+		_ = a.recordStackRevision(entry.Name, "创建应用栈", entry.Description, entry.Compose, entry.Env)
 		a.eventLocked("创建应用栈", entry.Name, "success")
 		return result(201, map[string]any{"ok": true, "name": entry.Name}), a.saveLocked()
 	}
@@ -169,6 +173,7 @@ func (a *App) createStack(_ http.ResponseWriter, r *http.Request) (any, error) {
 		a.configMu.Unlock()
 		return nil, err
 	}
+	_ = a.recordStackRevision(entry.Name, "创建应用栈", entry.Description, entry.Compose, entry.Env)
 	a.configMu.Unlock()
 	a.engine.Invalidate()
 	a.mu.Lock()
@@ -298,6 +303,7 @@ func (a *App) editStack(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	a.configMu.Lock()
+	_ = a.recordStackRevision(name, "编辑前快照", stack.Description, stack.Compose, stack.Env)
 	if a.opts.Demo {
 		a.mu.Lock()
 		for i := range a.db.Demo.Stacks {
@@ -321,6 +327,7 @@ func (a *App) editStack(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
+	_ = a.recordStackRevision(name, "编辑保存", entry.Description, entry.Compose, entry.Env)
 	a.configMu.Unlock()
 	a.engine.Invalidate()
 	a.mu.Lock()
@@ -349,7 +356,13 @@ func (a *App) stackAction(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, bad("不支持的项目操作")
 	}
 	var input struct {
-		Confirm string `json:"confirm"`
+		Confirm      string   `json:"confirm"`
+		Hot          bool     `json:"hot,omitempty"`
+		SQLDump      bool     `json:"sqlDump,omitempty"`
+		Images       bool     `json:"images,omitempty"`
+		ExcludePaths []string `json:"excludePaths,omitempty"`
+		MaxMountMiB  int      `json:"maxMountMiB,omitempty"`
+		Passphrase   string   `json:"passphrase,omitempty"`
 	}
 	if err := decodeBody(r, &input); err != nil {
 		return nil, err
@@ -381,10 +394,24 @@ func (a *App) stackAction(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	t, err := a.submitKeyedTask("stack:"+name, title+"应用栈 · "+name, func(ctx context.Context, out func(string)) error {
 		if action == "portable" {
-			return a.exportWithOptions(ctx, name, out, true, true)
+			return a.createBundleOpts(ctx, name, out, BundleOptions{
+				SQLDump:      true,
+				Images:       input.Images || !input.Hot,
+				Hot:          input.Hot,
+				ExcludePaths: input.ExcludePaths,
+				MaxMountMiB:  input.MaxMountMiB,
+				Passphrase:   input.Passphrase,
+			})
 		}
 		if action == "export" {
-			return a.appExport(ctx, name, out)
+			return a.createBundleOpts(ctx, name, out, BundleOptions{
+				SQLDump:      input.SQLDump,
+				Images:       input.Images,
+				Hot:          input.Hot,
+				ExcludePaths: input.ExcludePaths,
+				MaxMountMiB:  input.MaxMountMiB,
+				Passphrase:   input.Passphrase,
+			})
 		}
 		if action == "update" {
 			return a.upgradeStack(ctx, out, stack)

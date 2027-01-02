@@ -277,6 +277,9 @@ export interface LiveBackup {
   stacks?: number;
   volume?: string;
   skipped?: string[];
+  encrypted?: boolean;
+  hot?: boolean;
+  excludedMounts?: string[];
   sha256: string;
 }
 export interface LiveWorkspace {
