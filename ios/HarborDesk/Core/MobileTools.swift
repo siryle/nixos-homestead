@@ -64,9 +64,14 @@ final class UploadLive {
         let n = min(100, Int(value * 100))
         guard n > last, let activity else { return }
         last = n
-        Task { await activity.update(ActivityContent(state: .init(percent: n), staleDate: Date().addingTimeInterval(600))) }
+        nonisolated(unsafe) let act = activity
+        Task { await act.update(ActivityContent(state: .init(percent: n), staleDate: Date().addingTimeInterval(600))) }
     }
-    func finish() { if let activity { Task { await activity.end(nil, dismissalPolicy: .immediate) } } }
+    func finish() {
+        guard let activity else { return }
+        nonisolated(unsafe) let act = activity
+        Task { await act.end(nil, dismissalPolicy: .immediate) }
+    }
 }
 
 @MainActor

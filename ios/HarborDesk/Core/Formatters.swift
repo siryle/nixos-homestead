@@ -52,12 +52,12 @@ enum HDFormat {
     }
 
     private static let formatterLock = NSLock()
-    private static let isoFractional: ISO8601DateFormatter = {
+    private nonisolated(unsafe) static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-    private static let isoStandard: ISO8601DateFormatter = {
+    private nonisolated(unsafe) static let isoStandard: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f

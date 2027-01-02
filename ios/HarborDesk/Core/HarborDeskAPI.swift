@@ -649,7 +649,7 @@ final class HarborDeskAPI: @unchecked Sendable {
                     let part = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     try autoreleasepool {
                         let slice = try file.read(upToCount: max(1, length)) ?? Data()
-                        guard slice.count == length else { throw URLError(.cannotReadFromFile) }
+                        guard slice.count == length else { throw CocoaError(.fileReadUnknown) }
                         try slice.write(to: part)
                     }
                     var req = URLRequest(url: try makeURL(path: "/api/upload/chunk/\(uploadId)/\(i)"))
@@ -663,7 +663,7 @@ final class HarborDeskAPI: @unchecked Sendable {
             }
 
             try Task.checkCancellation()
-            guard try file.seekToEnd() == UInt64(size) else { throw URLError(.cannotReadFromFile) }
+            guard try file.seekToEnd() == UInt64(size) else { throw CocoaError(.fileReadUnknown) }
             do {
                 try await requestVoid(
                     path: "/api/upload/complete",
